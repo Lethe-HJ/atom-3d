@@ -23,8 +23,8 @@ explicitly. The built-in LiFePO₄ crystal still shows its 28 atoms and unit cel
 
 ## Streaming and precision
 
-- The Worker slices the local file (64 KiB first read, then 512 KiB) and feeds
-  an incremental Rust parser. The parser supports split UTF-8 or CRLF, has a
+- The Worker uses one persistent local file stream with a reusable BYOB buffer
+  (adaptive reads up to 4 MiB) and feeds an incremental Rust parser. The parser supports split UTF-8 or CRLF, has a
   bounded record buffer, and verifies the final declared row count.
 - Canonical coordinates (f64), element and original source-row ID remain with
   the Worker. A bounded adaptive octree chooses real atoms for the current

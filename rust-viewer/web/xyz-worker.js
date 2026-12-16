@@ -7,16 +7,27 @@ const MAX_BYTES = 4 * 1024 * 1024;
 const REPORT_INTERVAL_MS = 200;
 const PARSE_TARGET_MS = 14;
 const PARSE_SLOW_MS = 25;
-const IO_GROWTH_LIMIT_MS = 50;
 
 let scene;
+let streamReader;
 let started = false;
 let failed = false;
 const timings = { ioMs: 0, parseMs: 0, sampleMs: 0, readCalls: 0 };
 
+function releaseReadStream() {
+  const reader = streamReader;
+  streamReader = undefined;
+  if (!reader) return;
+  // We stop at File.size rather than needing another read past the final byte.
+  // Cancellation closes the source, including when a view fails mid-read.
+  reader.cancel().catch(() => {});
+  reader.releaseLock();
+}
+
 function fail(error) {
   if (failed) return;
   failed = true;
+  releaseReadStream();
   scene?.free();
   scene = undefined;
   self.postMessage({ kind: 'error', error: String(error) });
@@ -36,31 +47,21 @@ async function ingest(file) {
       parsed, declared: scene.declared(), bounds: scene.bounds(), ...timings,
     });
   };
-  while (read < file.size && !failed) {
+  const parse = bytes => {
     const firstRead = read === 0;
-    const end = Math.min(file.size, read + (firstRead ? FIRST_BYTES : chunkBytes));
-    const ioStart = performance.now();
-    const samplesBeforeRead = timings.sampleMs;
-    const buffer = await file.slice(read, end).arrayBuffer();
-    if (failed) return;
-    const parseStart = performance.now();
-    // A pending Blob read lets the Worker service view requests. Do not charge
-    // that snapshot work twice when it ran while the read was outstanding.
-    const ioElapsed = Math.max(0, parseStart - ioStart - (timings.sampleMs - samplesBeforeRead));
-    timings.ioMs += ioElapsed;
-    timings.readCalls += 1;
-    scene.feed(new Uint8Array(buffer));
-    read = end;
+    const start = performance.now();
+    scene.feed(bytes);
+    read += bytes.byteLength;
     const now = performance.now();
-    const parseElapsed = now - parseStart;
+    const parseElapsed = now - start;
     timings.parseMs += parseElapsed;
 
     if (!firstRead) {
-      // Parsing is synchronous, unlike the Blob read. Keep its bursts short
-      // enough for view messages, without turning a fast import into tiny reads.
+      // Only synchronous parsing blocks view messages. A slow read does not
+      // justify smaller reads: the streaming source can have fixed I/O overhead.
       if (parseElapsed > PARSE_SLOW_MS) {
         chunkBytes = Math.max(MIN_BYTES, chunkBytes / 2);
-      } else if (parseElapsed < PARSE_TARGET_MS && ioElapsed < IO_GROWTH_LIMIT_MS) {
+      } else if (parseElapsed < PARSE_TARGET_MS) {
         chunkBytes = Math.min(MAX_BYTES, chunkBytes * 2);
       }
     }
@@ -71,15 +72,61 @@ async function ingest(file) {
       lastReport = now;
       progress(false, firstAtoms || scene.parsed());
     }
-    // The next asynchronous read already yields; no timer-clamped yield is
-    // needed here. The main thread still permits only one outstanding view.
+  };
+
+  const stream = file.stream();
+  let byob = true;
+  try {
+    streamReader = stream.getReader({ mode: 'byob' });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    byob = false;
+    streamReader = stream.getReader();
   }
-  if (!failed) {
-    const start = performance.now();
-    scene.finish();
-    timings.parseMs += performance.now() - start;
-    progress(true, scene.parsed());
+
+  let buffer = byob ? new ArrayBuffer(FIRST_BYTES) : undefined;
+  try {
+    while (read < file.size && !failed) {
+      const requested = Math.min(file.size - read, read === 0 ? FIRST_BYTES : chunkBytes);
+      if (byob && buffer.byteLength < requested) buffer = new ArrayBuffer(requested);
+      const ioStart = performance.now();
+      const samplesBeforeRead = timings.sampleMs;
+      const { value, done } = await (byob
+        ? streamReader.read(new Uint8Array(buffer, 0, requested))
+        : streamReader.read());
+      if (failed) return;
+      // Snapshot work can run while the stream read is outstanding.
+      timings.ioMs += Math.max(0, performance.now() - ioStart - (timings.sampleMs - samplesBeforeRead));
+      timings.readCalls += 1;
+      if (done || !value?.byteLength || value.byteLength > file.size - read) {
+        throw new Error('本地文件字节流与文件大小不一致。');
+      }
+
+      if (byob) {
+        // read() transfers the backing buffer; the returned view owns it now.
+        buffer = value.buffer;
+        parse(value);
+      } else {
+        // A default reader can deliver more than requested. Bound parser bursts
+        // and still emit the first preview after at most FIRST_BYTES bytes.
+        for (let offset = 0; offset < value.byteLength && !failed;) {
+          const end = Math.min(value.byteLength, offset + (read === 0 ? FIRST_BYTES : chunkBytes));
+          parse(value.subarray(offset, end));
+          offset = end;
+          if (offset < value.byteLength) await new Promise(resolve => setTimeout(resolve, 0));
+        }
+      }
+    }
+    if (!failed) {
+      const start = performance.now();
+      scene.finish();
+      timings.parseMs += performance.now() - start;
+      progress(true, scene.parsed());
+    }
+  } finally {
+    releaseReadStream();
   }
+
 }
 
 self.onmessage = ({ data }) => {
