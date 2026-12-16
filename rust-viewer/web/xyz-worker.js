@@ -10,6 +10,7 @@ const PARSE_SLOW_MS = 25;
 const yieldToMessages = () => new Promise(resolve => setTimeout(resolve, 0));
 
 let scene;
+let retainedSource;
 let streamReader;
 let started = false;
 let failed = false;
@@ -31,20 +32,28 @@ function fail(error) {
   releaseReadStream();
   scene?.free();
   scene = undefined;
+  retainedSource = undefined;
   self.postMessage({ kind: 'error', error: String(error) });
   self.close();
 }
 
-async function ingest(file) {
+async function ingest(file, extended) {
   await init();
-  scene = new StreamingXyz();
+  scene = new StreamingXyz(extended);
+  if (extended) retainedSource = file;
   let read = 0;
   let chunkBytes = INITIAL_BYTES;
   let lastReport = -Infinity;
   let reportedAtoms = false;
+  let metadataSent = false;
   const progress = (done, parsed) => {
+    let metadata;
+    if (extended && parsed > 0 && !metadataSent) {
+      metadata = { lattice: scene.lattice(), pbc: scene.pbc(), hasIds: scene.has_ids() };
+      metadataSent = true;
+    }
     self.postMessage({
-      kind: 'progress', read, size: file.size, done,
+      kind: 'progress', read, size: file.size, done, metadata,
       parsed, declared: scene.declared(), bounds: scene.bounds(), ...timings,
     });
   };
@@ -148,10 +157,19 @@ self.onmessage = ({ data }) => {
     }
     return;
   }
+  if (data.kind === 'source-row' && retainedSource && scene && Number.isInteger(data.row)
+      && data.row >= 0 && data.row < scene.parsed()) {
+    const [lo, hi] = scene.row_range(data.row);
+    retainedSource.slice(lo, hi).text().then(
+      text => self.postMessage({kind: 'source-row', row: data.row, text}),
+      fail,
+    );
+    return;
+  }
   if (started) return;
   if (data.kind === 'open') {
     started = true;
-    ingest(data.file).catch(fail);
+    ingest(data.file, data.extended === true).catch(fail);
   } else if (data.kind === 'periodic') {
     started = true;
     (async () => {

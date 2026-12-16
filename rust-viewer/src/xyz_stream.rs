@@ -1,18 +1,22 @@
 //! A bounded, incremental parser for one plain XYZ frame.
 
-use crate::structure::Element;
+use crate::{
+    extxyz::{parse_extxyz_header, ExtXyzHeader, PropertyKind},
+    structure::Element,
+};
 use glam::DVec3;
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 pub const MAX_STREAM_XYZ_ATOMS: u32 = 20_000_000;
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XyzStreamError {
     InvalidCount,
     CountOutOfRange,
     MissingComment,
     ExtendedXyz,
+    ExtendedError { line: u32, reason: String },
     InvalidUtf8 { line: u32 },
     LineTooLong { line: u32 },
     InvalidAtom { line: u32 },
@@ -30,7 +34,8 @@ impl fmt::Display for XyzStreamError {
                 write!(f, "单帧 XYZ 支持 1 到 {MAX_STREAM_XYZ_ATOMS} 个原子。")
             }
             Self::MissingComment => f.write_str("XYZ 缺少第 2 行注释。"),
-            Self::ExtendedXyz => f.write_str("暂不支持 ExtXYZ 元数据。"),
+            Self::ExtendedXyz => f.write_str("请用 .extxyz 文件扩展名打开带元数据的结构。"),
+            Self::ExtendedError { line, ref reason } => write!(f, "ExtXYZ 第 {line} 行：{reason}"),
             Self::InvalidUtf8 { line } => write!(f, "XYZ 第 {line} 行不是有效的 UTF-8。"),
             Self::LineTooLong { line } => write!(f, "XYZ 第 {line} 行超过 64 KiB。"),
             Self::InvalidAtom { line } => {
@@ -65,11 +70,136 @@ pub struct XyzStream {
     last_element: Option<Element>,
     failed: bool,
     finished: bool,
+    extended: Option<Extension>,
+}
+
+#[derive(Default)]
+struct Extension {
+    header: Option<ExtXyzHeader>,
+    id_column: Option<usize>,
+    ids: Vec<i64>,
+    seen_ids: HashSet<i64>,
+    cursor: u64,
+    // Only byte spans are indexed. The browser Worker keeps the original File
+    // so non-display properties are accessible without copying their values.
+    row_ranges: Vec<[u32; 2]>,
+}
+
+impl Extension {
+    fn set_header(&mut self, text: &str) -> Result<(), String> {
+        let header = parse_extxyz_header(text).map_err(|e| e.to_string())?;
+        if let Some(id) = header.property("id") {
+            if id.kind != PropertyKind::Integer || id.width != 1 {
+                return Err("原子 id 必须使用 id:I:1。".into());
+            }
+            self.id_column = Some(id.offset);
+        }
+        self.header = Some(header);
+        Ok(())
+    }
+
+    fn parse_row(&mut self, text: &str) -> Result<(DVec3, Element), String> {
+        let header = self.header.as_ref().expect("header precedes rows");
+        let mut tokens = text.split_ascii_whitespace();
+        let mut coords = [0.0; 3];
+        let mut symbol = None;
+        let mut explicit_id = None;
+        for property in header.properties() {
+            for column in property.columns() {
+                let token = tokens.next().ok_or("原子行缺少列。")?;
+                let invalid = || format!("第 {} 列不符合 {} 的类型。", column + 1, property.name);
+                match property.kind {
+                    PropertyKind::String => {
+                        if token.contains(['"', '\'']) {
+                            return Err("暂不支持带引号的逐原子字符串。".into());
+                        }
+                        if column == header.species_offset() {
+                            symbol = Some(Element::parse(token).ok_or_else(invalid)?);
+                        }
+                    }
+                    PropertyKind::Integer => {
+                        let value: i64 = token.parse().map_err(|_| invalid())?;
+                        if Some(column) == self.id_column {
+                            explicit_id = Some(value);
+                        }
+                    }
+                    PropertyKind::Real => {
+                        let value: f64 = token.parse().map_err(|_| invalid())?;
+                        if !value.is_finite() {
+                            return Err(invalid());
+                        }
+                        let p = header.position_offset();
+                        if (p..p + 3).contains(&column) {
+                            if value.abs() > 1.0e12 {
+                                return Err(invalid());
+                            }
+                            coords[column - p] = value;
+                        }
+                    }
+                    PropertyKind::Logical => {
+                        if !["T", "F", "true", "false"]
+                            .iter()
+                            .any(|s| token.eq_ignore_ascii_case(s))
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                }
+            }
+        }
+        if tokens.next().is_some() {
+            return Err("原子行包含额外列。".into());
+        }
+        if let Some(id) = explicit_id {
+            if !self.seen_ids.insert(id) {
+                return Err(format!("原子 id {id} 重复。"));
+            }
+            self.ids.push(id);
+        }
+        let end = self.cursor + text.len() as u64;
+        if end > u64::from(u32::MAX) {
+            return Err("ExtXYZ 源文件偏移超限。".into());
+        }
+        self.row_ranges.push([self.cursor as u32, end as u32]);
+        Ok((
+            DVec3::from_array(coords),
+            symbol.expect("validated species column"),
+        ))
+    }
 }
 
 impl XyzStream {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn extended() -> Self {
+        Self {
+            extended: Some(Extension::default()),
+            ..Self::default()
+        }
+    }
+
+    pub fn header(&self) -> Option<&ExtXyzHeader> {
+        self.extended.as_ref()?.header.as_ref()
+    }
+
+    pub fn has_ids(&self) -> bool {
+        self.extended
+            .as_ref()
+            .is_some_and(|x| x.id_column.is_some())
+    }
+
+    pub fn source_id(&self, row: u32) -> Option<i64> {
+        self.extended.as_ref()?.ids.get(row as usize).copied()
+    }
+
+    pub fn source_row_range(&self, row: u32) -> Option<[u32; 2]> {
+        self.extended
+            .as_ref()?
+            .row_ranges
+            .get(row as usize)
+            .copied()
     }
 
     pub fn declared(&self) -> Option<u32> {
@@ -115,13 +245,28 @@ impl XyzStream {
             }
             self.declared = Some(size as u32);
         } else if line == 2 {
-            if text.contains("Properties=") || text.contains("Lattice=") {
+            if let Some(ext) = &mut self.extended {
+                ext.set_header(text)
+                    .map_err(|reason| XyzStreamError::ExtendedError { line, reason })?;
+            } else if ["Properties", "Lattice"].iter().any(|key| {
+                text.match_indices(key).any(|(i, token)| {
+                    let first = i == 0 || text.as_bytes()[i - 1].is_ascii_whitespace();
+                    first && text[i + token.len()..].trim_start().starts_with('=')
+                })
+            }) {
                 return Err(XyzStreamError::ExtendedXyz);
             }
         } else if Some(self.parsed) == self.declared {
             if !text.trim().is_empty() {
                 return Err(XyzStreamError::ExtraData { line });
             }
+        } else if let Some(ext) = &mut self.extended {
+            let (position, element) = ext
+                .parse_row(text)
+                .map_err(|reason| XyzStreamError::ExtendedError { line, reason })?;
+            let id = self.parsed;
+            self.parsed += 1;
+            emit(id, position, element);
         } else {
             let invalid = || XyzStreamError::InvalidAtom { line };
             let mut fields = text.split_ascii_whitespace();
@@ -146,6 +291,9 @@ impl XyzStream {
             self.parsed += 1;
             self.last_element = Some(element);
             emit(id, DVec3::from_array(coords), element);
+        }
+        if let Some(ext) = &mut self.extended {
+            ext.cursor += bytes.len() as u64 + 1;
         }
         self.lines = line;
         Ok(())
@@ -216,6 +364,12 @@ impl XyzStream {
         })();
         self.failed = result.is_err();
         self.finished = result.is_ok();
+        if self.finished {
+            if let Some(ext) = &mut self.extended {
+                // Duplicate detection is needed only during ingest.
+                ext.seen_ids = HashSet::new();
+            }
+        }
         result
     }
 }
@@ -223,6 +377,62 @@ impl XyzStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extxyz_keeps_property_order_ids_and_crlf_source_spans_in_all_splits() {
+        let header = r#"Lattice="2 0 0 1 3 0 -1 1 4" pbc="T F T" Properties=id:I:1:forces:R:3:species:S:1:pos:R:3:active:L:1:note:S:1 energy=-1.7"#;
+        let first = "9007199254740993 1 2 3 Fe 1 2 2 T 初始";
+        let second = "-9 0 0 0 H 0.25 0.5 0.75 F plain";
+        let text = format!("\u{feff}2\r\n{header}\r\n{first}\r\n{second}");
+        for chunk_size in 1..=text.len() + 1 {
+            let mut reader = XyzStream::extended();
+            let mut atoms = Vec::new();
+            for chunk in text.as_bytes().chunks(chunk_size) {
+                reader
+                    .feed(chunk, |row, p, e| atoms.push((row, p, e.symbol())))
+                    .unwrap();
+            }
+            reader
+                .finish(|row, p, e| atoms.push((row, p, e.symbol())))
+                .unwrap();
+            assert_eq!(
+                atoms,
+                [
+                    (0, DVec3::new(1.0, 2.0, 2.0), "Fe"),
+                    (1, DVec3::new(0.25, 0.5, 0.75), "H")
+                ]
+            );
+            assert_eq!(reader.source_id(0), Some(9_007_199_254_740_993));
+            assert_eq!(reader.source_id(1), Some(-9));
+            assert_eq!(reader.header().unwrap().pbc, Some([true, false, true]));
+            assert_eq!(&reader.header().unwrap().metadata[0].value, "-1.7");
+            for (index, expected) in [format!("{first}\r"), second.into()]
+                .into_iter()
+                .enumerate()
+            {
+                let [lo, hi] = reader.source_row_range(index as u32).unwrap();
+                assert_eq!(&text[lo as usize..hi as usize], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn extxyz_rejects_duplicate_ids_invalid_auxiliary_types_extra_frames_and_columns() {
+        for rows in [
+            "7 H 0 0 0 F\n7 H 1 1 1 T\n",
+            "7 H 0 0 0 maybe\n8 H 1 1 1 T\n",
+            "7 H 0 0 0\n8 H 1 1 1 T\n",
+            "7 H 0 0 0 F extra\n8 H 1 1 1 T\n",
+            "7 H 0 0 0 F\n8 H 1 1 1 T\n1\ncomment\nH 0 0 0\n",
+        ] {
+            let text = format!("2\nProperties=id:I:1:species:S:1:pos:R:3:active:L:1\n{rows}");
+            let mut reader = XyzStream::extended();
+            assert!(
+                reader.feed(text.as_bytes(), |_, _, _| {}).is_err(),
+                "{rows}"
+            );
+        }
+    }
 
     #[test]
     fn streams_bom_crlf_unicode_and_exact_coordinates_at_every_boundary() {

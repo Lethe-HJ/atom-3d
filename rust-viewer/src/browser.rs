@@ -14,9 +14,9 @@ use web_sys::{
 use crate::{
     gpu::Gpu,
     periodic::ReplicaGrid,
-    stream_wire::{decode_snapshot, MAX_FILE_BYTES},
+    stream_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
     structure::{parse_crystal_json, Structure},
-    view::{DisplayModel, View, ATOM_RADIUS},
+    view::{cell_corners, cell_lines, DisplayModel, View, ATOM_RADIUS},
     FIXTURE,
 };
 
@@ -59,8 +59,71 @@ impl Frame {
                 .iter()
                 .map(|p| ((*p - self.center) * self.scale).as_vec3())
                 .collect(),
-            cell_lines: Vec::new(),
+            cell_lines: structure
+                .cell
+                .map(cell_corners)
+                .map(|corners| cell_lines(corners, |p| ((p - self.center) * self.scale).as_vec3()))
+                .unwrap_or_default(),
         }
+    }
+}
+
+struct ExtendedInfo {
+    lattice: Option<[DVec3; 3]>,
+    pbc: Option<[bool; 3]>,
+    has_ids: bool,
+}
+
+impl ExtendedInfo {
+    fn from_worker(metadata: &JsValue) -> Option<Self> {
+        let raw_lattice = Reflect::get(metadata, &"lattice".into())
+            .ok()?
+            .dyn_into::<Float64Array>()
+            .ok()?;
+        let raw_flags = Reflect::get(metadata, &"pbc".into())
+            .ok()?
+            .dyn_into::<Uint8Array>()
+            .ok()?;
+        let has_ids = Reflect::get(metadata, &"hasIds".into()).ok()?.as_bool()?;
+        let lattice = match raw_lattice.length() {
+            0 => None,
+            9 => {
+                let values = raw_lattice.to_vec();
+                if !values.iter().all(|v| v.is_finite()) {
+                    return None;
+                }
+                Some(std::array::from_fn(|i| DVec3::from_slice(&values[i * 3..])))
+            }
+            _ => return None,
+        };
+        let pbc = match raw_flags.length() {
+            0 => None,
+            3 => {
+                let [x, y, z]: [u8; 3] = raw_flags.to_vec().try_into().ok()?;
+                if [x, y, z].iter().any(|v| *v > 1) {
+                    return None;
+                }
+                Some([x != 0, y != 0, z != 0])
+            }
+            _ => return None,
+        };
+        Some(Self {
+            lattice,
+            pbc,
+            has_ids,
+        })
+    }
+
+    fn fit_bounds(&self, mut bounds: [f64; 6]) -> [f64; 6] {
+        if let Some(lattice) = self.lattice {
+            for corner in cell_corners(lattice) {
+                for i in 0..3 {
+                    bounds[i] = bounds[i].min(corner[i]);
+                    bounds[i + 3] = bounds[i + 3].max(corner[i]);
+                }
+            }
+        }
+        bounds
     }
 }
 
@@ -68,6 +131,7 @@ struct Backup {
     structure: Structure,
     display: DisplayModel,
     ids: Option<Vec<u32>>,
+    explicit_ids: Option<Vec<i64>>,
     periodic_identity: Option<(ReplicaGrid, u32)>,
     view: View,
     radius: f32,
@@ -86,6 +150,7 @@ struct Progressive {
     parsed: u32,
     declared: u32,
     periodic: Option<ReplicaGrid>,
+    extended_info: Option<ExtendedInfo>,
     done: bool,
     first_preview: bool,
     first_pick: bool,
@@ -105,6 +170,7 @@ impl Progressive {
             parsed: 0,
             declared: 0,
             periodic: None,
+            extended_info: None,
             done: false,
             first_preview: false,
             first_pick: false,
@@ -134,6 +200,7 @@ struct App {
     selected: Option<usize>,
     selected_id: Option<u32>,
     source_ids: Option<Vec<u32>>,
+    explicit_ids: Option<Vec<i64>>,
     periodic_identity: Option<(ReplicaGrid, u32)>,
     progressive_view: bool,
     radius: f32,
@@ -173,6 +240,7 @@ impl App {
         self.view = View::default();
         self.radius = ATOM_RADIUS;
         self.source_ids = None;
+        self.explicit_ids = None;
         self.periodic_identity = None;
         self.progressive_view = false;
         self.set_selection(None);
@@ -191,6 +259,8 @@ impl App {
             });
             let label = if let Some((source, [i, j, k])) = identity {
                 format!("源原子 #{} · 副本 [{i}, {j}, {k}]", source + 1)
+            } else if let Some(ids) = &self.explicit_ids {
+                format!("原子 #{} · 文件 ID {}", id + 1, ids[i])
             } else {
                 format!("原子 #{}", id + 1)
             };
@@ -218,6 +288,7 @@ impl App {
             structure: self.structure.clone(),
             display: self.display.clone(),
             ids: self.source_ids.clone(),
+            explicit_ids: self.explicit_ids.clone(),
             periodic_identity: self.periodic_identity,
             view: self.view.clone(),
             radius: self.radius,
@@ -260,6 +331,7 @@ impl App {
             self.structure = backup.structure;
             self.display = backup.display;
             self.source_ids = backup.ids;
+            self.explicit_ids = backup.explicit_ids;
             self.periodic_identity = backup.periodic_identity;
             self.view = backup.view;
             self.radius = backup.radius;
@@ -321,9 +393,27 @@ impl App {
             }
             return;
         }
+        let cell = load
+            .extended_info
+            .as_ref()
+            .map_or_else(String::new, |info| {
+                let cell = if info.lattice.is_some() {
+                    " · 晶胞"
+                } else {
+                    ""
+                };
+                match info.pbc {
+                    Some(flags) => {
+                        let [a, b, c] = flags.map(|flag| if flag { 'T' } else { 'F' });
+                        format!("{cell} · PBC [{a}, {b}, {c}]")
+                    }
+                    None if info.lattice.is_some() => format!("{cell} · 未标注 PBC"),
+                    None => String::new(),
+                }
+            });
         self.summary.set_text_content(Some(&format!(
-            "{} · 已读 {}/{} 个原子 · 当前绘制 {}",
-            load.filename, load.parsed, load.declared, drawn
+            "{} · 已读 {}/{} 个原子 · 当前绘制 {}{}",
+            load.filename, load.parsed, load.declared, drawn, cell
         )));
         let _ = self
             .canvas
@@ -522,10 +612,22 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             let Some(load) = &mut app.progressive else {
                 return Ok(());
             };
+            let metadata = Reflect::get(message, &"metadata".into()).map_err(|_| invalid())?;
+            if !metadata.is_undefined() {
+                if load.extended_info.is_some() || load.periodic.is_some() {
+                    return Err(invalid());
+                }
+                load.extended_info =
+                    Some(ExtendedInfo::from_worker(&metadata).ok_or_else(invalid)?);
+            }
             if parsed < load.parsed {
                 return Err(invalid());
             }
             if let Some(bounds) = bounds {
+                let bounds = load
+                    .extended_info
+                    .as_ref()
+                    .map_or(bounds, |info| info.fit_bounds(bounds));
                 load.bounds = Some(bounds);
                 if load.frame.is_none() {
                     load.frame = Some(Frame::from_bounds(bounds));
@@ -592,7 +694,15 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 .ok()
                 .and_then(|v| v.dyn_into::<Uint8Array>().ok())
                 .ok_or("XYZ Worker 未返回预览缓冲。")?;
-            let (sample, ids) = decode_snapshot(&bytes.to_vec())?;
+            let ViewSnapshot {
+                structure: mut sample,
+                rows: ids,
+                explicit_ids,
+            } = decode_snapshot(
+                &bytes.to_vec(),
+                load.extended_info.as_ref().is_some_and(|info| info.has_ids),
+            )?;
+            sample.cell = load.extended_info.as_ref().and_then(|info| info.lattice);
             if !ids.iter().all(|id| *id < load.declared) {
                 return Err("XYZ Worker 返回无效的原子编号。".into());
             }
@@ -604,6 +714,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.structure = sample;
             app.display = display;
             app.source_ids = Some(ids);
+            app.explicit_ids = explicit_ids;
             app.periodic_identity = load.periodic.map(|grid| (grid, load.parsed));
             let _ = app
                 .canvas
@@ -704,7 +815,9 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
             return;
         }
         let request = Object::new();
-        if Reflect::set(&request, &"kind".into(), &"open".into()).is_ok()
+        let extended = file.name().to_ascii_lowercase().ends_with(".extxyz");
+        if Reflect::set(&request, &"extended".into(), &extended.into()).is_ok()
+            && Reflect::set(&request, &"kind".into(), &"open".into()).is_ok()
             && Reflect::set(&request, &"file".into(), &file).is_ok()
         {
             start_worker(&state, &request, file.name(), None);
@@ -768,6 +881,7 @@ pub async fn start() -> Result<(), JsValue> {
         selected: None,
         selected_id: None,
         source_ids: None,
+        explicit_ids: None,
         periodic_identity: None,
         progressive_view: false,
         radius: ATOM_RADIUS,

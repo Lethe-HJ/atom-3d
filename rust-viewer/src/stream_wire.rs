@@ -23,9 +23,13 @@ pub struct StreamingXyz {
 #[wasm_bindgen]
 impl StreamingXyz {
     #[wasm_bindgen(constructor)]
-    pub fn new() -> StreamingXyz {
+    pub fn new(extended: bool) -> StreamingXyz {
         Self {
-            parser: XyzStream::new(),
+            parser: if extended {
+                XyzStream::extended()
+            } else {
+                XyzStream::new()
+            },
             scene: StreamScene::new(),
             min: DVec3::splat(f64::INFINITY),
             max: DVec3::splat(f64::NEG_INFINITY),
@@ -82,12 +86,47 @@ impl StreamingXyz {
         values.into_boxed_slice()
     }
 
+    pub fn has_ids(&self) -> bool {
+        self.parser.has_ids()
+    }
+
+    pub fn lattice(&self) -> Box<[f64]> {
+        self.parser
+            .header()
+            .and_then(|h| h.lattice)
+            .map(|v| v.into_iter().flat_map(|axis| axis.to_array()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn pbc(&self) -> Box<[u8]> {
+        self.parser
+            .header()
+            .and_then(|h| h.pbc)
+            .map(|v| Box::<[u8]>::from(v.map(u8::from)))
+            .unwrap_or_default()
+    }
+
+    pub fn row_range(&self, row: u32) -> Box<[u32]> {
+        self.parser
+            .source_row_range(row)
+            .map(Box::<[u32]>::from)
+            .unwrap_or_default()
+    }
+
     // fixed layout: center xyz, scale, normalized view rotation xyzw, half extents.
     pub fn snapshot(&self, params: &[f64]) -> Result<Box<[u8]>, JsValue> {
         let atoms = self.scene.snapshot(&view_request(params)?);
-        let mut out = Vec::with_capacity(atoms.len() * RECORD_BYTES);
+        let has_ids = self.parser.has_ids();
+        let mut out = Vec::with_capacity(atoms.len() * record_size(has_ids));
         for atom in atoms {
             encode_atom(&mut out, atom.id, atom.point, atom.element);
+            if has_ids {
+                let source_id = self
+                    .parser
+                    .source_id(atom.id)
+                    .expect("sample came from declared ID schema");
+                out.extend(source_id.to_le_bytes());
+            }
         }
         Ok(out.into_boxed_slice())
     }
@@ -190,15 +229,27 @@ fn encode_atom(out: &mut Vec<u8>, id: u32, point: DVec3, element: Element) {
     out.push(element.index());
 }
 
-pub(crate) fn decode_snapshot(bytes: &[u8]) -> Result<(Structure, Vec<u32>), &'static str> {
-    if bytes.len() % RECORD_BYTES != 0 || bytes.len() / RECORD_BYTES > SNAPSHOT_BUDGET {
+fn record_size(has_ids: bool) -> usize {
+    RECORD_BYTES + if has_ids { 8 } else { 0 }
+}
+
+pub(crate) struct ViewSnapshot {
+    pub structure: Structure,
+    pub rows: Vec<u32>,
+    pub explicit_ids: Option<Vec<i64>>,
+}
+
+pub(crate) fn decode_snapshot(bytes: &[u8], has_ids: bool) -> Result<ViewSnapshot, &'static str> {
+    let width = record_size(has_ids);
+    if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
         return Err("无效的 Worker 预览缓冲。");
     }
-    let count = bytes.len() / RECORD_BYTES;
-    let mut ids = Vec::with_capacity(count);
+    let count = bytes.len() / width;
+    let mut rows = Vec::with_capacity(count);
+    let mut explicit_ids = has_ids.then(|| Vec::with_capacity(count));
     let mut positions = Vec::with_capacity(count);
     let mut elements = Vec::with_capacity(count);
-    for row in bytes.chunks_exact(RECORD_BYTES) {
+    for row in bytes.chunks_exact(width) {
         let xyz = std::array::from_fn(|axis| {
             let at = 4 + axis * 8;
             f64::from_le_bytes(row[at..at + 8].try_into().unwrap())
@@ -208,9 +259,16 @@ pub(crate) fn decode_snapshot(bytes: &[u8]) -> Result<(Structure, Vec<u32>), &'s
             return Err("Worker 预览坐标无效。");
         }
         let element = Element::from_index(row[28]).ok_or("Worker 预览元素无效。")?;
-        ids.push(u32::from_le_bytes(row[..4].try_into().unwrap()));
+        rows.push(u32::from_le_bytes(row[..4].try_into().unwrap()));
+        if let Some(ids) = &mut explicit_ids {
+            ids.push(i64::from_le_bytes(row[RECORD_BYTES..].try_into().unwrap()));
+        }
         positions.push(point);
         elements.push(element);
     }
-    Ok((Structure::from_sample(positions, elements), ids))
+    Ok(ViewSnapshot {
+        structure: Structure::from_sample(positions, elements),
+        rows,
+        explicit_ids,
+    })
 }

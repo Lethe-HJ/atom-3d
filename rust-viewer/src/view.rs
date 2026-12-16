@@ -23,11 +23,20 @@ pub struct DisplayModel {
     pub cell_lines: Vec<Vec3>,
 }
 
+pub(crate) fn cell_corners([a, b, c]: [DVec3; 3]) -> [DVec3; 8] {
+    [DVec3::ZERO, a, b, a + b, c, a + c, b + c, a + b + c]
+}
+
+pub(crate) fn cell_lines(corners: [DVec3; 8], normalize: impl Fn(DVec3) -> Vec3) -> Vec<Vec3> {
+    EDGES
+        .iter()
+        .flat_map(|&(i, j)| [normalize(corners[i]), normalize(corners[j])])
+        .collect()
+}
+
 impl DisplayModel {
     pub fn new(s: &Structure) -> Self {
-        let corners = s
-            .cell
-            .map(|[a, b, c]| [DVec3::ZERO, a, b, a + b, c, a + c, b + c, a + b + c]);
+        let corners = s.cell.map(cell_corners);
         let mut all = s
             .positions()
             .iter()
@@ -45,12 +54,7 @@ impl DisplayModel {
         let normalize = |p: DVec3| ((p - center) * inv_radius).as_vec3();
         let points = s.positions().iter().copied().map(normalize).collect();
         let cell_lines = corners
-            .map(|c| {
-                EDGES
-                    .iter()
-                    .flat_map(|&(i, j)| [normalize(c[i]), normalize(c[j])])
-                    .collect()
-            })
+            .map(|c| cell_lines(c, normalize))
             .unwrap_or_default();
         Self { points, cell_lines }
     }

@@ -217,6 +217,39 @@ try {
   assert.match(await js('document.querySelector("#selection").textContent'), /#1.*Au/);
   assert((await metrics()).importFirstPickMs);
 
+  if (process.env.ATOM3D_EXTXYZ === '1') {
+    const structure = '1\r\nLattice="2 0 0 1 3 0 -1 1 4" pbc="T F T" Properties=id:I:1:forces:R:3:species:S:1:pos:R:3:active:L:1:note:S:1 energy=-1.7\r\n9007199254740993 1 2 3 Fe 1 2 2 T 初始';
+    const ext = join(root, 'skew.extxyz');
+    await writeFile(ext, structure);
+    await choose(ext);
+    await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
+    assert.match(await js('document.querySelector("#structure").textContent'), /晶胞 · PBC \[T, F, T\]/);
+    const selected = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...selected, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...selected, button: 'left', clickCount: 1 });
+    await poll('document.querySelector("#selection").textContent.includes("9007199254740993")');
+    assert.match(await js('document.querySelector("#selection").textContent'), /Fe · \(1.0000, 2.0000, 2.0000\)/);
+    const raw = await js(`new Promise((resolve, reject) => {
+      const worker = new Worker('./xyz-worker.js', {type:'module'});
+      worker.onmessage = ({data}) => {
+        if (data.kind === 'progress' && data.done) worker.postMessage({kind:'source-row', row:0});
+        if (data.kind === 'source-row') { worker.terminate(); resolve(data.text); }
+        if (data.kind === 'error') { worker.terminate(); reject(new Error(data.error)); }
+      };
+      worker.postMessage({kind:'open', extended:true, file:new File([${JSON.stringify(structure)}], 'skew.extxyz')});
+    })`);
+    assert.equal(raw, structure.split('\n').at(-1));
+    const badExt = join(root, 'duplicate.extxyz');
+    await writeFile(badExt, '2\nProperties=id:I:1:species:S:1:pos:R:3\n7 H 0 0 0\n7 H 1 1 1');
+    await choose(badExt);
+    await poll(state('importState') + ' === "error"');
+    assert.match(await js('document.querySelector("#status").textContent'), /id 7 重复/);
+    assert.match(await js('document.querySelector("#structure").textContent'), /skew.extxyz/);
+    await choose(single);
+    await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
+    console.log('ExtXYZ: skewed cell, explicit PBC, full-width source ID, original extra columns and duplicate rejection verified.');
+  }
+
   const truncated = join(root, 'bad.xyz');
   await writeFile(truncated, '4\ntruncated\nH 0 0 0\n');
   await choose(truncated);
