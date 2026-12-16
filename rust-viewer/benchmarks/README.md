@@ -77,3 +77,22 @@ The preview also exposes cumulative read time, Rust ingestion time (parser and
 spatial index), snapshot time and file read call count on the canvas data
 attributes. Sampling and file reads may overlap in the Worker, so the counters
 are not meant to add up to wall-clock time.
+
+### Published nanoporous-gold file
+
+The [TU Hamburg simulation snapshot](https://doi.org/10.15480/336.2393) is
+CC0 and contains **11,222,395** unique occupied Au rows (type 2), verified
+against the file header and publisher checksum. [Download the exact ZIP](https://tore.tuhh.de/dspace-cris-server/api/core/bitstreams/1143bccd-1f29-447d-ae5f-6b52e1fbac08/content).
+The ZIP is 45,079,598 bytes and has SHA-256
+`d94a959533972ff48f9be4654e23104e0cf5329b3889580628cb015d4d402305`.
+
+~~~sh
+python3 benchmarks/convert_tuhh_gold.py 200_35_449_120_0900.0504.txt.zip /tmp/au-11222395.xyz
+node benchmarks/smoke_worker.mjs /tmp/au-11222395.xyz 11222395
+ATOM3D_EXPECTED_ROWS=11222395 node benchmarks/smoke_chrome.mjs /path/to/chrome /tmp/au-11222395.xyz
+~~~
+
+The resulting XYZ is 254,992,270 bytes, SHA-256
+`c77ab5e122a20e1a307e41b23313258ffd8f74eb0fb580085529b0efc85c294f`.
+It preserves the coordinate text (Å). The original 816 Å box and simulation site
+IDs stay in the source dump; XYZ pick ordinals are not the original site IDs.

@@ -13,6 +13,8 @@ import assert from 'node:assert/strict';
 const executable = process.argv[2];
 assert(executable, 'Supply a Chrome or Chrome for Testing headless binary.');
 const fullFile = process.argv[3] && resolve(process.argv[3]);
+const expectedRows = String(process.env.ATOM3D_EXPECTED_ROWS || '10000000');
+assert(/^\d+$/.test(expectedRows));
 const root = await mkdtemp(join(tmpdir(), 'atom3d-chrome-'));
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 const serverCode = 'from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler\n' +
@@ -139,7 +141,7 @@ try {
 
     await choose(fullFile);
     await poll(state('importState') + ' === "reading" && ' + state('importFirstPreviewMs'), 60000);
-    await poll(state('importState') + ' === "complete" && ' + state('importParsed') + ' === "10000000"', Number(process.env.ATOM3D_TIMEOUT_MS || 180000));
+    await poll(state('importState') + ' === "complete" && ' + state('importParsed') + ' === ' + JSON.stringify(expectedRows), Number(process.env.ATOM3D_TIMEOUT_MS || 180000));
     full = await metrics();
     assert(+full.importFirstPreviewMs < +full.importCompleteMs);
     assert(+full.importDrawn <= 24576 && +full.importDrawn > 0);
@@ -181,7 +183,7 @@ try {
   assert.equal(unexpected.length, 0, unexpected.join('\n'));
   assert(services.every(x => x.startsWith(origin + '/')), 'unexpected off-origin request');
   console.log(JSON.stringify({
-    smoke: 'LiFePO4 + file picker + exact source pick + malformed rollback' + (full ? ' + cancel + 10M' : ''),
+    smoke: 'LiFePO4 + file picker + exact source pick + malformed rollback' + (full ? ' + cancel + ' + expectedRows + ' rows' : ''),
     full, cadence, adapter,
     caveat: native ? 'rAF pacing, not physical presentation or GPU time' : 'Headless SwiftShader; no M5 performance claim',
   }, null, 2));
