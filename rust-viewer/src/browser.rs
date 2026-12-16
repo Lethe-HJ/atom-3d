@@ -13,12 +13,13 @@ use web_sys::{
 
 use crate::{
     gpu::Gpu,
+    periodic::ReplicaGrid,
     stream_wire::{decode_snapshot, MAX_FILE_BYTES},
     structure::{parse_crystal_json, Structure},
     view::{DisplayModel, View, ATOM_RADIUS},
+    FIXTURE,
 };
 
-const FIXTURE: &str = include_str!("../../public/structures/LiFePO4.json");
 type State = Rc<RefCell<App>>;
 
 struct Import {
@@ -67,6 +68,7 @@ struct Backup {
     structure: Structure,
     display: DisplayModel,
     ids: Option<Vec<u32>>,
+    periodic_identity: Option<(ReplicaGrid, u32)>,
     view: View,
     radius: f32,
     summary: Option<String>,
@@ -83,6 +85,7 @@ struct Progressive {
     dirty: bool,
     parsed: u32,
     declared: u32,
+    periodic: Option<ReplicaGrid>,
     done: bool,
     first_preview: bool,
     first_pick: bool,
@@ -101,6 +104,7 @@ impl Progressive {
             dirty: false,
             parsed: 0,
             declared: 0,
+            periodic: None,
             done: false,
             first_preview: false,
             first_pick: false,
@@ -130,6 +134,7 @@ struct App {
     selected: Option<usize>,
     selected_id: Option<u32>,
     source_ids: Option<Vec<u32>>,
+    periodic_identity: Option<(ReplicaGrid, u32)>,
     progressive_view: bool,
     radius: f32,
     progressive: Option<Progressive>,
@@ -168,6 +173,7 @@ impl App {
         self.view = View::default();
         self.radius = ATOM_RADIUS;
         self.source_ids = None;
+        self.periodic_identity = None;
         self.progressive_view = false;
         self.set_selection(None);
     }
@@ -178,12 +184,19 @@ impl App {
         if let Some(i) = index {
             let p = self.structure.positions()[i];
             let element = self.structure.elements()[i].symbol();
+            let id = self.selected_id.expect("valid selected index");
+            let identity = self.periodic_identity.and_then(|(grid, count)| {
+                grid.image(u64::from(id / count))
+                    .map(|image| (id % count, image))
+            });
+            let label = if let Some((source, [i, j, k])) = identity {
+                format!("源原子 #{} · 副本 [{i}, {j}, {k}]", source + 1)
+            } else {
+                format!("原子 #{}", id + 1)
+            };
             self.details.set_text_content(Some(&format!(
-                "原子 #{} · {element} · ({:.4}, {:.4}, {:.4}) Å",
-                self.selected_id.unwrap() + 1,
-                p.x,
-                p.y,
-                p.z
+                "{label} · {element} · ({:.4}, {:.4}, {:.4}) Å",
+                p.x, p.y, p.z
             )));
             let now = self.now();
             if self.progressive_view {
@@ -200,17 +213,20 @@ impl App {
         }
     }
 
-    fn begin_import(&mut self, filename: String) {
+    fn begin_import(&mut self, filename: String, periodic: Option<ReplicaGrid>) {
         self.backup = Some(Backup {
             structure: self.structure.clone(),
             display: self.display.clone(),
             ids: self.source_ids.clone(),
+            periodic_identity: self.periodic_identity,
             view: self.view.clone(),
             radius: self.radius,
             summary: self.summary.text_content(),
             picked: self.selected,
         });
-        self.progressive = Some(Progressive::new(filename, self.now()));
+        let mut load = Progressive::new(filename, self.now());
+        load.periodic = periodic;
+        self.progressive = Some(load);
         self.progressive_view = false;
         for key in [
             "data-import-first-preview-ms",
@@ -224,11 +240,16 @@ impl App {
             "data-import-parsed",
             "data-import-declared",
             "data-import-state",
+            "data-snapshot-sequence",
         ] {
             let _ = self.canvas.remove_attribute(key);
         }
         let _ = self.canvas.set_attribute("data-import-state", "reading");
-        self.set_status("正在 Worker 中分块读取和解析 XYZ…");
+        self.set_status(if periodic.is_some() {
+            "正在 Worker 中建立虚拟周期晶胞…"
+        } else {
+            "正在 Worker 中分块读取和解析 XYZ…"
+        });
     }
 
     fn abandon_partial(&mut self) {
@@ -239,6 +260,7 @@ impl App {
             self.structure = backup.structure;
             self.display = backup.display;
             self.source_ids = backup.ids;
+            self.periodic_identity = backup.periodic_identity;
             self.view = backup.view;
             self.radius = backup.radius;
             self.summary.set_text_content(backup.summary.as_deref());
@@ -283,6 +305,22 @@ impl App {
         } else {
             0
         };
+        if let Some(grid) = load.periodic {
+            let [a, b, c] = grid.repeats();
+            self.summary.set_text_content(Some(&format!(
+                "{} · {a} × {b} × {c} 晶胞 · {} 个虚拟原子 · 当前绘制 {drawn}",
+                load.filename, load.declared
+            )));
+            let _ = self
+                .canvas
+                .set_attribute("data-import-drawn", &drawn.to_string());
+            if self.progressive_view {
+                self.set_status(
+                    "周期复制：只存源晶胞；按视口采样，点选返回源原子编号、晶胞偏移和坐标。",
+                );
+            }
+            return;
+        }
         self.summary.set_text_content(Some(&format!(
             "{} · 已读 {}/{} 个原子 · 当前绘制 {}",
             load.filename, load.parsed, load.declared, drawn
@@ -373,7 +411,7 @@ impl App {
             _ => {}
         }
         if self.request_preview(width as f32 / height as f32).is_err() {
-            self.fail_import("无法向 XYZ Worker 请求预览。");
+            self.fail_import("无法向结构 Worker 请求预览。");
         }
     }
 }
@@ -457,7 +495,14 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 .ok()
                 .and_then(|x| x.as_bool())
                 .ok_or_else(invalid)?;
-            if parsed > declared || (done && (parsed == 0 || parsed != declared)) {
+            let periodic = app.progressive.as_ref().and_then(|load| load.periodic);
+            let valid_counts = if let Some(grid) = periodic {
+                done && parsed > 0
+                    && u64::from(parsed) * grid.replica_count() == u64::from(declared)
+            } else {
+                parsed <= declared && (!done || (parsed > 0 && parsed == declared))
+            };
+            if !valid_counts {
                 return Err(invalid());
             }
             let raw = Reflect::get(message, &"bounds".into())
@@ -559,6 +604,10 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.structure = sample;
             app.display = display;
             app.source_ids = Some(ids);
+            app.periodic_identity = load.periodic.map(|grid| (grid, load.parsed));
+            let _ = app
+                .canvas
+                .set_attribute("data-snapshot-sequence", &seq.to_string());
             app.progressive_view = true;
             if load.done {
                 app.backup = None;
@@ -573,6 +622,73 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
     }
 }
 
+fn start_worker(state: &State, request: &Object, filename: String, periodic: Option<ReplicaGrid>) {
+    let job = {
+        let mut app = state.borrow_mut();
+        cancel_import(&mut app);
+        app.abandon_partial();
+        app.begin_import(filename, periodic);
+        app.current_job
+    };
+    if let Err(error) = attach_worker(state, request, job) {
+        state.borrow_mut().fail_import(
+            &error
+                .as_string()
+                .unwrap_or_else(|| "无法启动结构 Worker。".into()),
+        );
+        schedule(state);
+    }
+}
+
+fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValue> {
+    let options = WorkerOptions::new();
+    options.set_type(WorkerType::Module);
+    let worker = match Worker::new_with_options("./xyz-worker.js", &options) {
+        Ok(worker) => worker,
+        Err(_) => {
+            return Err(JsValue::from_str("无法启动本地结构 Worker。"));
+        }
+    };
+    let weak: Weak<RefCell<App>> = Rc::downgrade(&state);
+    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        let mut app = state.borrow_mut();
+        if app.current_job != job || app.progressive.is_none() {
+            return;
+        }
+        if let Err(error) = import_update(&mut app, &event.data()) {
+            app.fail_import(&error);
+        }
+        drop(app);
+        schedule(&state);
+    });
+    let weak = Rc::downgrade(&state);
+    let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
+        if let Some(state) = weak.upgrade() {
+            let mut app = state.borrow_mut();
+            if app.current_job == job {
+                app.fail_import(&format!("结构 Worker 错误：{}", event.message()));
+                drop(app);
+                schedule(&state);
+            }
+        }
+    });
+    worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+    if let Err(error) = worker.post_message(request) {
+        worker.terminate();
+        return Err(error);
+    }
+    state.borrow_mut().import = Some(Import {
+        worker,
+        _message: on_message,
+        _error: on_error,
+    });
+    Ok(())
+}
+
 fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
     let listener = input.clone();
     let state = state.clone();
@@ -581,71 +697,34 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
             return;
         };
         listener.set_value("");
-        let job = {
-            let mut app = state.borrow_mut();
-            if !(0.0 < file.size() && file.size() <= MAX_FILE_BYTES) {
-                app.set_status("M0 支持非空、至多 2 GiB 的本地单帧 XYZ 文件。");
-                return;
-            }
-            cancel_import(&mut app);
-            app.abandon_partial();
-            app.begin_import(file.name());
-            app.current_job
-        };
-        let options = WorkerOptions::new();
-        options.set_type(WorkerType::Module);
-        let worker = match Worker::new_with_options("./xyz-worker.js", &options) {
-            Ok(worker) => worker,
-            Err(_) => {
-                state.borrow_mut().fail_import("无法启动本地 XYZ Worker。");
-                return;
-            }
-        };
-        let weak: Weak<RefCell<App>> = Rc::downgrade(&state);
-        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-            let Some(state) = weak.upgrade() else {
-                return;
-            };
-            let mut app = state.borrow_mut();
-            if app.current_job != job || app.progressive.is_none() {
-                return;
-            }
-            if let Err(error) = import_update(&mut app, &event.data()) {
-                app.fail_import(&error);
-            }
-            drop(app);
-            schedule(&state);
-        });
-        let weak = Rc::downgrade(&state);
-        let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
-            if let Some(state) = weak.upgrade() {
-                let mut app = state.borrow_mut();
-                if app.current_job == job {
-                    app.fail_import(&format!("XYZ Worker 错误：{}", event.message()));
-                    drop(app);
-                    schedule(&state);
-                }
-            }
-        });
-        worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-        let request = Object::new();
-        if Reflect::set(&request, &"kind".into(), &"open".into()).is_err()
-            || Reflect::set(&request, &"file".into(), &file).is_err()
-            || worker.post_message(&request).is_err()
-        {
-            worker.terminate();
+        if !(0.0 < file.size() && file.size() <= MAX_FILE_BYTES) {
             state
-                .borrow_mut()
-                .fail_import("无法把本地文件交给 Worker。");
+                .borrow()
+                .set_status("支持非空、至多 2 GiB 的本地单帧 XYZ 文件。");
             return;
         }
-        state.borrow_mut().import = Some(Import {
-            worker,
-            _message: on_message,
-            _error: on_error,
-        });
+        let request = Object::new();
+        if Reflect::set(&request, &"kind".into(), &"open".into()).is_ok()
+            && Reflect::set(&request, &"file".into(), &file).is_ok()
+        {
+            start_worker(&state, &request, file.name(), None);
+        }
     })
+}
+
+fn bind_periodic(state: &State, button: &Element, repeat: u32) -> Result<(), JsValue> {
+    let s = state.clone();
+    listen(button, "click", move |_: Event| {
+        let request = Object::new();
+        if let Ok(grid) = ReplicaGrid::new([repeat; 3]) {
+            if Reflect::set(&request, &"kind".into(), &"periodic".into()).is_ok()
+                && Reflect::set(&request, &"repeat".into(), &repeat.into()).is_ok()
+            {
+                start_worker(&s, &request, "LiFePO₄".into(), Some(grid));
+            }
+        }
+    })?;
+    button.remove_attribute("disabled")
 }
 
 #[wasm_bindgen]
@@ -689,6 +768,7 @@ pub async fn start() -> Result<(), JsValue> {
         selected: None,
         selected_id: None,
         source_ids: None,
+        periodic_identity: None,
         progressive_view: false,
         radius: ATOM_RADIUS,
         progressive: None,
@@ -715,6 +795,8 @@ pub async fn start() -> Result<(), JsValue> {
     }
 
     bind_file(&state, input.clone())?;
+    bind_periodic(&state, &required::<Element>(&document, "repeat-8")?, 8)?;
+    bind_periodic(&state, &required::<Element>(&document, "repeat-71")?, 71)?;
     input.set_disabled(false);
     reset.remove_attribute("disabled")?;
     demo.remove_attribute("disabled")?;

@@ -9,10 +9,12 @@
 </head>
 <body>
   <header>
-    <div><span class="mark">atom-3d</span><span class="tag">M0 · WebGPU</span></div>
+    <div><span class="mark">atom-3d</span><span class="tag">M1 · WebGPU</span></div>
     <nav aria-label="结构操作">
       <label class="open">打开本地 XYZ <input id="file" type="file" accept=".xyz" disabled></label>
       <button id="demo" disabled>LiFePO₄ 样本</button>
+      <button id="repeat-8" disabled>LiFePO₄ · 8³</button>
+      <button id="repeat-71" disabled>LiFePO₄ · 71³</button>
       <button id="reset" disabled>重置 / 适应完整范围</button>
     </nav>
   </header>
@@ -25,7 +27,7 @@
       <h1 id="structure">结构查看器</h1>
       <p id="selection" aria-live="polite">未选中原子</p>
       <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
-      <p class="fine">本地分块读取单帧 XYZ，不上传文件。大结构按视口采样；点选显示实际绘出原子的原始编号与 Å 坐标。</p>
+      <p class="fine">本地分块读取单帧 XYZ，不上传文件。大结构按视口采样。内置晶体可虚拟复制；点选显示源原子编号、晶胞偏移和 Å 坐标。</p>
     </aside>
   </main>
   <script type="module">

@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +45,7 @@ try {
     let output = '';
     const timer = setTimeout(() => bad(new Error(output || 'CDP start timeout')), 15000);
     chrome.stderr.on('data', chunk => {
+      if (process.env.ATOM3D_DEBUG_CHROME) process.stderr.write(chunk);
       output = (output + String(chunk)).slice(-16000);
       const m = output.match(/DevTools listening on ws:\/\/[^:]+:(\d+)/);
       if (m) { clearTimeout(timer); ok(m[1]); }
@@ -106,10 +107,103 @@ try {
   await send('Page.navigate', { url });
   await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
   assert.match(await js('document.querySelector("#structure").textContent'), /28/);
-  const adapter = await js("(async()=>{const a=await navigator.gpu.requestAdapter();return a&&{vendor:a.info.vendor,architecture:a.info.architecture,description:a.info.description,device:a.info.device,fallback:a.info.isFallbackAdapter}})()");
+  const adapterInfo = "(async()=>{const a=await navigator.gpu.requestAdapter();return a&&{vendor:a.info.vendor,architecture:a.info.architecture,description:a.info.description,device:a.info.device,fallback:a.info.isFallbackAdapter}})()";
+  let adapter;
+  for (let i = 0; i < 10 && !adapter; i++) {
+    adapter = await js(adapterInfo);
+    if (!adapter) await sleep(50);
+  }
   assert(adapter, 'No WebGPU adapter available');
   if (native) assert.equal(adapter.fallback, false, 'selected a fallback adapter');
   console.log(JSON.stringify({ adapter, mode: headed ? 'foreground candidate' : 'headless' }));
+
+  let periodic = null;
+  if (process.env.ATOM3D_PERIODIC === '1') {
+    // Skewed synthetic cell in a real isolated Worker, then exercise the public
+    // buttons and exact pointer picking with the independently loaded source data.
+    const skew = await js(`new Promise((resolve, reject) => {
+      const pkg = new URL('./pkg/atom3d.js', location.href).href;
+      const program = \`import init, { PeriodicCrystal } from \${JSON.stringify(pkg)};
+        try {
+          await init();
+          const source = {lattice:{matrix:[[2,0,0],[1,3,0],[-1,1,4]]},
+            sites:[{xyz:[0.4,0.2,0.1],species:[{element:'Fe',occu:1}]}]};
+          const cell = PeriodicCrystal.from_json(JSON.stringify(source), 2, 3, 2);
+          const bytes = cell.snapshot([2,3,2,0.1,0,0,0,1,10,10]);
+          postMessage({count:cell.declared(), bytes}, [bytes.buffer]); cell.free();
+        } catch (e) { postMessage({error: String(e)}); }\`;
+      const workerUrl = URL.createObjectURL(new Blob([program], { type: 'text/javascript' }));
+      const worker = new Worker(workerUrl, {type:'module'});
+      const finish = () => { worker.terminate(); URL.revokeObjectURL(workerUrl); };
+      worker.onerror = e => { finish(); reject(new Error(e.message)); };
+      worker.onmessage = ({data}) => {
+        finish();
+        if (data.error) return reject(new Error(data.error));
+        const view = new DataView(data.bytes.buffer, data.bytes.byteOffset, data.bytes.byteLength);
+        const rows = [];
+        for (let offset=0; offset<view.byteLength; offset+=29) {
+          rows.push([view.getUint32(offset,true), ...[4,12,20].map(j=>view.getFloat64(offset+j,true))]);
+        }
+        resolve({count:data.count, rows});
+      };
+    })`);
+    assert.equal(skew.count, 12);
+    assert.equal(skew.rows.length, 12);
+    assert.equal(new Set(skew.rows.map(row => row[0])).size, 12);
+    for (const [id, x, y, z] of skew.rows) {
+      const [i,j,k] = [id % 2, Math.floor(id / 2) % 3, Math.floor(id / 6)];
+      for (const [actual, expected] of [[x,0.4+2*i+j-k],[y,0.2+3*j+k],[z,0.1+4*k]])
+        assert(Math.abs(actual - expected) < 1e-11);
+    }
+    const source = JSON.parse(await readFile(process.env.ATOM3D_CELL_JSON ||
+      new URL('../../public/structures/LiFePO4.json', import.meta.url), 'utf8'));
+    if (native) {
+      await js('(()=>{const c=' + canvas + ';c.style.cssText="position:fixed;left:0;top:0;width:1920px;height:1080px";return true})()');
+      await poll(canvas + '.width === 1920 && ' + canvas + '.height === 1080');
+    }
+    const results = [];
+    for (const repeat of [8, 71]) {
+      await js('document.querySelector("#repeat-' + repeat + '").click()');
+      await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
+      const m = await metrics();
+      assert.equal(Number(m.importDeclared), repeat ** 3 * source.sites.length);
+      assert.equal(Number(m.importParsed), source.sites.length);
+      assert(+m.importDrawn <= 24576 && +m.importDrawn > 0);
+      if (repeat === 8) assert.equal(+m.importDrawn, +m.importDeclared);
+      const rect = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height}})()');
+      let picked;
+      const offsets = [0, 0.013, -0.013, 0.026, -0.026, 0.05, -0.05, 0.07, -0.07];
+      for (const dx of offsets) {
+        for (const dy of offsets) {
+          const x = rect.x + dx * rect.w, y = rect.y + dy * rect.h;
+          await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+          await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+          picked = (await js('document.querySelector("#selection").textContent')).match(/#(\d+) · 副本 \[(\d+), (\d+), (\d+)\] · ([A-Za-z]+) · \(([^)]+)\)/);
+          if (picked) break;
+        }
+        if (picked) break;
+      }
+      assert(picked, 'no visible replica picked');
+      const image = picked.slice(2,5).map(Number);
+      assert(image.every(i => i >= 0 && i < repeat) && image.some(i => i !== 0));
+      const atom = source.sites[Number(picked[1])-1];
+      assert.equal(picked[5], atom.species[0].element);
+      for (const [axis, n] of picked[6].split(',').map(Number).entries()) {
+        const expected = image.reduce((p, r, i) => p + r*source.lattice.matrix[i][axis], atom.xyz[axis]);
+        assert(Math.abs(n - expected) <= 0.000051, 'wrong replica coordinates');
+      }
+      results.push({ repeat, ...await metrics(), picked: picked[0] });
+    }
+    const before = Number((await metrics()).snapshotSequence);
+    const cadence = await js('new Promise(resolve=>{const ds=[];let last=0;let n=0;const c=' + canvas +
+      ';const step=t=>{if(last && n>=30)ds.push(t-last);last=t;c.dispatchEvent(new KeyboardEvent("keydown",{key:n%120<60?"ArrowRight":"ArrowLeft",bubbles:true}));if(++n<210){requestAnimationFrame(step)}else{ds.sort((a,b)=>a-b);resolve({frames:ds.length,p50:ds[Math.floor(ds.length/2)],p95:ds[Math.ceil(ds.length*.95)-1],max:ds.at(-1),canvas:[c.width,c.height],dpr:devicePixelRatio,visibility:document.visibilityState})}};requestAnimationFrame(step)})');
+    const snapshots = Number((await metrics()).snapshotSequence) - before;
+    assert(snapshots > 8, 'camera movement did not refresh Worker samples');
+    periodic = { skew: '12 coordinates checked in WASM Worker', results, cadence, snapshots };
+    await js('document.querySelector("#reset").click()');
+    await poll(state('snapshotSequence') + ' > ' + (before + snapshots));
+    if (native) await js(canvas + '.removeAttribute("style")');
+  }
 
   const single = join(root, 'exact-one.xyz');
   await writeFile(single, '1\r\nsmoke\r\nAu 2.5 -3.125 1.25');
@@ -184,7 +278,7 @@ try {
   assert(services.every(x => x.startsWith(origin + '/')), 'unexpected off-origin request');
   console.log(JSON.stringify({
     smoke: 'LiFePO4 + file picker + exact source pick + malformed rollback' + (full ? ' + cancel + ' + expectedRows + ' rows' : ''),
-    full, cadence, adapter,
+    full, cadence, periodic, adapter,
     caveat: native ? 'rAF pacing, not physical presentation or GPU time' : 'Headless SwiftShader; no M5 performance claim',
   }, null, 2));
 } finally {

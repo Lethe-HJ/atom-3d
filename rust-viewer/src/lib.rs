@@ -10,6 +10,9 @@ pub mod xyz_stream;
 mod stream_wire;
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) const FIXTURE: &str = include_str!("../../public/structures/LiFePO4.json");
+
+#[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod gpu;

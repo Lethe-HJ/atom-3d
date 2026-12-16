@@ -1,4 +1,4 @@
-import init, { StreamingXyz } from './pkg/atom3d.js';
+import init, { PeriodicCrystal, StreamingXyz } from './pkg/atom3d.js';
 
 const FIRST_BYTES = 64 * 1024;
 const INITIAL_BYTES = 512 * 1024;
@@ -148,8 +148,19 @@ self.onmessage = ({ data }) => {
     }
     return;
   }
-  if (!started && data.kind === 'open') {
+  if (started) return;
+  if (data.kind === 'open') {
     started = true;
     ingest(data.file).catch(fail);
+  } else if (data.kind === 'periodic') {
+    started = true;
+    (async () => {
+      await init();
+      scene = new PeriodicCrystal(data.repeat);
+      self.postMessage({
+        kind: 'progress', done: true, parsed: scene.source_count(),
+        declared: scene.declared(), bounds: scene.bounds(),
+      });
+    })().catch(fail);
   }
 };

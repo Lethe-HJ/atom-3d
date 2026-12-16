@@ -1,6 +1,8 @@
 use crate::{
+    periodic::PeriodicView,
+    periodic_preview,
     stream_scene::{LodRequest, StreamScene},
-    structure::{Element, Structure},
+    structure::{parse_crystal_json, Element, Structure},
     xyz_stream::XyzStream,
 };
 use glam::{DVec3, Quat};
@@ -82,35 +84,110 @@ impl StreamingXyz {
 
     // fixed layout: center xyz, scale, normalized view rotation xyzw, half extents.
     pub fn snapshot(&self, params: &[f64]) -> Result<Box<[u8]>, JsValue> {
-        let [x, y, z, scale, qx, qy, qz, qw, width, height] = params else {
-            return Err(JsValue::from_str("无效视图参数。"));
-        };
-        if !params.iter().all(|n| n.is_finite()) || *scale <= 0.0 || *width <= 0.0 || *height <= 0.0
-        {
-            return Err(JsValue::from_str("无效视图参数。"));
-        }
-        let rotation = Quat::from_xyzw(*qx as f32, *qy as f32, *qz as f32, *qw as f32);
-        if !rotation.is_finite() || (rotation.length_squared() - 1.0).abs() > 0.01 {
-            return Err(JsValue::from_str("无效视图旋转。"));
-        }
-        let atoms = self.scene.snapshot(&LodRequest {
-            center: DVec3::new(*x, *y, *z),
-            scale: *scale,
-            rotation,
-            half_width: *width as f32,
-            half_height: *height as f32,
-            budget: SNAPSHOT_BUDGET,
-        });
+        let atoms = self.scene.snapshot(&view_request(params)?);
         let mut out = Vec::with_capacity(atoms.len() * RECORD_BYTES);
         for atom in atoms {
-            out.extend(atom.id.to_le_bytes());
-            for coord in atom.point.to_array() {
-                out.extend(coord.to_le_bytes());
-            }
-            out.push(atom.element.index());
+            encode_atom(&mut out, atom.id, atom.point, atom.element);
         }
         Ok(out.into_boxed_slice())
     }
+}
+
+/// Rust/WASM source for virtual supercells. Only the source cell is stored.
+#[wasm_bindgen]
+pub struct PeriodicCrystal {
+    source: Structure,
+    repeats: [u32; 3],
+}
+
+const MAX_PERIODIC_ATOMS: u64 = 20_000_000;
+
+#[wasm_bindgen]
+impl PeriodicCrystal {
+    #[wasm_bindgen(constructor)]
+    pub fn new(repeat: u32) -> Result<PeriodicCrystal, JsValue> {
+        Self::from_json(crate::FIXTURE, repeat, repeat, repeat)
+    }
+
+    pub fn from_json(json: &str, a: u32, b: u32, c: u32) -> Result<PeriodicCrystal, JsValue> {
+        let source = parse_crystal_json(json).map_err(js_error)?;
+        let repeats = [a, b, c];
+        let model = PeriodicView::new(&source, repeats, MAX_PERIODIC_ATOMS).map_err(js_error)?;
+        if !periodic_preview::full_bounds(&model).is_some_and(|b| b.iter().all(|x| x.is_finite())) {
+            return Err(JsValue::from_str("周期结构范围无效。"));
+        }
+        Ok(Self { source, repeats })
+    }
+
+    pub fn source_count(&self) -> u32 {
+        self.source.len() as u32
+    }
+
+    pub fn declared(&self) -> u32 {
+        self.model().atom_count() as u32
+    }
+
+    pub fn bounds(&self) -> Box<[f64]> {
+        Box::new(periodic_preview::full_bounds(&self.model()).expect("validated bounds"))
+    }
+
+    pub fn snapshot(&self, params: &[f64]) -> Result<Box<[u8]>, JsValue> {
+        let model = self.model();
+        let atoms = periodic_preview::samples(&model, &view_request(params)?);
+        let mut out = Vec::with_capacity(atoms.len() * RECORD_BYTES);
+        for atom in atoms {
+            let image = model
+                .grid()
+                .index(atom.id.image)
+                .expect("sample grid image");
+            let id = image as u32 * self.source_count() + atom.id.source_index as u32;
+            encode_atom(&mut out, id, atom.point, atom.element);
+        }
+        Ok(out.into_boxed_slice())
+    }
+}
+
+impl PeriodicCrystal {
+    fn model(&self) -> PeriodicView<'_> {
+        PeriodicView::new(&self.source, self.repeats, MAX_PERIODIC_ATOMS).expect("validated cell")
+    }
+}
+
+fn js_error(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+fn view_request(params: &[f64]) -> Result<LodRequest, JsValue> {
+    let [x, y, z, scale, qx, qy, qz, qw, width, height] = params else {
+        return Err(JsValue::from_str("无效视图参数。"));
+    };
+    if !params.iter().all(|n| n.is_finite()) || *scale <= 0.0 || *width <= 0.0 || *height <= 0.0 {
+        return Err(JsValue::from_str("无效视图参数。"));
+    }
+    let rotation = Quat::from_xyzw(*qx as f32, *qy as f32, *qz as f32, *qw as f32);
+    if !rotation.is_finite() || (rotation.length_squared() - 1.0).abs() > 0.01 {
+        return Err(JsValue::from_str("无效视图旋转。"));
+    }
+    let (half_width, half_height) = (*width as f32, *height as f32);
+    if !half_width.is_finite() || !half_height.is_finite() {
+        return Err(JsValue::from_str("无效视口范围。"));
+    }
+    Ok(LodRequest {
+        center: DVec3::new(*x, *y, *z),
+        scale: *scale,
+        rotation,
+        half_width,
+        half_height,
+        budget: SNAPSHOT_BUDGET,
+    })
+}
+
+fn encode_atom(out: &mut Vec<u8>, id: u32, point: DVec3, element: Element) {
+    out.extend(id.to_le_bytes());
+    for coordinate in point.to_array() {
+        out.extend(coordinate.to_le_bytes());
+    }
+    out.push(element.index());
 }
 
 pub(crate) fn decode_snapshot(bytes: &[u8]) -> Result<(Structure, Vec<u32>), &'static str> {
