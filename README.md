@@ -1,6 +1,16 @@
 # atom-3d
 
-本模板可帮助你开始使用 Vue 3 和 Vite 进行开发。
+atom-3d 是在浏览器本地查看和编辑原子、分子与晶体结构的项目。
+
+## 新开发入口：Rust / WASM + wgpu
+
+运行 `./rust-viewer/build.sh`，再以静态站点方式打开 `rust-viewer/dist/`。安装、运行和测试见
+[Rust 查看器说明](rust-viewer/README.md)。R0 支持 LiFePO₄ 示例和小型单帧 XYZ 导入。
+架构见 [开发基线](docs/ARCHITECTURE.md)，阶段与验收见 [路线图](docs/ROADMAP.md)。
+
+## 旧 Vue / Three.js 示例（独立参考）
+
+以下命令仅用于旧示例；新入口不依赖 Vue/Three.js，也不运行 WebGL 回退。
 
 ## 推荐的 IDE 设置
 

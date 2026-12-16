@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <link rel="stylesheet" href="./viewer.css">
+  <title>atom-3d | Rust 结构查看器</title>
+</head>
+<body>
+  <header>
+    <div><span class="mark">atom-3d</span><span class="tag">R0 · WebGPU</span></div>
+    <nav aria-label="结构操作">
+      <label class="open">打开本地 XYZ <input id="file" type="file" accept=".xyz" disabled></label>
+      <button id="demo" disabled>LiFePO₄ 样本</button>
+      <button id="reset" disabled>重置视角</button>
+    </nav>
+  </header>
+  <main>
+    <section aria-label="三维视图">
+      <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消选中。"></canvas>
+      <p class="hint">拖动旋转 · 滚轮缩放 · 点击原子查看坐标</p>
+    </section>
+    <aside aria-label="结构信息">
+      <h1 id="structure">结构查看器</h1>
+      <p id="selection" aria-live="polite">未选中原子</p>
+      <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
+      <p class="fine">本地处理，不上传文件。此版仅支持小型单帧 XYZ；在原有坐标系中显示选中原子的 Å 坐标。</p>
+    </aside>
+  </main>
+  <script type="module">
+    try {
+      const { default: init, start } = await import('./pkg/atom3d.js');
+      await init();
+      await start();
+    } catch (error) {
+      document.getElementById('status').textContent = String(error);
+    }
+  </script>
+</body>
+</html>

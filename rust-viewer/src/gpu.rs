@@ -1,0 +1,363 @@
+use bytemuck::{Pod, Zeroable};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use web_sys::HtmlCanvasElement;
+
+use crate::{
+    structure::Structure,
+    view::{DisplayModel, View, ATOM_RADIUS},
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Camera {
+    view: [[f32; 4]; 4],
+    projection: [[f32; 4]; 4],
+    params: [f32; 4],
+    selection: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    point: [f32; 3],
+    color: [u8; 4],
+}
+
+const ATOM_LAYOUT: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
+const CELL_LAYOUT: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
+
+pub struct Gpu {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    depth: wgpu::TextureView,
+    atoms: wgpu::RenderPipeline,
+    cell: wgpu::RenderPipeline,
+    atom_vertices: Option<wgpu::Buffer>,
+    cell_vertices: Option<wgpu::Buffer>,
+    atom_count: u32,
+    cell_count: u32,
+    camera: wgpu::Buffer,
+    bindings: wgpu::BindGroup,
+    lost: Arc<AtomicBool>,
+}
+
+impl Gpu {
+    pub async fn new(canvas: HtmlCanvasElement) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..Default::default()
+        });
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+            .map_err(|e| format!("无法建立 WebGPU 画布：{e}"))?;
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface), ..Default::default()
+        }).await.ok_or("没有可用的 WebGPU 设备。请用最新版 Chrome 在 HTTPS 或 localhost 打开，并检查图形加速。")?;
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("atom-3d"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::default(),
+                    memory_hints: wgpu::MemoryHints::default(),
+                },
+                None,
+            )
+            .await
+            .map_err(|e| format!("无法初始化 WebGPU 设备：{e}"))?;
+        let lost = Arc::new(AtomicBool::new(false));
+        let signal = lost.clone();
+        // In wgpu 24 the browser device-lost callback is dropped before its JS promise resolves.
+        // Report uncaptured GPU failures instead of registering this upstream callback.
+        device.on_uncaptured_error(Box::new(move |error: wgpu::Error| {
+            let message = error.to_string();
+            if message.to_lowercase().contains("lost") {
+                signal.store(true, Ordering::Relaxed);
+            }
+            if let Some(status) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("status"))
+            {
+                status.set_text_content(Some(&format!("WebGPU 错误：{message}")));
+            }
+            web_sys::console::error_1(&message.into());
+        }));
+        let config = surface
+            .get_default_config(&adapter, 1, 1)
+            .ok_or("WebGPU 设备不支持此画布。")?;
+        surface.configure(&device, &config);
+        let depth = depth_target(&device, 1, 1);
+        let camera = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera"),
+            size: std::mem::size_of::<Camera>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let binding_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("camera layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera binding"),
+            layout: &binding_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene layout"),
+            bind_group_layouts: &[&binding_layout],
+            push_constant_ranges: &[],
+        });
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("atoms and crystal cell"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
+        });
+        let create_pipeline =
+            |label, vertex, fragment, buffers: &[wgpu::VertexBufferLayout<'_>], topology| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some(vertex),
+                        buffers,
+                        compilation_options: Default::default(),
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: true,
+                        depth_compare: wgpu::CompareFunction::LessEqual,
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(fragment),
+                        compilation_options: Default::default(),
+                        targets: &[Some(config.format.into())],
+                    }),
+                    multiview: None,
+                    cache: None,
+                })
+            };
+        let atoms = create_pipeline(
+            "atoms",
+            "atoms_vs",
+            "atoms_fs",
+            &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Instance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &ATOM_LAYOUT,
+            }],
+            wgpu::PrimitiveTopology::TriangleList,
+        );
+        let cell = create_pipeline(
+            "cell",
+            "cell_vs",
+            "cell_fs",
+            &[wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &CELL_LAYOUT,
+            }],
+            wgpu::PrimitiveTopology::LineList,
+        );
+        if let Some(error) = device.pop_error_scope().await {
+            return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
+        }
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            depth,
+            atoms,
+            cell,
+            atom_vertices: None,
+            cell_vertices: None,
+            atom_count: 0,
+            cell_count: 0,
+            camera,
+            bindings,
+            lost,
+        })
+    }
+
+    pub fn max_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if self.is_lost() {
+            return;
+        }
+        if width == self.config.width && height == self.config.height {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        self.depth = depth_target(&self.device, width, height);
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    pub fn set_model(&mut self, s: &Structure, display: &DisplayModel) {
+        if self.is_lost() {
+            return;
+        }
+        let instances: Vec<_> = display
+            .points
+            .iter()
+            .zip(s.elements())
+            .map(|(point, element)| {
+                let [r, g, b] = element.rgb();
+                Instance {
+                    point: point.to_array(),
+                    color: [r, g, b, 255],
+                }
+            })
+            .collect();
+        let coords: Vec<_> = display.cell_lines.iter().map(|p| p.to_array()).collect();
+        self.atom_count = instances.len() as u32;
+        self.cell_count = coords.len() as u32;
+        let upload = |label, data: &[u8]| {
+            (!data.is_empty()).then(|| {
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: data.len() as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.queue.write_buffer(&buffer, 0, data);
+                buffer
+            })
+        };
+        self.atom_vertices = upload("atom positions", bytemuck::cast_slice(&instances));
+        self.cell_vertices = upload("cell lines", bytemuck::cast_slice(&coords));
+    }
+
+    pub fn draw(&mut self, view: &View, selected: Option<usize>) -> Result<(), String> {
+        if self.is_lost() {
+            return Err("WebGPU 设备已断开，请重新加载页面。".into());
+        }
+        let frame = match self.surface.get_current_texture() {
+            Ok(frame) => frame,
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                self.surface.configure(&self.device, &self.config);
+                self.surface
+                    .get_current_texture()
+                    .map_err(|e| format!("恢复画布失败：{e}"))?
+            }
+            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
+            Err(e) => return Err(format!("WebGPU 绘制失败：{e}")),
+        };
+        let (view, projection) =
+            view.matrices(self.config.width as f32 / self.config.height as f32);
+        self.queue.write_buffer(
+            &self.camera,
+            0,
+            bytemuck::bytes_of(&Camera {
+                view: view.to_cols_array_2d(),
+                projection: projection.to_cols_array_2d(),
+                params: [ATOM_RADIUS, 0.0, 0.0, 0.0],
+                selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
+            }),
+        );
+        let color = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("view commands"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("structure frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.035,
+                            g: 0.055,
+                            b: 0.08,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_bind_group(0, &self.bindings, &[]);
+            if let Some(lines) = &self.cell_vertices {
+                pass.set_pipeline(&self.cell);
+                pass.set_vertex_buffer(0, lines.slice(..));
+                pass.draw(0..self.cell_count, 0..1);
+            }
+            if let Some(atoms) = &self.atom_vertices {
+                pass.set_pipeline(&self.atoms);
+                pass.set_vertex_buffer(0, atoms.slice(..));
+                pass.draw(0..6, 0..self.atom_count);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        frame.present();
+        Ok(())
+    }
+}
+
+fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("frame depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
