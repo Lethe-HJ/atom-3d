@@ -1,0 +1,57 @@
+name: Build and publish tagged WebGPU preview
+on:
+  push:
+    branches: [feat/r0-rust-viewer]
+    tags: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    if: github.event.deleted != true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
+          echo 'RUSTUP_TOOLCHAIN=1.85.1' >> "$GITHUB_ENV"
+      - name: Test and build
+        working-directory: rust-viewer
+        run: |
+          cargo test --locked
+          cargo install wasm-bindgen-cli --version 0.2.100 --locked
+          ./build.sh
+          test -s dist/pkg/atom3d_bg.wasm
+          test -s dist/xyz-worker.js
+      - name: Package browser files
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, zipfile
+          from pathlib import Path
+          site = Path("rust-viewer/dist")
+          archive = Path("atom-3d-site.zip")
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as out:
+              for path in sorted(site.rglob("*")):
+                  if path.is_file() and not path.is_symlink():
+                      out.write(path, path.relative_to(site))
+          manifest = {"schema": 1, "tag": os.environ["TAG"],
+                      "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                      "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+          Path("atom-3d-manifest.json").write_text(json.dumps(manifest) + "\n")
+          PY
+      - name: Publish tag release for deployment
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create --verify-tag --title "$TAG" --generate-notes -- "$TAG" atom-3d-site.zip atom-3d-manifest.json
