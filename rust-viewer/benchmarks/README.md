@@ -59,3 +59,21 @@ Keep publisher metadata, original site IDs and lattice metadata outside the
 plain XYZ, which cannot preserve them. Run the periodic-cell replication
 benchmark separately after the true file ingestion measurements; do not
 substitute it for the file test.
+
+### Chrome smoke and native pacing
+
+Run the isolated browser against a deployed build with `ATOM3D_TEST_URL` and its
+HTTPS URL; omit it to serve the local `dist`. Set `ATOM3D_NATIVE_CHROME=1` to use
+the native (non-fallback) adapter and measure a fixed camera turn at 1920×1080.
+With `ATOM3D_HEADED=1`, keep the test window in the foreground for the whole
+measurement. The script reports rAF cadence, not GPU or physical display time.
+
+~~~sh
+ATOM3D_TEST_URL='https://example.org/atom-3d/' ATOM3D_NATIVE_CHROME=1 \
+  node benchmarks/smoke_chrome.mjs '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' /tmp/atom3d-m0-10000000.xyz
+~~~
+
+The preview also exposes cumulative read time, Rust ingestion time (parser and
+spatial index), snapshot time and file read call count on the canvas data
+attributes. Sampling and file reads may overlap in the Worker, so the counters
+are not meant to add up to wall-clock time.

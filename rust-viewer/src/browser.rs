@@ -216,6 +216,10 @@ impl App {
             "data-import-first-preview-ms",
             "data-import-first-pick-ms",
             "data-import-complete-ms",
+            "data-import-io-ms",
+            "data-import-parse-ms",
+            "data-import-sample-ms",
+            "data-import-read-calls",
             "data-import-drawn",
             "data-import-parsed",
             "data-import-declared",
@@ -426,9 +430,14 @@ fn cancel_import(app: &mut App) {
     app.import = None;
 }
 
-fn number(message: &JsValue, key: &str) -> Option<u32> {
+fn nonnegative(message: &JsValue, key: &str) -> Option<f64> {
     let n = Reflect::get(message, &key.into()).ok()?.as_f64()?;
-    (n.is_finite() && n >= 0.0 && n <= f64::from(u32::MAX) && n.fract() == 0.0).then_some(n as u32)
+    (n.is_finite() && n >= 0.0).then_some(n)
+}
+
+fn number(message: &JsValue, key: &str) -> Option<u32> {
+    let n = nonnegative(message, key)?;
+    (n <= f64::from(u32::MAX) && n.fract() == 0.0).then_some(n as u32)
 }
 
 fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
@@ -498,6 +507,20 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             let _ = app
                 .canvas
                 .set_attribute("data-import-declared", &declared.to_string());
+            for (field, attr) in [
+                ("ioMs", "data-import-io-ms"),
+                ("parseMs", "data-import-parse-ms"),
+                ("sampleMs", "data-import-sample-ms"),
+            ] {
+                if let Some(ms) = nonnegative(message, field) {
+                    app.metric(attr, ms);
+                }
+            }
+            if let Some(calls) = number(message, "readCalls") {
+                let _ = app
+                    .canvas
+                    .set_attribute("data-import-read-calls", &calls.to_string());
+            }
             if done {
                 app.metric("data-import-complete-ms", elapsed);
                 let _ = app.canvas.set_attribute("data-import-state", "complete");
@@ -539,6 +562,9 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.progressive_view = true;
             if load.done {
                 app.backup = None;
+            }
+            if let Some(ms) = nonnegative(message, "sampleMs") {
+                app.metric("data-import-sample-ms", ms);
             }
             app.inform_progress();
             Ok(())
