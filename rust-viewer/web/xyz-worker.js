@@ -7,6 +7,7 @@ const MAX_BYTES = 4 * 1024 * 1024;
 const REPORT_INTERVAL_MS = 200;
 const PARSE_TARGET_MS = 14;
 const PARSE_SLOW_MS = 25;
+const yieldToMessages = () => new Promise(resolve => setTimeout(resolve, 0));
 
 let scene;
 let streamReader;
@@ -71,7 +72,9 @@ async function ingest(file) {
       reportedAtoms ||= firstAtoms > 0;
       lastReport = now;
       progress(false, firstAtoms || scene.parsed());
+      return true;
     }
+    return false;
   };
 
   const stream = file.stream();
@@ -105,15 +108,17 @@ async function ingest(file) {
       if (byob) {
         // read() transfers the backing buffer; the returned view owns it now.
         buffer = value.buffer;
-        parse(value);
+        // A buffered stream can loop through resolved promises without giving
+        // incoming viewport requests their own task. Yield after progress.
+        if (parse(value)) await yieldToMessages();
       } else {
         // A default reader can deliver more than requested. Bound parser bursts
         // and still emit the first preview after at most FIRST_BYTES bytes.
         for (let offset = 0; offset < value.byteLength && !failed;) {
           const end = Math.min(value.byteLength, offset + (read === 0 ? FIRST_BYTES : chunkBytes));
-          parse(value.subarray(offset, end));
+          const reported = parse(value.subarray(offset, end));
           offset = end;
-          if (offset < value.byteLength) await new Promise(resolve => setTimeout(resolve, 0));
+          if (reported || offset < value.byteLength) await yieldToMessages();
         }
       }
     }
