@@ -1,5 +1,5 @@
-use glam::Vec2;
-use js_sys::{Object, Reflect, Uint8Array};
+use glam::{DVec3, Vec2};
+use js_sys::{Float64Array, Object, Reflect, Uint8Array};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -13,11 +13,9 @@ use web_sys::{
 
 use crate::{
     gpu::Gpu,
-    structure::{
-        decode_worker_atoms, encode_worker_atoms, parse_crystal_json, parse_xyz, Structure,
-        MAX_FILE_BYTES,
-    },
-    view::{DisplayModel, View},
+    stream_wire::{decode_snapshot, MAX_FILE_BYTES},
+    structure::{parse_crystal_json, Structure},
+    view::{DisplayModel, View, ATOM_RADIUS},
 };
 
 const FIXTURE: &str = include_str!("../../public/structures/LiFePO4.json");
@@ -37,11 +35,86 @@ impl Drop for Import {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    center: DVec3,
+    scale: f64,
+}
+
+impl Frame {
+    fn from_bounds(bounds: [f64; 6]) -> Self {
+        let lo = DVec3::new(bounds[0], bounds[1], bounds[2]);
+        let hi = DVec3::new(bounds[3], bounds[4], bounds[5]);
+        Self {
+            center: (lo + hi) * 0.5,
+            scale: 0.90 / ((hi - lo).length() * 0.5).max(0.5),
+        }
+    }
+
+    fn display(self, structure: &Structure) -> DisplayModel {
+        DisplayModel {
+            points: structure
+                .positions()
+                .iter()
+                .map(|p| ((*p - self.center) * self.scale).as_vec3())
+                .collect(),
+            cell_lines: Vec::new(),
+        }
+    }
+}
+
+struct Backup {
+    structure: Structure,
+    display: DisplayModel,
+    ids: Option<Vec<u32>>,
+    view: View,
+    radius: f32,
+    summary: Option<String>,
+    picked: Option<usize>,
+}
+
+struct Progressive {
+    filename: String,
+    bounds: Option<[f64; 6]>,
+    frame: Option<Frame>,
+    frame_epoch: u32,
+    sequence: u32,
+    in_flight: Option<(u32, u32)>,
+    dirty: bool,
+    parsed: u32,
+    declared: u32,
+    done: bool,
+    first_preview: bool,
+    first_pick: bool,
+    started_ms: f64,
+}
+
+impl Progressive {
+    fn new(filename: String, started_ms: f64) -> Self {
+        Self {
+            filename,
+            bounds: None,
+            frame: None,
+            frame_epoch: 0,
+            sequence: 0,
+            in_flight: None,
+            dirty: false,
+            parsed: 0,
+            declared: 0,
+            done: false,
+            first_preview: false,
+            first_pick: false,
+            started_ms,
+        }
+    }
+}
+
 struct Drag {
     id: i32,
     start: Vec2,
     previous: Vec2,
     moved: bool,
+    pan: bool,
 }
 
 struct App {
@@ -55,6 +128,12 @@ struct App {
     display: DisplayModel,
     view: View,
     selected: Option<usize>,
+    selected_id: Option<u32>,
+    source_ids: Option<Vec<u32>>,
+    progressive_view: bool,
+    radius: f32,
+    progressive: Option<Progressive>,
+    backup: Option<Backup>,
     drag: Option<Drag>,
     pending: bool,
     current_job: u32,
@@ -64,6 +143,14 @@ struct App {
 impl App {
     fn set_status(&self, text: &str) {
         self.status.set_text_content(Some(text));
+    }
+
+    fn now(&self) -> f64 {
+        self.window.performance().map_or(0.0, |perf| perf.now())
+    }
+
+    fn metric(&self, key: &str, ms: f64) {
+        let _ = self.canvas.set_attribute(key, &format!("{ms:.3}"));
     }
 
     fn replace_model(&mut self, name: &str, structure: Structure) {
@@ -79,24 +166,173 @@ impl App {
         self.structure = structure;
         self.display = display;
         self.view = View::default();
+        self.radius = ATOM_RADIUS;
+        self.source_ids = None;
+        self.progressive_view = false;
         self.set_selection(None);
     }
 
     fn set_selection(&mut self, index: Option<usize>) {
         self.selected = index;
+        self.selected_id = index.map(|i| self.source_ids.as_ref().map_or(i as u32, |ids| ids[i]));
         if let Some(i) = index {
             let p = self.structure.positions()[i];
             let element = self.structure.elements()[i].symbol();
             self.details.set_text_content(Some(&format!(
                 "原子 #{} · {element} · ({:.4}, {:.4}, {:.4}) Å",
-                i + 1,
+                self.selected_id.unwrap() + 1,
                 p.x,
                 p.y,
                 p.z
             )));
+            let now = self.now();
+            if self.progressive_view {
+                if let Some(load) = &mut self.progressive {
+                    if !load.first_pick {
+                        load.first_pick = true;
+                        let elapsed = now - load.started_ms;
+                        self.metric("data-import-first-pick-ms", elapsed);
+                    }
+                }
+            }
         } else {
             self.details.set_text_content(Some("未选中原子"));
         }
+    }
+
+    fn begin_import(&mut self, filename: String) {
+        self.backup = Some(Backup {
+            structure: self.structure.clone(),
+            display: self.display.clone(),
+            ids: self.source_ids.clone(),
+            view: self.view.clone(),
+            radius: self.radius,
+            summary: self.summary.text_content(),
+            picked: self.selected,
+        });
+        self.progressive = Some(Progressive::new(filename, self.now()));
+        self.progressive_view = false;
+        for key in [
+            "data-import-first-preview-ms",
+            "data-import-first-pick-ms",
+            "data-import-complete-ms",
+            "data-import-drawn",
+            "data-import-parsed",
+            "data-import-declared",
+            "data-import-state",
+        ] {
+            let _ = self.canvas.remove_attribute(key);
+        }
+        let _ = self.canvas.set_attribute("data-import-state", "reading");
+        self.set_status("正在 Worker 中分块读取和解析 XYZ…");
+    }
+
+    fn abandon_partial(&mut self) {
+        self.progressive = None;
+        self.progressive_view = false;
+        if let Some(backup) = self.backup.take() {
+            self.gpu.set_model(&backup.structure, &backup.display);
+            self.structure = backup.structure;
+            self.display = backup.display;
+            self.source_ids = backup.ids;
+            self.view = backup.view;
+            self.radius = backup.radius;
+            self.summary.set_text_content(backup.summary.as_deref());
+            self.set_selection(backup.picked);
+        }
+    }
+
+    fn fail_import(&mut self, error: &str) {
+        self.abandon_partial();
+        let _ = self.canvas.set_attribute("data-import-state", "error");
+        self.set_status(error);
+    }
+
+    fn camera_changed(&mut self) {
+        if let Some(load) = &mut self.progressive {
+            load.dirty = true;
+        }
+    }
+
+    fn fit(&mut self) {
+        self.view = View::default();
+        if let Some(load) = &mut self.progressive {
+            if let Some(bounds) = load.bounds {
+                let frame = Frame::from_bounds(bounds);
+                load.frame = Some(frame);
+                load.frame_epoch = load.frame_epoch.wrapping_add(1);
+                if self.progressive_view {
+                    self.display = frame.display(&self.structure);
+                    self.gpu.set_model(&self.structure, &self.display);
+                }
+            }
+        }
+        self.camera_changed();
+    }
+
+    fn inform_progress(&self) {
+        let Some(load) = &self.progressive else {
+            return;
+        };
+        let drawn = if self.progressive_view {
+            self.structure.len()
+        } else {
+            0
+        };
+        self.summary.set_text_content(Some(&format!(
+            "{} · 已读 {}/{} 个原子 · 当前绘制 {}",
+            load.filename, load.parsed, load.declared, drawn
+        )));
+        let _ = self
+            .canvas
+            .set_attribute("data-import-drawn", &drawn.to_string());
+        if load.done {
+            self.set_status(if drawn < load.parsed as usize {
+                "本地结构已加载；当前显示可见采样，可点选实际绘出的原子。"
+            } else {
+                "本地结构已加载。"
+            });
+        } else if drawn > 0 {
+            self.set_status("渐进预览：可旋转、缩放和点选；读完文件后可重置视角以适应完整范围。");
+        }
+    }
+
+    fn request_preview(&mut self, aspect: f32) -> Result<(), JsValue> {
+        let (Some(load), Some(import)) = (&mut self.progressive, &self.import) else {
+            return Ok(());
+        };
+        let Some(frame) = load.frame else {
+            return Ok(());
+        };
+        if !load.dirty || load.in_flight.is_some() {
+            return Ok(());
+        }
+        let (w, h) = self.view.extents(aspect);
+        let [x, y, z, qw] = self.view.rotation().to_array();
+        let cull_center = frame.center + self.view.target_offset() / frame.scale;
+        let request = Object::new();
+        let params = Float64Array::from(
+            &[
+                cull_center.x,
+                cull_center.y,
+                cull_center.z,
+                frame.scale,
+                x as f64,
+                y as f64,
+                z as f64,
+                qw as f64,
+                f64::from(w + self.radius),
+                f64::from(h + self.radius),
+            ][..],
+        );
+        load.sequence = load.sequence.wrapping_add(1);
+        Reflect::set(&request, &"kind".into(), &"view".into())?;
+        Reflect::set(&request, &"params".into(), &params)?;
+        Reflect::set(&request, &"seq".into(), &JsValue::from(load.sequence))?;
+        import.worker.post_message(&request)?;
+        load.dirty = false;
+        load.in_flight = Some((load.sequence, load.frame_epoch));
+        Ok(())
     }
 
     fn render(&mut self) {
@@ -118,8 +354,22 @@ impl App {
             self.canvas.set_height(height);
         }
         self.gpu.resize(width, height);
-        if let Err(error) = self.gpu.draw(&self.view, self.selected) {
-            self.set_status(&error);
+        match self.gpu.draw(&self.view, self.selected, self.radius) {
+            Ok(true) if self.progressive_view && !self.display.points.is_empty() => {
+                let now = self.now();
+                if let Some(load) = &mut self.progressive {
+                    if !load.first_preview {
+                        load.first_preview = true;
+                        let elapsed = now - load.started_ms;
+                        self.metric("data-import-first-preview-ms", elapsed);
+                    }
+                }
+            }
+            Err(error) => self.set_status(&error),
+            _ => {}
+        }
+        if self.request_preview(width as f32 / height as f32).is_err() {
+            self.fail_import("无法向 XYZ Worker 请求预览。");
         }
     }
 }
@@ -176,22 +426,144 @@ fn cancel_import(app: &mut App) {
     app.import = None;
 }
 
+fn number(message: &JsValue, key: &str) -> Option<u32> {
+    let n = Reflect::get(message, &key.into()).ok()?.as_f64()?;
+    (n.is_finite() && n >= 0.0 && n <= f64::from(u32::MAX) && n.fract() == 0.0).then_some(n as u32)
+}
+
+fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
+    let kind = Reflect::get(message, &"kind".into())
+        .ok()
+        .and_then(|x| x.as_string());
+    match kind.as_deref() {
+        Some("error") => Err(Reflect::get(message, &"error".into())
+            .ok()
+            .and_then(|x| x.as_string())
+            .unwrap_or_else(|| "XYZ Worker 解析失败。".into())),
+        Some("progress") => {
+            let invalid = || "无效的 XYZ 进度消息。".to_string();
+            let parsed = number(message, "parsed").ok_or_else(invalid)?;
+            let declared = number(message, "declared").ok_or_else(invalid)?;
+            let done = Reflect::get(message, &"done".into())
+                .ok()
+                .and_then(|x| x.as_bool())
+                .ok_or_else(invalid)?;
+            if parsed > declared || (done && (parsed == 0 || parsed != declared)) {
+                return Err(invalid());
+            }
+            let raw = Reflect::get(message, &"bounds".into())
+                .ok()
+                .and_then(|x| x.dyn_into::<Float64Array>().ok())
+                .ok_or_else(invalid)?;
+            let bounds = if parsed == 0 {
+                None
+            } else {
+                let values: [f64; 6] = raw.to_vec().try_into().map_err(|_| invalid())?;
+                if !values.iter().all(|x| x.is_finite()) {
+                    return Err(invalid());
+                }
+                Some(values)
+            };
+            let now = app.now();
+            let Some(load) = &mut app.progressive else {
+                return Ok(());
+            };
+            if parsed < load.parsed {
+                return Err(invalid());
+            }
+            if let Some(bounds) = bounds {
+                load.bounds = Some(bounds);
+                if load.frame.is_none() {
+                    load.frame = Some(Frame::from_bounds(bounds));
+                    // A late block never reframes the camera automatically.
+                    app.view = View::default();
+                    app.radius = if declared < 10_000 {
+                        ATOM_RADIUS
+                    } else {
+                        (0.80 / (declared as f32).cbrt()).clamp(0.002, ATOM_RADIUS)
+                    };
+                    app.selected = None;
+                    app.selected_id = None;
+                    app.details.set_text_content(Some("未选中原子"));
+                }
+                load.dirty = true;
+            }
+            load.parsed = parsed;
+            load.declared = declared;
+            load.done = done;
+            let elapsed = now - load.started_ms;
+            let _ = app
+                .canvas
+                .set_attribute("data-import-parsed", &parsed.to_string());
+            let _ = app
+                .canvas
+                .set_attribute("data-import-declared", &declared.to_string());
+            if done {
+                app.metric("data-import-complete-ms", elapsed);
+                let _ = app.canvas.set_attribute("data-import-state", "complete");
+            }
+            app.inform_progress();
+            Ok(())
+        }
+        Some("snapshot") => {
+            let seq = number(message, "seq").ok_or("无效的 XYZ 预览编号。")?;
+            let Some(load) = &mut app.progressive else {
+                return Ok(());
+            };
+            let Some((expected, epoch)) = load.in_flight else {
+                return Ok(());
+            };
+            if seq != expected {
+                return Ok(());
+            }
+            load.in_flight = None;
+            if epoch != load.frame_epoch {
+                return Ok(());
+            }
+            let bytes = Reflect::get(message, &"bytes".into())
+                .ok()
+                .and_then(|v| v.dyn_into::<Uint8Array>().ok())
+                .ok_or("XYZ Worker 未返回预览缓冲。")?;
+            let (sample, ids) = decode_snapshot(&bytes.to_vec())?;
+            if !ids.iter().all(|id| *id < load.declared) {
+                return Err("XYZ Worker 返回无效的原子编号。".into());
+            }
+            let display = load.frame.ok_or("XYZ 预览没有视图范围。")?.display(&sample);
+            app.gpu.set_model(&sample, &display);
+            app.selected = app
+                .selected_id
+                .and_then(|id| ids.iter().position(|candidate| *candidate == id));
+            app.structure = sample;
+            app.display = display;
+            app.source_ids = Some(ids);
+            app.progressive_view = true;
+            if load.done {
+                app.backup = None;
+            }
+            app.inform_progress();
+            Ok(())
+        }
+        _ => Err("未知 XYZ Worker 消息。".into()),
+    }
+}
+
 fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
-    let listener_input = input.clone();
+    let listener = input.clone();
     let state = state.clone();
     listen(&input, "change", move |_: Event| {
-        let Some(file) = listener_input.files().and_then(|f| f.get(0)) else {
+        let Some(file) = listener.files().and_then(|f| f.get(0)) else {
             return;
         };
-        listener_input.set_value("");
+        listener.set_value("");
         let job = {
             let mut app = state.borrow_mut();
-            cancel_import(&mut app);
-            if file.size() > f64::from(MAX_FILE_BYTES) {
-                app.set_status("R0 暂只读取 24 MiB 以内的本地 XYZ 文件。");
+            if !(0.0 < file.size() && file.size() <= MAX_FILE_BYTES) {
+                app.set_status("M0 支持非空、至多 2 GiB 的本地单帧 XYZ 文件。");
                 return;
             }
-            app.set_status("正在 Worker 中读取和解析 XYZ…");
+            cancel_import(&mut app);
+            app.abandon_partial();
+            app.begin_import(file.name());
             app.current_job
         };
         let options = WorkerOptions::new();
@@ -199,44 +571,21 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
         let worker = match Worker::new_with_options("./xyz-worker.js", &options) {
             Ok(worker) => worker,
             Err(_) => {
-                state.borrow().set_status("无法启动本地 XYZ Worker。");
+                state.borrow_mut().fail_import("无法启动本地 XYZ Worker。");
                 return;
             }
         };
-        let filename = file.name();
         let weak: Weak<RefCell<App>> = Rc::downgrade(&state);
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let Some(state) = weak.upgrade() else {
                 return;
             };
             let mut app = state.borrow_mut();
-            if app.current_job != job {
+            if app.current_job != job || app.progressive.is_none() {
                 return;
             }
-            let result = event.data();
-            if let Some(error) = Reflect::get(&result, &"error".into())
-                .ok()
-                .and_then(|v| v.as_string())
-            {
-                app.set_status(&error);
-                return;
-            }
-            let Some(bytes) = Reflect::get(&result, &"bytes".into())
-                .ok()
-                .and_then(|v| v.dyn_into::<Uint8Array>().ok())
-            else {
-                app.set_status("Worker 没有返回结构数据。");
-                return;
-            };
-            match decode_worker_atoms(&bytes.to_vec()) {
-                Ok(structure) => {
-                    app.replace_model(&filename, structure);
-                    app.set_status("本地结构已加载。");
-                }
-                Err(error) => {
-                    app.set_status(&error.to_string());
-                    return;
-                }
+            if let Err(error) = import_update(&mut app, &event.data()) {
+                app.fail_import(&error);
             }
             drop(app);
             schedule(&state);
@@ -244,20 +593,25 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
         let weak = Rc::downgrade(&state);
         let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
             if let Some(state) = weak.upgrade() {
-                let app = state.borrow();
+                let mut app = state.borrow_mut();
                 if app.current_job == job {
-                    app.set_status(&format!("XYZ Worker 启动失败：{}", event.message()));
+                    app.fail_import(&format!("XYZ Worker 错误：{}", event.message()));
+                    drop(app);
+                    schedule(&state);
                 }
             }
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let request = Object::new();
-        if Reflect::set(&request, &"file".into(), &file).is_err()
+        if Reflect::set(&request, &"kind".into(), &"open".into()).is_err()
+            || Reflect::set(&request, &"file".into(), &file).is_err()
             || worker.post_message(&request).is_err()
         {
             worker.terminate();
-            state.borrow().set_status("无法把本地文件交给 Worker。");
+            state
+                .borrow_mut()
+                .fail_import("无法把本地文件交给 Worker。");
             return;
         }
         state.borrow_mut().import = Some(Import {
@@ -266,18 +620,6 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
             _error: on_error,
         });
     })
-}
-
-#[wasm_bindgen]
-pub fn parse_local_xyz(bytes: &[u8]) -> Result<Box<[u8]>, JsValue> {
-    if bytes.len() > MAX_FILE_BYTES as usize {
-        return Err(JsValue::from_str("R0 暂只支持 24 MiB 以内的 XYZ 文件。"));
-    }
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| JsValue::from_str("XYZ 必须为 UTF-8 文本。"))?;
-    parse_xyz(text)
-        .map(|s| encode_worker_atoms(&s).into_boxed_slice())
-        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[wasm_bindgen]
@@ -319,6 +661,12 @@ pub async fn start() -> Result<(), JsValue> {
         display,
         view: View::default(),
         selected: None,
+        selected_id: None,
+        source_ids: None,
+        progressive_view: false,
+        radius: ATOM_RADIUS,
+        progressive: None,
+        backup: None,
         drag: None,
         pending: false,
         current_job: 0,
@@ -347,13 +695,14 @@ pub async fn start() -> Result<(), JsValue> {
 
     let s = state.clone();
     listen(&reset, "click", move |_: Event| {
-        s.borrow_mut().view = View::default();
+        s.borrow_mut().fit();
         schedule(&s);
     })?;
     let s = state.clone();
     listen(&demo, "click", move |_: Event| {
         let mut app = s.borrow_mut();
         cancel_import(&mut app);
+        app.abandon_partial();
         match parse_crystal_json(FIXTURE) {
             Ok(model) => {
                 app.replace_model("LiFePO₄", model);
@@ -367,7 +716,7 @@ pub async fn start() -> Result<(), JsValue> {
 
     let s = state.clone();
     listen(&canvas, "pointerdown", move |event: PointerEvent| {
-        if event.button() != 0 || !event.is_primary() {
+        if !matches!(event.button(), 0 | 1) || !event.is_primary() {
             return;
         }
         let mut app = s.borrow_mut();
@@ -378,6 +727,7 @@ pub async fn start() -> Result<(), JsValue> {
             start: point,
             previous: point,
             moved: false,
+            pan: event.shift_key() || event.button() == 1,
         });
     })?;
     let s = state.clone();
@@ -396,7 +746,15 @@ pub async fn start() -> Result<(), JsValue> {
         let delta = current - drag.previous;
         drag.previous = current;
         drag.moved = true;
-        app.view.rotate(delta.x, delta.y);
+        let pan = drag.pan;
+        if pan {
+            let rect = app.canvas.get_bounding_client_rect();
+            app.view
+                .pan_pixels(delta.x, delta.y, rect.width() as f32, rect.height() as f32);
+        } else {
+            app.view.rotate(delta.x, delta.y);
+        }
+        app.camera_changed();
         drop(app);
         schedule(&s);
     })?;
@@ -409,7 +767,7 @@ pub async fn start() -> Result<(), JsValue> {
         let Some(drag) = app.drag.take() else {
             return;
         };
-        if drag.moved {
+        if drag.moved || drag.pan {
             return;
         }
         let rect = app.canvas.get_bounding_client_rect();
@@ -418,10 +776,11 @@ pub async fn start() -> Result<(), JsValue> {
         }
         let x = ((f64::from(event.client_x()) - rect.left()) * 2.0 / rect.width() - 1.0) as f32;
         let y = (1.0 - (f64::from(event.client_y()) - rect.top()) * 2.0 / rect.height()) as f32;
-        let hit = app.view.pick(
+        let hit = app.view.pick_with_radius(
             &app.display.points,
             rect.width() as f32 / rect.height() as f32,
             Vec2::new(x, y),
+            app.radius,
         );
         app.set_selection(hit);
         drop(app);
@@ -444,7 +803,10 @@ pub async fn start() -> Result<(), JsValue> {
             2 => 250.0,
             _ => 1.0,
         };
-        s.borrow_mut().view.zoom((event.delta_y() * unit) as f32);
+        let mut app = s.borrow_mut();
+        app.view.zoom((event.delta_y() * unit) as f32);
+        app.camera_changed();
+        drop(app);
         schedule(&s);
     })?;
     let s = state.clone();
@@ -461,12 +823,16 @@ pub async fn start() -> Result<(), JsValue> {
             _ => return,
         }
         event.prevent_default();
+        app.camera_changed();
         drop(app);
         schedule(&s);
     })?;
 
     let s = state.clone();
-    let resize = Closure::<dyn FnMut()>::new(move || schedule(&s));
+    let resize = Closure::<dyn FnMut()>::new(move || {
+        s.borrow_mut().camera_changed();
+        schedule(&s);
+    });
     let observer = ResizeObserver::new(resize.as_ref().unchecked_ref())?;
     observer.observe(&canvas);
     // The DOM observer and callback live with this single-page viewer.

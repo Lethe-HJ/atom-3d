@@ -1,12 +1,11 @@
-# Rust/WebGPU viewer (R0)
+# Rust/WebGPU structure viewer (M0 preview)
 
-This is the new atom-3d development entry point. It serves a static viewer, has no application server,
-and uses **Rust/WASM + wgpu with the browser WebGPU backend only**. It does not ship React, Vue, Three.js,
-or a WebGL fallback. The old viewer at the repository root is still a separate reference.
+Static Rust/WASM + wgpu, WebGPU only. Source XYZ files stay in the browser. The old
+Vue/Three.js entry in the repository root is not part of this build.
 
-## Run in Chrome
+## Run
 
-With Rust, Python 3 and the matching wasm-bindgen CLI installed:
+With Rust 1.85.1 and matching wasm-bindgen CLI:
 
 ~~~sh
 rustup target add wasm32-unknown-unknown
@@ -15,53 +14,51 @@ cargo install wasm-bindgen-cli --version 0.2.100 --locked
 python3 -m http.server 8080 --bind 127.0.0.1 --directory dist
 ~~~
 
-Open **http://localhost:8080/** in stable desktop Chrome with graphics acceleration. Python only serves
-the static files; no structure data is sent to it. The whole dist directory can also be served over HTTPS.
-Do not use a file: URL: both WebGPU availability and module workers depend on the browser origin.
+Use current desktop Chrome at **http://127.0.0.1:8080/**, with hardware acceleration.
+Public hosting requires HTTPS. Use the file picker to open a local single-frame
+UTF-8 XYZ with four columns (`element x y z`). This prototype has ceilings of
+20 million declared rows and 2 GiB of file bytes; those are validation limits,
+not performance guarantees. Extended XYZ metadata and multiple frames are rejected
+explicitly. The built-in LiFePO₄ crystal still shows its 28 atoms and unit cell.
 
-## What is in R0
+## Streaming and precision
 
-- The repository's LiFePO₄ structure (28 sites, original Cartesian coordinates and unit-cell edges).
-- Local, UTF-8, single-frame XYZ import on a dedicated Rust/WASM Worker. Up to 24 MiB and 100,000 atoms
-  are allowed as safety limits for this reference implementation, not a throughput claim.
-- Drag to rotate, wheel to zoom, click to pick a real atom, reset the view. Focus the canvas for
-  arrow keys, plus/minus and Escape.
-- On-demand WebGPU rendering: one instanced billboard per atom and sphere depth in the shader.
-  CPU picking uses the same sphere radius, projection and front depth. Source coordinates are unchanged.
+- The Worker slices the local file (64 KiB first read, then 512 KiB) and feeds
+  an incremental Rust parser. The parser supports split UTF-8 or CRLF, has a
+  bounded record buffer, and verifies the final declared row count.
+- Canonical coordinates (f64), element and original source-row ID remain with
+  the Worker. A bounded adaptive octree chooses real atoms for the current
+  frustum, with more detail when zoomed into a region. At most 24,576 points
+  are sent in a snapshot; only one request is in flight at a time. The main
+  thread reuses the WebGPU vertex buffer. There is no full-data transfer to
+  the renderer or all-atom click scan.
+- Initial framing is frozen from the first available atoms; a late outlier
+  does not move the camera. Click **重置 / 适应完整范围** to fit the bounds read
+  so far. Drag to rotate, Shift + drag or middle-button drag to pan, wheel
+  to zoom. A newer file choice cancels the previous Worker.
+- Click a **drawn** atom to see its original one-based source ID and
+  coordinates (shown rounded to four decimal places, stored losslessly as
+  parsed f64). Occlusion is resolved with the same sphere depth as rendering.
+  Atoms omitted by LOD are not independently pickable in this prototype.
 
-The static HTML holds the controls; app state, browser events, structure parsing and graphics live in Rust.
-The small worker module bridges a local File and transferable binary buffer. R0 reads a bounded file
-as a whole in that worker; M0 replaces this bounded path with incremental blocks for the 10M-record test.
-Multi-frame input, editing, the full 10M LOD pipeline, and GPU benchmarks on the M5 Mac are not part of R0.
-
-## Checks
+## Verification and next gate
 
 ~~~sh
 cargo fmt --check
 cargo test --locked
 ./build.sh
+python3 benchmarks/generate_xyz.py /tmp/atom3d-10m.xyz
+node benchmarks/smoke_worker.mjs /tmp/atom3d-10m.xyz 10000000
+node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell /tmp/atom3d-10m.xyz
 ~~~
 
-Browser smoke: verify that LiFePO₄ shows 28 atoms and its cell; import a two-row XYZ such as
-the example below via the picker; rotate, zoom, and click an atom. Then import a truncated file
-to verify that the current structure remains visible. Load the LiFePO₄ sample again and reset.
-For no-WebGPU validation, use a browser context with no adapter and confirm a clear startup message.
+The fixture is an actual local file, not periodic instancing. Cloud smoke tests
+use headless Chrome/SwiftShader and cover the picker, exact original coordinates,
+malformed input, a superseded large import, and the 10M-row import. Do not use
+these results as a physical-presentation or M5 benchmark.
 
-~~~text
-2
-test molecule
-C 0 0 0
-O 1.2 0 0
-~~~
-
-See [architecture](../docs/ARCHITECTURE.md) and [roadmap](../docs/ROADMAP.md). The roadmap's R0 and
-updated M0 take precedence over the older milestone labels in the architecture document.
-
-### R0 verification record
-
-- Rust 1.85.1: six parser, transport and picking unit tests plus one Naga shader validation test.
-- Chrome for Testing 159 Linux headless: the DOM/Worker flow, built-in crystal count, local XYZ,
-  exact atom selection, malformed file handling, no-WebGPU message and no off-origin requests passed.
-- WebGPU drew the WGSL sphere offscreen and its pixels read back correctly. Canvas presentation
-  remains unverified: the cloud Chromium compositor failed to present even a minimal standalone
-  WebGPU clear. Check visible atoms, drag rotation and wheel zoom in regular Chrome on the M5 Mac.
+Three independent clocks are available on the canvas: `data-import-first-preview-ms`
+(first WebGPU preview frame submitted), `data-import-first-pick-ms` (first valid
+user selection), and `data-import-complete-ms`. The [benchmark guide](benchmarks/README.md)
+documents the exact file and the M5 acceptance procedure. The M5 hardware run,
+real published-data test, and periodic replication remain separate gates.

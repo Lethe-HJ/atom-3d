@@ -19,11 +19,21 @@ const ELEMENTS: [&str; 118] = [
 pub struct Element(u8);
 
 impl Element {
-    fn parse(symbol: &str) -> Option<Self> {
+    pub(crate) fn parse(symbol: &str) -> Option<Self> {
         ELEMENTS
             .iter()
             .position(|&s| s == symbol)
             .map(|i| Self(i as u8))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn index(self) -> u8 {
+        self.0
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn from_index(index: u8) -> Option<Self> {
+        (usize::from(index) < ELEMENTS.len()).then_some(Self(index))
     }
 
     pub fn symbol(self) -> &'static str {
@@ -46,7 +56,7 @@ impl Element {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Structure {
     positions: Vec<DVec3>,
     elements: Vec<Element>,
@@ -54,6 +64,16 @@ pub struct Structure {
 }
 
 impl Structure {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn from_sample(positions: Vec<DVec3>, elements: Vec<Element>) -> Self {
+        debug_assert_eq!(positions.len(), elements.len());
+        Self {
+            positions,
+            elements,
+            cell: None,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.positions.len()
     }

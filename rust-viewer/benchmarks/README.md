@@ -1,0 +1,61 @@
+# M0 local-file benchmarks
+
+Generate the exact-count control on the target machine; the generated file is
+not tracked or uploaded. An M0-capable build is required: the R0 size limit is
+intentional and is not expected to open this file.
+
+```sh
+cd rust-viewer/benchmarks
+python3 generate_xyz.py /tmp/atom3d-m0-10000000.xyz
+python3 generate_xyz.py --fixture /tmp/atom3d-m0-regression.xyz
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p 'test_*.py'
+```
+
+The large-file default is **10,000,000 explicit atom rows** (not a unit-cell
+instance count), one element and three decimal coordinates per row. The fixed
+seed and integer-based sampler produce the same file every run. It interleaves
+five dense clusters with a sparse background without allocating a whole
+structure. It is synthetic, not an experimentally measured or physically
+relaxed structure. A custom `--count` is useful for smoke tests but does not
+replace the default benchmark.
+
+Expected default output: 268,622,534 bytes and 10,000,002 lines (including
+the count and comment headers); SHA-256:
+`953f02d6e07aa3857ca6397da55e05e3c8d3ef34f437769a751a8c85ef9efbe9`.
+
+## Small correctness gate
+
+Open the six-row file first. Its zero-based source ID 0 (O at z=+0.75 Å) is in
+front of ID 1 (H at z=−0.75 Å) when viewed from +Z; they project to the same
+point in an orthographic view along −Z. ID 5 (Au) is a late, distant outlier.
+Check that:
+
+- With a small parser chunk size (e.g. 17 bytes, and 1 byte in unit tests),
+  CRLF and coordinate tokens cross chunk boundaries. The final row deliberately
+  has no newline. Six complete rows must be read.
+- In a fixed +Z test view, click the overlap to get ID 0; from −Z, expect ID 1.
+  In a freely rotated view, compare picks with a brute-force oracle for the
+  actual camera. Do not infer picking from two circles merely looking aligned.
+- Loading the last row does not silently recenter/rescale the already visible
+  points, and rendering reorder or LOD does not change the source IDs.
+- Switch files during a delayed load to check cancellation. A truncated copy
+  must not be reported as complete.
+
+## Large-file run
+
+On the M5 / 32 GB Mac using stable Chrome, open the **generated on-disk file via
+the viewer file chooser**. Use a foreground 1920×1080 physical-pixel canvas and
+a fixed camera path. Record selection → first rotatable preview, first valid
+exact pick and full import separately. Record the verified row count, P50/P95/max
+frame intervals, and memory/upload budgets. Browser animation intervals are a
+pacing measurement, not a GPU elapsed-time measurement.
+
+Repeat the large-file path using a published materials snapshot once validated:
+[TU Hamburg’s CC0 nanoporous-gold simulation archive](https://doi.org/10.15480/336.2393),
+candidate `200_35_449_120_0900.0504.txt.zip`. Verify the archive checksum,
+declared versus actual occupied-row count, coordinates and units from the
+original before converting to Au XYZ; its exact count is not asserted here.
+Keep publisher metadata, original site IDs and lattice metadata outside the
+plain XYZ, which cannot preserve them. Run the periodic-cell replication
+benchmark separately after the true file ingestion measurements; do not
+substitute it for the file test.

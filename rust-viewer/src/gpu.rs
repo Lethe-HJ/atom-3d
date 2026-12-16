@@ -7,7 +7,7 @@ use web_sys::HtmlCanvasElement;
 
 use crate::{
     structure::Structure,
-    view::{DisplayModel, View, ATOM_RADIUS},
+    view::{DisplayModel, View},
 };
 
 #[repr(C)]
@@ -42,6 +42,7 @@ pub struct Gpu {
     atom_vertices: Option<wgpu::Buffer>,
     cell_vertices: Option<wgpu::Buffer>,
     atom_count: u32,
+    atom_capacity: u64,
     cell_count: u32,
     camera: wgpu::Buffer,
     bindings: wgpu::BindGroup,
@@ -200,6 +201,7 @@ impl Gpu {
             atom_vertices: None,
             cell_vertices: None,
             atom_count: 0,
+            atom_capacity: 0,
             cell_count: 0,
             camera,
             bindings,
@@ -259,11 +261,31 @@ impl Gpu {
                 buffer
             })
         };
-        self.atom_vertices = upload("atom positions", bytemuck::cast_slice(&instances));
+        let atom_bytes: &[u8] = bytemuck::cast_slice(&instances);
+        if !atom_bytes.is_empty() {
+            let size = atom_bytes.len() as u64;
+            if size > self.atom_capacity {
+                self.atom_capacity = size.next_power_of_two();
+                self.atom_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("bounded atom preview"),
+                    size: self.atom_capacity,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(vertices) = &self.atom_vertices {
+                self.queue.write_buffer(vertices, 0, atom_bytes);
+            }
+        }
         self.cell_vertices = upload("cell lines", bytemuck::cast_slice(&coords));
     }
 
-    pub fn draw(&mut self, view: &View, selected: Option<usize>) -> Result<(), String> {
+    pub fn draw(
+        &mut self,
+        view: &View,
+        selected: Option<usize>,
+        radius: f32,
+    ) -> Result<bool, String> {
         if self.is_lost() {
             return Err("WebGPU 设备已断开，请重新加载页面。".into());
         }
@@ -275,7 +297,7 @@ impl Gpu {
                     .get_current_texture()
                     .map_err(|e| format!("恢复画布失败：{e}"))?
             }
-            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
+            Err(wgpu::SurfaceError::Timeout) => return Ok(false),
             Err(e) => return Err(format!("WebGPU 绘制失败：{e}")),
         };
         let (view, projection) =
@@ -286,7 +308,7 @@ impl Gpu {
             bytemuck::bytes_of(&Camera {
                 view: view.to_cols_array_2d(),
                 projection: projection.to_cols_array_2d(),
-                params: [ATOM_RADIUS, 0.0, 0.0, 0.0],
+                params: [radius, 0.0, 0.0, 0.0],
                 selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
             }),
         );
@@ -331,7 +353,7 @@ impl Gpu {
                 pass.set_vertex_buffer(0, lines.slice(..));
                 pass.draw(0..self.cell_count, 0..1);
             }
-            if let Some(atoms) = &self.atom_vertices {
+            if let Some(atoms) = self.atom_vertices.as_ref().filter(|_| self.atom_count != 0) {
                 pass.set_pipeline(&self.atoms);
                 pass.set_vertex_buffer(0, atoms.slice(..));
                 pass.draw(0..6, 0..self.atom_count);
@@ -339,7 +361,7 @@ impl Gpu {
         }
         self.queue.submit([encoder.finish()]);
         frame.present();
-        Ok(())
+        Ok(true)
     }
 }
 

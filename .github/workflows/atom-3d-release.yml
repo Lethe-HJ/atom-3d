@@ -1,7 +1,7 @@
 name: Build and publish tagged WebGPU preview
 on:
   push:
-    branches: [feat/r0-rust-viewer]
+    branches: [feat/r0-rust-viewer, feat/m0-streaming]
     tags: ['**']
 
 permissions:
@@ -28,6 +28,7 @@ jobs:
           cargo test --locked
           cargo install wasm-bindgen-cli --version 0.2.100 --locked
           ./build.sh
+          python3 benchmarks/package_notices.py
           test -s dist/pkg/atom3d_bg.wasm
           test -s dist/xyz-worker.js
       - name: Package browser files

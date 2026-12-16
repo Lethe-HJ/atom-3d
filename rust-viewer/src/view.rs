@@ -17,6 +17,7 @@ const EDGES: [(usize, usize); 12] = [
     (6, 7),
 ];
 
+#[derive(Clone)]
 pub struct DisplayModel {
     pub points: Vec<Vec3>,
     pub cell_lines: Vec<Vec3>,
@@ -55,11 +56,12 @@ impl DisplayModel {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct View {
     pub yaw: f32,
     pub pitch: f32,
     pub half_height: f32,
+    pan: Vec2,
 }
 
 impl Default for View {
@@ -68,6 +70,7 @@ impl Default for View {
             yaw: -0.42,
             pitch: 0.32,
             half_height: 1.1,
+            pan: Vec2::ZERO,
         }
     }
 }
@@ -83,12 +86,36 @@ impl View {
             (self.half_height * (pixels.clamp(-300.0, 300.0) * 0.002).exp()).clamp(0.12, 4.0);
     }
 
-    pub fn matrices(&self, aspect: f32) -> (Mat4, Mat4) {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn pan_pixels(&mut self, dx: f32, dy: f32, width: f32, height: f32) {
+        if width > 0.0 && height > 0.0 {
+            let (w, h) = self.extents(width / height);
+            self.pan += Vec2::new(dx * 2.0 * w / width, -dy * 2.0 * h / height);
+            self.pan = self.pan.clamp(Vec2::splat(-128.0), Vec2::splat(128.0));
+        }
+    }
+
+    // Convert the view-space pan to a model-space camera target for Worker culling.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn target_offset(&self) -> DVec3 {
+        (self.rotation().conjugate() * (-self.pan).extend(0.0)).as_dvec3()
+    }
+
+    pub(crate) fn rotation(&self) -> Quat {
+        Quat::from_rotation_x(self.pitch) * Quat::from_rotation_y(self.yaw)
+    }
+
+    pub(crate) fn extents(&self, aspect: f32) -> (f32, f32) {
         let aspect = aspect.max(0.001);
         let height = self.half_height / aspect.min(1.0);
         let width = height * aspect;
-        let view = Mat4::from_translation(Vec3::new(0.0, 0.0, -4.0))
-            * Mat4::from_quat(Quat::from_rotation_x(self.pitch) * Quat::from_rotation_y(self.yaw));
+        (width, height)
+    }
+
+    pub fn matrices(&self, aspect: f32) -> (Mat4, Mat4) {
+        let (width, height) = self.extents(aspect);
+        let view = Mat4::from_translation(Vec3::new(self.pan.x, self.pan.y, -4.0))
+            * Mat4::from_quat(self.rotation());
         (
             view,
             Mat4::orthographic_rh(-width, width, -height, height, 0.01, 10.0),
@@ -96,16 +123,29 @@ impl View {
     }
 
     pub fn pick(&self, points: &[Vec3], aspect: f32, ndc: Vec2) -> Option<usize> {
+        self.pick_with_radius(points, aspect, ndc, ATOM_RADIUS)
+    }
+
+    pub fn pick_with_radius(
+        &self,
+        points: &[Vec3],
+        aspect: f32,
+        ndc: Vec2,
+        radius: f32,
+    ) -> Option<usize> {
         let (view, proj) = self.matrices(aspect);
         let target = Vec2::new(ndc.x / proj.x_axis.x, ndc.y / proj.y_axis.y);
         let mut front = f32::NEG_INFINITY;
         let mut selected = None;
         for (idx, &point) in points.iter().enumerate() {
             let mid = view.transform_point3(point);
+            if !(-10.0..=-0.01).contains(&mid.z) {
+                continue;
+            }
             let d2 = (target - mid.truncate()).length_squared();
-            if d2 <= ATOM_RADIUS * ATOM_RADIUS {
-                let depth = mid.z + (ATOM_RADIUS * ATOM_RADIUS - d2).sqrt();
-                if depth > front {
+            if d2 <= radius * radius {
+                let depth = mid.z + (radius * radius - d2).sqrt();
+                if depth >= front {
                     front = depth;
                     selected = Some(idx);
                 }
@@ -134,9 +174,22 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             half_height: 1.0,
+            pan: Vec2::ZERO,
         };
         let points = [Vec3::new(0.0, 0.0, -0.3), Vec3::new(0.0, 0.0, 0.2)];
         assert_eq!(view.pick(&points, 2.0, Vec2::ZERO), Some(1));
         assert_eq!(view.pick(&points, 2.0, Vec2::ONE), None);
+    }
+    #[test]
+    fn panning_moves_the_drawn_point_and_its_exact_pick_together() {
+        let mut view = View {
+            yaw: 0.0,
+            pitch: 0.0,
+            half_height: 1.0,
+            pan: Vec2::ZERO,
+        };
+        view.pan_pixels(20.0, 10.0, 100.0, 100.0);
+        assert_eq!(view.pick(&[Vec3::ZERO], 1.0, Vec2::new(0.4, -0.2)), Some(0));
+        assert_eq!(view.pick(&[Vec3::ZERO], 1.0, Vec2::ZERO), None);
     }
 }

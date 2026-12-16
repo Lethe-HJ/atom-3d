@@ -23,7 +23,7 @@ web-sys = { version = "=0.3.77", features = [
     "Window", "Document", "Element", "Event", "EventTarget", "Node", "DomRect",
     "HtmlCanvasElement", "HtmlInputElement", "Blob", "File", "FileList",
     "PointerEvent", "MouseEvent", "WheelEvent", "KeyboardEvent", "ResizeObserver", "console",
-    "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "ErrorEvent",
+    "Performance", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "ErrorEvent",
 ] }
 
 [profile.release]

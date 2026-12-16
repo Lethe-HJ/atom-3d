@@ -9,23 +9,23 @@
 </head>
 <body>
   <header>
-    <div><span class="mark">atom-3d</span><span class="tag">R0 · WebGPU</span></div>
+    <div><span class="mark">atom-3d</span><span class="tag">M0 · WebGPU</span></div>
     <nav aria-label="结构操作">
       <label class="open">打开本地 XYZ <input id="file" type="file" accept=".xyz" disabled></label>
       <button id="demo" disabled>LiFePO₄ 样本</button>
-      <button id="reset" disabled>重置视角</button>
+      <button id="reset" disabled>重置 / 适应完整范围</button>
     </nav>
   </header>
   <main>
     <section aria-label="三维视图">
       <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消选中。"></canvas>
-      <p class="hint">拖动旋转 · 滚轮缩放 · 点击原子查看坐标</p>
+      <p class="hint">拖动旋转 · Shift + 拖动平移 · 滚轮缩放 · 点击原子查看坐标</p>
     </section>
     <aside aria-label="结构信息">
       <h1 id="structure">结构查看器</h1>
       <p id="selection" aria-live="polite">未选中原子</p>
       <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
-      <p class="fine">本地处理，不上传文件。此版仅支持小型单帧 XYZ；在原有坐标系中显示选中原子的 Å 坐标。</p>
+      <p class="fine">本地分块读取单帧 XYZ，不上传文件。大结构按视口采样；点选显示实际绘出原子的原始编号与 Å 坐标。</p>
     </aside>
   </main>
   <script type="module">
