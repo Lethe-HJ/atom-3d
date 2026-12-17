@@ -1,7 +1,7 @@
 use crate::{
     chgcar::{parse_chgcar, ChargeGrid},
     density_mesh::surface_nets,
-    surface_bvh::{Ray, SurfaceBvh},
+    surface_bvh::{surface_pick_fits, Ray, SurfaceBvh},
 };
 use glam::{DMat3, DVec3};
 use wasm_bindgen::prelude::*;
@@ -80,6 +80,10 @@ impl DensityVolume {
             normals,
             indices: mesh.indices,
         })
+    }
+
+    pub fn pick_budget_allows(vertices: u32, triangles: u32) -> bool {
+        surface_pick_fits(vertices as usize, triangles as usize)
     }
 
     /// An explicit request only: the ordinary rendering path neither retains

@@ -70,6 +70,8 @@ mod browser {
     pub(crate) struct FeatureMeshHost {
         versions: MeshVersions,
         handle: Option<MeshHandle>,
+        drawable: Option<MeshRevision>,
+        alpha: f32,
     }
 
     #[derive(Debug, Eq, PartialEq)]
@@ -84,7 +86,12 @@ mod browser {
             self.versions.open(document)
         }
 
+        pub(crate) fn visible_revision(&self) -> Option<MeshRevision> {
+            self.drawable.filter(|_| self.alpha > 0.)
+        }
+
         fn release(&mut self, gpu: &mut Gpu) {
+            self.drawable = None;
             if let Some(handle) = self.handle.take() {
                 gpu.remove_mesh(handle);
             }
@@ -112,6 +119,7 @@ mod browser {
             if !self.versions.advance(revision) {
                 return MeshCommit::Stale;
             }
+            let drawable = !geometry.indices.is_empty();
             if self.handle.is_none() {
                 self.handle = gpu.create_nearest_shell();
             }
@@ -119,6 +127,8 @@ mod browser {
                 .handle
                 .is_some_and(|handle| gpu.update_mesh(handle, geometry, opacity))
             {
+                self.drawable = drawable.then_some(revision);
+                self.alpha = opacity;
                 MeshCommit::Applied
             } else {
                 self.release(gpu);
@@ -126,10 +136,11 @@ mod browser {
             }
         }
 
-        pub(crate) fn opacity(&self, gpu: &mut Gpu, owner: MeshOwner, alpha: f32) {
+        pub(crate) fn opacity(&mut self, gpu: &mut Gpu, owner: MeshOwner, alpha: f32) {
             if self.versions.owns(owner) {
                 if let Some(handle) = self.handle {
                     gpu.set_mesh_opacity(handle, alpha);
+                    self.alpha = alpha;
                 }
             }
         }

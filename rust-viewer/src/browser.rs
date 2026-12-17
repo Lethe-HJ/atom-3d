@@ -754,7 +754,10 @@ impl App {
     }
 
     fn pick_stamp(&self) -> SceneStamp {
-        SceneStamp { document: self.current_job, model: self.gpu.model_revision() }
+        SceneStamp {
+            document: self.current_job,
+            model: self.gpu.model_revision(),
+        }
     }
 
     fn atom_identities(&self) -> AtomIdentities<'_> {
@@ -883,6 +886,7 @@ impl App {
     }
 
     fn camera_changed(&mut self) {
+        self.density.invalidate_pick();
         if let Some(load) = &mut self.progressive {
             load.dirty = true;
         }
@@ -1045,6 +1049,8 @@ impl App {
                     [width, height],
                     self.radius,
                 ));
+                self.density
+                    .submitted(self.feature_mesh.visible_revision(), &rect);
                 self.fps_hud.submitted();
                 if self.progressive_view && !self.display.points.is_empty() {
                     let now = self.now();
@@ -2194,6 +2200,9 @@ pub async fn start() -> Result<(), JsValue> {
             || app.editor.refresh
             || app.trajectory.as_ref().is_some_and(|t| t.loading)
         {
+            return;
+        }
+        if DensityPanel::click(&mut app, &rect, Vec2::new(x, y)) {
             return;
         }
         let Some(frame) = app.pick_frame.as_ref().filter(|_| !app.gpu.is_lost()) else {

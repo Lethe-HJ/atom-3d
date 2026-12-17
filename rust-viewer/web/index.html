@@ -60,6 +60,10 @@
             <input id="density-slider" type="range" min="0" max="1" step="any" aria-label="等值面阈值">
             <label for="density-opacity">不透明度 <output id="density-opacity-label">58%</output></label>
             <input id="density-opacity" type="range" min="0" max="100" value="58" aria-label="等值面不透明度">
+            <div id="density-pick-controls" hidden>
+              <label><input id="density-pick-mode" type="checkbox" disabled> 点选等值面（默认点选原子）</label>
+              <p id="density-pick-result" class="fine" role="status"></p>
+            </div>
           </fieldset>
           <p id="density-info" class="fine" hidden></p>
           <p id="density-status" class="fine" role="status">打开 CHGCAR 或加载样本。文件只在浏览器中处理。</p>

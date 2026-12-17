@@ -50,7 +50,8 @@ self.onmessage = async ({data}) => {
       } finally {
         mesh.free();
       }
-      surface = {seq:data.seq, iso:data.iso, frame:data.frame, ready:true};
+      surface = {seq:data.seq, iso:data.iso, frame:data.frame, ready:true,
+        pickable:DensityVolume.pick_budget_allows(positions.length/3,indices.length/3)};
       self.postMessage({kind:'surface', ...owner, seq:data.seq, iso:data.iso, positions,normals,indices,ms:performance.now()-start},
         [positions.buffer,normals.buffer,indices.buffer]);
     } catch (error) {
@@ -66,12 +67,24 @@ self.onmessage = async ({data}) => {
       self.postMessage({kind:'surface-ray-stale', ...token});
       return;
     }
+    if (!surface.pickable) {
+      self.postMessage({kind:'surface-ray-unavailable', ...token});
+      return;
+    }
     try {
-      if (!(data.ray instanceof Float64Array) || data.ray.length !== 8) throw new Error('invalid surface ray');
+      if (!(data.ray instanceof Float64Array) || data.ray.length !== 8 ||
+          !data.ray.every(Number.isFinite) || !(Math.hypot(...data.ray.subarray(3,6)) > 0) ||
+          data.ray[6] < 0 || data.ray[7] < data.ray[6]) throw new Error('invalid surface ray');
       let buildMs = null;
       if (!index) {
         const start = performance.now();
-        index = volume.surface_index(surface.iso, surface.frame);
+        if (surface.indexError !== undefined) throw new Error(surface.indexError);
+        try {
+          index = volume.surface_index(surface.iso, surface.frame);
+        } catch (error) {
+          surface.indexError = String(error);
+          throw error;
+        }
         buildMs = performance.now()-start;
       }
       const hit = index.hit(data.ray);

@@ -5,6 +5,11 @@ use std::mem::size_of;
 
 pub const MAX_SURFACE_PICK_VERTICES: usize = 500_000;
 pub const MAX_SURFACE_PICK_TRIANGLES: usize = 500_000;
+
+pub fn surface_pick_fits(vertices: usize, triangles: usize) -> bool {
+    vertices <= MAX_SURFACE_PICK_VERTICES && triangles <= MAX_SURFACE_PICK_TRIANGLES
+}
+
 const LEAF_SIZE: usize = 8;
 const LEAF_FLAG: u32 = 1 << 31;
 const STACK_SIZE: usize = 32; // A median split with the cap above needs fewer than 18 levels.
@@ -157,8 +162,7 @@ impl SurfaceBvh {
     pub fn build(positions: Vec<f32>, indices: Vec<u32>) -> Result<Self, &'static str> {
         if positions.len() % 3 != 0
             || indices.len() % 3 != 0
-            || positions.len() / 3 > MAX_SURFACE_PICK_VERTICES
-            || indices.len() / 3 > MAX_SURFACE_PICK_TRIANGLES
+            || !surface_pick_fits(positions.len() / 3, indices.len() / 3)
             || positions.iter().any(|v| !v.is_finite())
             || indices.iter().any(|&i| i as usize >= positions.len() / 3)
         {

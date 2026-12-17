@@ -1125,6 +1125,192 @@ try {
     assert.ok(!(await metrics()).densityState,'density state leaked into new structure');
   }
 
+  if (process.env.ATOM3D_SURFACE_PICK === '1') {
+    const fixture = join(root, 'surface-pick.CHGCAR');
+    await writeFile(fixture, ['Skew','1','4 0 0','1 5 0','0.5 0.25 3','Si','1','Direct',
+      '.53 .49 .855','','4 3 4', ...[0,60,120,180].flatMap(v=>Array(3).fill(Array(4).fill(v).join(' ')))].join('\n')+'\n');
+    const mode = 'document.querySelector("#density-pick-mode")';
+    const result = 'document.querySelector("#density-pick-result").textContent';
+    const rect = () => js(`(()=>{const r=${canvas}.getBoundingClientRect();return [r.left,r.top,r.width,r.height]})()`);
+    const draw = () => js('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))');
+    const change = (id,v) => js(`(()=>{const e=document.getElementById('${id}');e.value='${v}';
+      e.dispatchEvent(new Event(e.type==='range'?'input':'change'));})()`);
+    const project = async (a,b,c) => {
+      const [l,t,w,h]=await rect(), scale=1.8/Math.hypot(5.5,5.25,3);
+      const [x,y,z]=[(4*a+b+.5*c-2.75)*scale,(5*b+.25*c-2.625)*scale,(3*c-1.5)*scale];
+      const cy=Math.cos(-.42),sy=Math.sin(-.42),cp=Math.cos(.32),sp=Math.sin(.32);
+      const vx=cy*x+sy*z, vy=cp*y-sp*(-sy*x+cy*z);
+      const halfHeight=1.1/Math.min(w/h,1);
+      return [Math.round(l+w/2+vx*h/(2*halfHeight)),Math.round(t+h/2-vy*h/(2*halfHeight))];
+    };
+    const clickAt = async ([x,y]) => {
+      await send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
+      await send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
+    };
+    await js(`(()=>{
+      const Original=window.Worker, replayed=new WeakSet(), hits=[], workers=[], requests=[];
+      window.surfaceProbe={hits,workers,requests,replay(i,w) {
+        const e = new MessageEvent('message',{data:hits[i]}); replayed.add(e);
+        workers[w ?? workers.length-1].dispatchEvent(e);
+      }, restore() {window.Worker=Original;}};
+      window.Worker=class extends Original {
+        constructor(path,options) {
+          super(path,options);
+          if (!String(path).endsWith('density-worker.js')) return;
+          workers.push(this);
+          this.addEventListener('message', e=>{
+            if (!replayed.has(e) && ['surface-hit','surface-ray-error','surface-ray-stale','surface-ray-unavailable'].includes(e.data.kind)) {
+              hits.push(e.data); e.stopImmediatePropagation();
+            }
+          });
+        }
+        postMessage(data,...args) {
+          if (data.kind==='surface-ray') requests.push(data);
+          return super.postMessage(data,...args);
+        }
+      };
+    })()`);
+    const loadSurface = async () => {
+      await choose(fixture,'#density-file');
+      await poll('!'+mode+'.disabled');
+      await change('density-iso',1.5);
+      await poll(state('densityState')+' === "ready" && Number('+state('densityIso')+')===1.5');
+      await draw();
+    };
+    await loadSurface();
+    assert.equal(await js(mode+'.checked'),false,'atoms remain default');
+    const atom=await project(.53,.49,.855), visible=await project(.27,.42,.875);
+    await clickAt(atom);
+    await poll('document.querySelector("#selection").textContent.includes("Si")');
+    assert.equal(await js('surfaceProbe.requests.length'),0,'default atom pick did not build an index');
+    await js(mode+'.click()');
+    const defer = async point => {
+      const i=await js('surfaceProbe.hits.length');
+      await clickAt(point);
+      await poll('surfaceProbe.hits.length > '+i);
+      return i;
+    };
+    const replay = i => js('surfaceProbe.replay('+i+')');
+    const hit = await defer(visible);
+    await replay(hit);
+    const displayed=await js(result);
+    assert.match(displayed,/等值 1\.500000.*分数坐标/);
+    const coords=displayed.match(/\(([^)]+)\)/)[1].split(',').map(Number);
+    assert.ok(coords.every((x,i)=>Math.abs(x-[.27,.42,.875][i])<.006),displayed);
+    assert.ok(await js('surfaceProbe.hits[0].buildMs!==null'));
+    const blocked = await defer(atom);
+    assert.ok(await js(`(()=>{
+      const p=surfaceProbe.requests[${blocked}], h=surfaceProbe.hits[${blocked}];
+      // Mesh plane c=.875 is in front of the atom center c=.855. The
+      // opaque sphere's front blocks it; the rear plane is also behind it.
+      const s=1.8/Math.hypot(5.5,5.25,3), z=(3*.875-1.5)*s;
+      const t=(z-p.ray[2])/p.ray[5];
+      const atomCenterT=((3*.855-1.5)*s-p.ray[2])/p.ray[5];
+      return p.ray[7]<t && t<atomCenterT && h.hit.length===0 && h.buildMs===null;
+    })()`),'only front sphere depth can explain the top surface being blocked');
+    await replay(blocked);
+    assert.match(await js(result),/未点中/);
+    const miss = await defer([(await rect())[0]+7,(await rect())[1]+10]);
+    await replay(miss);
+    assert.match(await js(result),/未点中/);
+
+    // Older click, same mesh and camera: may not overwrite the latest click.
+    const earlier=await defer(visible), later=await defer(atom);
+    await replay(later);
+    await replay(earlier);
+    assert.match(await js(result),/未点中/);
+    for (const [label, invalidate] of [
+      ['hidden',async()=>{await js('document.querySelector("#density-visible").click()');}],
+      ['zero alpha',async()=>{await change('density-opacity',0);}],
+      ['camera',async()=>{await js(`${canvas}.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}))`);}],
+      ['threshold',async()=>{await change('density-iso',1.75);}],
+      ['atom mode',async()=>{await js(mode+'.click()');}],
+    ]) {
+      const stale=await defer(visible);
+      await invalidate();
+      await replay(stale);
+      assert.equal(await js(result),'',label+' accepted an obsolete click');
+      if (label==='hidden' || label==='zero alpha') {
+        const before=await js('surfaceProbe.requests.length');
+        await draw();
+        await clickAt(visible);
+        assert.equal(await js('surfaceProbe.requests.length'),before,label+' issued a surface ray');
+      }
+      if (label==='hidden') await js('document.querySelector("#density-visible").click()');
+      if (label==='zero alpha') await change('density-opacity',58);
+      if (label==='camera') await js('document.querySelector("#reset").click()');
+      if (label==='threshold') {
+        await poll(state('densityState')+' === "ready" && Number('+state('densityIso')+')===1.75');
+        await change('density-iso',1.5);
+        await poll(state('densityState')+' === "ready" && Number('+state('densityIso')+')===1.5');
+      }
+      if (label==='atom mode') await js(mode+'.click()');
+      await draw();
+    }
+    const beforeDraw = await js(`(()=>{
+      const c=${canvas}, r=c.getBoundingClientRect(), before=surfaceProbe.requests.length;
+      c.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}));
+      for(const type of ['pointerdown','pointerup'])c.dispatchEvent(new PointerEvent(type,
+        {pointerId:333,button:0,isPrimary:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+      return surfaceProbe.requests.length-before;
+    })()`);
+    assert.equal(beforeDraw,0,'picked camera not yet submitted');
+    await js('document.querySelector("#reset").click()');
+    await draw();
+    const oldDocument = await defer(visible);
+    await loadSurface();
+    await js(mode+'.click()');
+    const newDocument = await defer(visible);
+    await replay(oldDocument); // intentionally inject old packet into new receiver
+    assert.match(await js(result),/正在点选/);
+    await replay(newDocument);
+    assert.match(await js(result),/等值 1\.500000.*分数坐标/);
+    await js('surfaceProbe.restore()');
+    await choose(single);
+    await poll(state('importState')+' === "complete" && !'+state('densityState'));
+    console.log('Surface picking: analytic skew cell, nearest visible shell, real sphere-front blockage, miss, default atom mode, and old click/camera/alpha/mode/threshold/document rejected.');
+  }
+
+  if (process.env.ATOM3D_SURFACE_BUDGET === '1') {
+    const result = await js(String.raw`(async()=>{
+      const worker=new Worker('./density-worker.js',{type:'module'});
+      const send=msg=>new Promise((ok,bad)=>{
+        const timer=setTimeout(()=>bad(Error('budget probe timeout')),30000);
+        worker.onmessage=e=>{clearTimeout(timer);ok(e.data);};
+        worker.onerror=e=>{clearTimeout(timer);bad(Error(e.message));};
+        worker.postMessage({document:7,instance:4,...msg});
+      });
+      try {
+        const n=60, layers=72;
+        const grid=Array.from({length:layers},(_,k)=>
+          ((k===9?'120 ':k%2?'60 ':'0 ').repeat(n*n))+'\n').join('');
+        const header=['pick budget','1','4 0 0','1 5 0','0.5 0.25 3','Si','1','Direct',
+          '.53 .49 .855','',n+' '+n+' '+layers,''].join('\n');
+        const file = new File([header,grid], 'budget.CHGCAR');
+        await send({kind:'open',file});
+        const frame = new Float64Array([0,0,0,1]), ray = new Float64Array([2,2,-1,0,0,1,0,8]);
+        const mesh=await send({kind:'surface',seq:1,iso:.5,frame});
+        if(mesh.kind!=='surface')throw Error(mesh.error);
+        const attempts=[];
+        for(let query=1;query<=2;query++)
+          attempts.push((await send({kind:'surface-ray',seq:1,query,ray})).kind);
+        const smaller=await send({kind:'surface',seq:2,iso:1.5,frame});
+        if(smaller.kind!=='surface')throw Error(smaller.error);
+        const next=await send({kind:'surface-ray',seq:2,query:3,ray});
+        return {triangles:mesh.indices.length/3, attempts,
+          reduced:smaller.indices.length/3, next:next.kind, rebuilt:next.buildMs!==null,
+          hitLength:next.hit?.length};
+      }finally{worker.terminate();}
+    })()`);
+    assert.ok(result.triangles>500000 && result.triangles<=1000000);
+    assert.deepEqual(result.attempts,Array(2).fill('surface-ray-unavailable'));
+    assert.ok(result.reduced>0 && result.reduced<500000);
+    assert.equal(result.next,'surface-hit');
+    assert.equal(result.rebuilt,true);
+    assert.equal(result.hitLength,4);
+    console.log(JSON.stringify({surfacePickBudget:result}));
+  }
+
   if (process.env.ATOM3D_DENSITY_INDEX === '1') {
     const file = resolve(process.env.ATOM3D_DENSITY_FILE);
     await js(`(()=>{const x=document.createElement('input');x.id='index-fixture';x.type='file';

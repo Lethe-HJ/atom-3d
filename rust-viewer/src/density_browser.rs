@@ -1,10 +1,11 @@
 //! Density UI and request lifecycle. The Worker owns the scientific grid.
 use super::*;
 use crate::{
-    density_request::{SurfaceReply, SurfaceRequests},
+    density_request::{SurfaceReply, SurfaceRequest, SurfaceRequests},
     feature_mesh::{MeshCommit, MeshOwner, MeshRevision},
     render_mesh::MeshGeometry,
     structure::Element as ChemicalElement,
+    surface_bvh::surface_pick_fits,
 };
 use js_sys::Float32Array;
 
@@ -15,12 +16,30 @@ struct DensityJob {
     worker: WorkerEndpoint,
     volume: Option<DensityMeta>,
     requests: SurfaceRequests,
+    pickable: Option<SurfaceRequest>,
 }
 
 struct DensityMeta {
     frame: Frame,
     low: f32,
     high: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ShownSurface {
+    mesh: MeshRevision,
+    rect: [f64; 4],
+}
+
+struct PendingPick {
+    shown: ShownSurface,
+    screen: SubmittedPickFrame,
+    query: u32,
+    far: f64,
+}
+
+fn canvas_rect(rect: &web_sys::DomRect) -> [f64; 4] {
+    [rect.left(), rect.top(), rect.width(), rect.height()]
 }
 
 pub(super) struct DensityPanel {
@@ -33,6 +52,13 @@ pub(super) struct DensityPanel {
     visible: HtmlInputElement,
     opacity: HtmlInputElement,
     opacity_label: Element,
+    pick_controls: Element,
+    pick_mode: HtmlInputElement,
+    pick_result: Element,
+    showing_pick_result: bool,
+    submitted: Option<ShownSurface>,
+    pending_pick: Option<PendingPick>,
+    pick_serial: u32,
 }
 
 impl DensityPanel {
@@ -47,6 +73,13 @@ impl DensityPanel {
             visible: required(doc, "density-visible")?,
             opacity: required(doc, "density-opacity")?,
             opacity_label: required(doc, "density-opacity-label")?,
+            pick_controls: required(doc, "density-pick-controls")?,
+            pick_mode: required(doc, "density-pick-mode")?,
+            pick_result: required(doc, "density-pick-result")?,
+            showing_pick_result: false,
+            submitted: None,
+            pending_pick: None,
+            pick_serial: 0,
         })
     }
 
@@ -62,6 +95,99 @@ impl DensityPanel {
         }
     }
 
+    fn pick_message(&mut self, text: &str) {
+        if !text.is_empty() || self.showing_pick_result {
+            self.pick_result.set_text_content(Some(text));
+        }
+        self.showing_pick_result = !text.is_empty();
+    }
+
+    pub(super) fn invalidate_pick(&mut self) {
+        self.submitted = None;
+        self.pending_pick = None;
+        self.pick_message("");
+    }
+
+    pub(super) fn submitted(&mut self, mesh: Option<MeshRevision>, rect: &web_sys::DomRect) {
+        self.submitted = mesh.map(|mesh| ShownSurface {
+            mesh,
+            rect: canvas_rect(rect),
+        });
+    }
+
+    fn live_surface(app: &App, rect: &web_sys::DomRect) -> Option<(ShownSurface, SurfaceRequest)> {
+        let shown = app.density.submitted?;
+        let ready = app.density.job.as_ref()?.pickable?;
+        let size = [app.canvas.width(), app.canvas.height()];
+        if shown.mesh == ready.mesh
+            && shown.mesh.owner.document == app.current_job
+            && Some(shown.mesh) == app.feature_mesh.visible_revision()
+            && shown.rect == canvas_rect(rect)
+            && !app.gpu.is_lost()
+            && app
+                .pick_frame
+                .as_ref()?
+                .matches(app.pick_stamp(), &app.view, size, app.radius)
+        {
+            Some((shown, ready))
+        } else {
+            None
+        }
+    }
+
+    /// Return true only when this click belongs to the explicitly chosen feature.
+    pub(super) fn click(app: &mut App, rect: &web_sys::DomRect, ndc: Vec2) -> bool {
+        if !app.density.pick_mode.checked() {
+            return false;
+        }
+        app.density.pending_pick = None;
+        let Some((shown, _)) = Self::live_surface(app, rect) else {
+            app.density.pick_message("当前没有可点选的等值面。");
+            return true;
+        };
+        let Some(ray) = app
+            .pick_frame
+            .as_ref()
+            .and_then(|frame| frame.surface_ray(ndc, &app.display.points))
+        else {
+            app.density.pick_message("未点中可见等值面。");
+            return true;
+        };
+        let Some(query) = app.density.pick_serial.checked_add(1) else {
+            app.density
+                .pick_message("等值面点选次数达到上限，请重新打开文件。");
+            return true;
+        };
+        let panel = &mut app.density;
+        panel.pick_serial = query;
+        let send = (|| -> Result<(), JsValue> {
+            let request = Object::new();
+            write_owner(&request, shown.mesh.owner)?;
+            set_field(&request, "kind", "surface-ray".into())?;
+            set_field(&request, "seq", shown.mesh.revision.into())?;
+            set_field(&request, "query", query.into())?;
+            set_field(&request, "ray", Float64Array::from(ray.as_slice()).into())?;
+            panel
+                .job
+                .as_ref()
+                .expect("live surface job")
+                .worker
+                .send(&request)
+        })();
+        if send.is_ok() {
+            panel.pending_pick = Some(PendingPick {
+                shown,
+                screen: app.pick_frame.as_ref().expect("live camera").clone(),
+                query,
+                far: ray[7],
+            });
+            panel.pick_message("正在点选等值面…");
+        } else {
+            panel.pick_message("无法向 Worker 请求等值面点选。");
+        }
+        true
+    }
+
     pub(super) fn clear(app: &mut App) {
         let job = app.density.job.take();
         if job.is_some() || app.canvas.has_attribute("data-density-state") {
@@ -69,7 +195,11 @@ impl DensityPanel {
                 app.feature_mesh.close(&mut app.gpu, job.requests.owner());
             }
             app.bond_control.set_disabled(false);
-            let p = &app.density;
+            let p = &mut app.density;
+            p.invalidate_pick();
+            p.pick_mode.set_checked(false);
+            p.pick_mode.set_disabled(true);
+            let _ = p.pick_controls.set_attribute("hidden", "");
             let _ = p.controls.set_attribute("disabled", "");
             let _ = p.info.set_attribute("hidden", "");
             p.status("打开 CHGCAR 或加载样本。文件只在浏览器中处理。");
@@ -170,6 +300,8 @@ fn update_threshold(app: &mut App, value: f64) {
     if !job.requests.want(value) {
         return;
     }
+    job.pickable = None;
+    app.density.invalidate_pick();
     app.density.controls_set_value(value);
     if request_surface(app).is_err() {
         app.density.status("无法向 Worker 请求等值面。");
@@ -195,6 +327,61 @@ fn write_owner(packet: &Object, owner: MeshOwner) -> Result<(), JsValue> {
     set_field(packet, "instance", owner.instance.into())
 }
 
+fn pick_reply(app: &mut App, owner: MeshOwner, packet: &JsValue, kind: &str) {
+    let Some(pending) = &app.density.pending_pick else {
+        return;
+    };
+    if number(packet, "query") != Some(pending.query)
+        || owner != pending.shown.mesh.owner
+        || number(packet, "seq") != Some(pending.shown.mesh.revision)
+    {
+        return;
+    }
+    let pending = app.density.pending_pick.take().expect("matching click");
+    let rect = app.canvas.get_bounding_client_rect();
+    let Some((shown, request)) = DensityPanel::live_surface(app, &rect) else {
+        return;
+    };
+    if !app.density.pick_mode.checked()
+        || shown != pending.shown
+        || !pending.screen.matches(
+            app.pick_stamp(),
+            &app.view,
+            [app.canvas.width(), app.canvas.height()],
+            app.radius,
+        )
+    {
+        return;
+    }
+    let panel = &mut app.density;
+    let field = |k: &str| Reflect::get(packet, &k.into()).ok();
+    if kind != "surface-hit" {
+        panel.pick_message("当前等值面无法点选。");
+        return;
+    }
+    let iso = field("iso").and_then(|v| v.as_f64());
+    let values = field("hit")
+        .and_then(|v| v.dyn_into::<Float64Array>().ok())
+        .filter(|v| matches!(v.length(), 0 | 4))
+        .map(|v| v.to_vec());
+    match values.as_deref() {
+        Some(values) if iso == Some(f64::from(request.iso)) => match values {
+            [] => panel.pick_message("未点中可见等值面。"),
+            &[distance, a, b, c]
+                if (0.0..=pending.far).contains(&distance)
+                    && [a, b, c].iter().all(|v| (-1e-5..=1.0 + 1e-5).contains(v)) =>
+            {
+                panel.pick_message(&format!(
+                    "等值 {:.6} 电子/Å³ · 分数坐标 ({a:.6}, {b:.6}, {c:.6})",
+                    request.iso
+                ));
+            }
+            _ => panel.pick_message("等值面点选返回无效数据。"),
+        },
+        _ => panel.pick_message("等值面点选返回无效数据。"),
+    }
+}
+
 fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
     if number(&m, "document") != Some(owner.document)
         || number(&m, "instance") != Some(owner.instance)
@@ -205,6 +392,10 @@ fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
     let field = |k: &str| Reflect::get(&m, &k.into()).map_err(|_| bad());
     let kind = field("kind")?.as_string().ok_or_else(bad)?;
     match kind.as_str() {
+        "surface-hit" | "surface-ray-stale" | "surface-ray-error" | "surface-ray-unavailable" => {
+            pick_reply(app, owner, &m, &kind);
+            Ok(())
+        }
         "ready" => {
             let job = app.density.job.as_ref().ok_or_else(bad)?;
             if job.volume.is_some() {
@@ -290,6 +481,7 @@ fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
             panel.controls_set_value(init);
             panel.visible.set_checked(true);
             let _ = panel.controls.remove_attribute("disabled");
+            let _ = panel.pick_controls.remove_attribute("hidden");
             let _ = panel.info.remove_attribute("hidden");
             let [x, y, z] = dims;
             panel.info.set_text_content(Some(&format!(
@@ -374,6 +566,13 @@ fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
                     return Ok(());
                 }
             }
+            let fits = surface_pick_fits(vertices as usize, triangles as usize);
+            let pickable = triangles != 0 && fits;
+            app.density.job.as_mut().expect("mesh job").pickable = pickable.then_some(reply);
+            if !pickable {
+                app.density.pick_mode.set_checked(false);
+            }
+            app.density.pick_mode.set_disabled(!pickable);
             app.metric("data-density-upload-ms", app.now() - upload_start);
             let _ = app
                 .canvas
@@ -391,7 +590,12 @@ fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
                 app.density.status("该阈值下没有可绘制的等值面。");
             } else {
                 app.density.status(&format!(
-                    "{triangles} 个三角形 · Worker {ms:.1} ms · 单晶胞，边界裁切"
+                    "{triangles} 个三角形 · Worker {ms:.1} ms · 单晶胞，边界裁切{}",
+                    if fits {
+                        ""
+                    } else {
+                        " · 网格超出点选预算"
+                    }
                 ));
             }
             Ok(())
@@ -473,6 +677,7 @@ fn open(state: &State, name: String, file: Option<web_sys::File>) -> Result<(), 
             worker,
             volume: None,
             requests: SurfaceRequests::new(scope),
+            pickable: None,
         });
         Ok(())
     })();
@@ -528,6 +733,13 @@ pub(super) fn bind(state: &State, doc: &Document) -> Result<(), JsValue> {
             update_threshold(&mut s.borrow_mut(), input.value_as_number());
         })?;
     }
+    let pick_mode = state.borrow().density.pick_mode.clone();
+    let s = state.clone();
+    listen(&pick_mode, "change", move |_: Event| {
+        let mut app = s.borrow_mut();
+        app.density.pending_pick = None;
+        app.density.pick_message("");
+    })?;
     for (control, event) in [(visible, "change"), (opacity, "input")] {
         let s = state.clone();
         listen(&control, event, move |_: Event| {
@@ -543,6 +755,7 @@ pub(super) fn bind(state: &State, doc: &Document) -> Result<(), JsValue> {
                 let app = &mut *app;
                 app.feature_mesh.opacity(&mut app.gpu, owner, alpha);
             }
+            app.density.invalidate_pick();
             drop(app);
             schedule(&s);
         })?;

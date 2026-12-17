@@ -2,6 +2,8 @@ use crate::structure::Structure;
 use glam::{DVec3, Mat4, Quat, Vec2, Vec3};
 
 pub const ATOM_RADIUS: f32 = 0.042;
+pub(crate) const NEAR: f32 = 0.01;
+pub(crate) const FAR: f32 = 10.0;
 const EDGES: [(usize, usize); 12] = [
     (0, 1),
     (0, 2),
@@ -60,7 +62,7 @@ impl DisplayModel {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub yaw: f32,
     pub pitch: f32,
@@ -122,7 +124,7 @@ impl View {
             * Mat4::from_quat(self.rotation());
         (
             view,
-            Mat4::orthographic_rh(-width, width, -height, height, 0.01, 10.0),
+            Mat4::orthographic_rh(-width, width, -height, height, NEAR, FAR),
         )
     }
 

@@ -1,5 +1,7 @@
 //! Picking uses the last successfully submitted camera and the same immutable
 //! slot mapping that produced that frame. Slots are not scientific identities.
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::view::{FAR, NEAR};
 use crate::{
     periodic::{ReplicaGrid, ReplicaId},
     view::View,
@@ -78,6 +80,7 @@ pub(crate) enum PickOutcome {
     Atom(AtomHit),
 }
 
+#[derive(Clone)]
 pub(crate) struct SubmittedPickFrame {
     stamp: SceneStamp,
     view: View,
@@ -93,6 +96,52 @@ impl SubmittedPickFrame {
             size,
             radius,
         }
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn matches(
+        &self,
+        stamp: SceneStamp,
+        view: &View,
+        size: [u32; 2],
+        radius: f32,
+    ) -> bool {
+        self.stamp == stamp
+            && &self.view == view
+            && self.size == size
+            && !size.contains(&0)
+            && self.radius == radius
+    }
+
+    /// Return the ray segment up to, but not beyond, the nearest opaque sphere.
+    /// The shader rasterizes the billboard at its center Z, then writes the
+    /// front sphere depth. Guides are not scientific pick targets.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn surface_ray(&self, ndc: Vec2, points: &[Vec3]) -> Option<[f64; 8]> {
+        if !ndc.is_finite() || ndc.abs().max_element() > 1. || self.size.contains(&0) {
+            return None;
+        }
+        let (view, proj) = self
+            .view
+            .matrices(self.size[0] as f32 / self.size[1] as f32);
+        let target = Vec2::new(ndc.x / proj.x_axis.x, ndc.y / proj.y_axis.y);
+        let mut front = -FAR;
+        let r2 = self.radius * self.radius;
+        for &point in points {
+            let mid = view.transform_point3(point);
+            let d2 = (target - mid.truncate()).length_squared();
+            if (-FAR..=-NEAR).contains(&mid.z) && d2 <= r2 {
+                front = front.max(mid.z + (r2 - d2).sqrt());
+            }
+        }
+        let far = f64::from(-NEAR - front);
+        if far <= 0. {
+            return None;
+        }
+        let inv = view.inverse();
+        let o = inv.transform_point3(target.extend(-NEAR)).as_dvec3();
+        let d = inv.transform_vector3(Vec3::NEG_Z).as_dvec3().normalize();
+        Some([o.x, o.y, o.z, d.x, d.y, d.z, 0., far])
     }
 
     pub(crate) fn atom_at(
@@ -217,6 +266,30 @@ mod tests {
             pending.atom_at(current, size, Vec2::ZERO, &[Vec3::ZERO], ids(None)),
             PickOutcome::Miss
         );
+    }
+
+    #[test]
+    fn surface_ray_matches_submitted_projection_and_opaque_sphere_depth() {
+        let current = stamp(1, 9);
+        let size = [1920, 1080];
+        let mut view = View::default();
+        view.yaw = 0.;
+        view.pitch = 0.;
+        view.pan_pixels(120., -44., 1920., 1080.);
+        let f = SubmittedPickFrame::new(current, &view, size, 0.1);
+        let (v, p) = view.matrices(1920. / 1080.);
+        let ndc = (p * v).project_point3(Vec3::ZERO).truncate();
+        let [x, y, z, dx, dy, dz, _, far] = f
+            .surface_ray(ndc, &[Vec3::new(0., 0., -0.5), Vec3::new(0., 0., 0.25)])
+            .unwrap();
+        assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
+        assert_eq!([dx, dy, dz], [0., 0., -1.]);
+        assert!((z - far - 0.35).abs() < 1e-6);
+        assert!((f.surface_ray(ndc, &[]).unwrap()[7] - 9.99).abs() < 1e-6);
+        assert!(f.surface_ray(ndc, &[Vec3::new(0., 0., 3.95)]).is_none());
+        assert!(f.matches(current, &view, size, 0.1));
+        view.rotate(4., 0.);
+        assert!(!f.matches(current, &view, size, 0.1));
     }
 
     #[test]
