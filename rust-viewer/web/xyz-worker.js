@@ -1,4 +1,5 @@
-import init, { BondSnapshot, PeriodicCrystal, StreamingXyz } from './pkg/atom3d.js';
+import {fetchSample} from './sample-fetch.js';
+import init, { BondSnapshot, ExplicitMolecule, PeriodicCrystal, StreamingXyz } from './pkg/atom3d.js';
 
 const FIRST_BYTES = 64 * 1024;
 const INITIAL_BYTES = 512 * 1024;
@@ -12,6 +13,7 @@ const yieldToMessages = () => new Promise(resolve => setTimeout(resolve, 0));
 let scene;
 let bondCache;
 let streamingSource = false;
+let explicit = false;
 let retainedSource;
 let streamReader;
 let started = false;
@@ -45,7 +47,7 @@ async function ingest(file, extended) {
   await init();
   scene = new StreamingXyz(extended);
   streamingSource = true;
-  if (extended) retainedSource = file;
+  if (extended && typeof file.slice === 'function') retainedSource = file;
   let read = 0;
   let chunkBytes = INITIAL_BYTES;
   let lastReport = -Infinity;
@@ -158,12 +160,27 @@ self.onmessage = ({ data }) => {
       timings.sampleMs += performance.now() - start;
       const message = { kind: 'snapshot', seq: data.seq, bytes, sampleMs: timings.sampleMs };
       const transfers = [bytes.buffer];
-      if (data.bonds === true) {
+      if (data.bonds === true && explicit) {
+        const records=scene.explicit_orders(bytes);
+        const pairs=new Uint32Array(2+records.length/3*2);
+        const orders=new Uint32Array(records.length/3);
+        for(let i=0;i<orders.length;i++) {
+          pairs[2+i*2]=records[i*3];
+          pairs[3+i*2]=records[i*3+1];
+          orders[i]=records[i*3+2];
+        }
+        Object.assign(message,{bonds:pairs,bondOrders:orders,bondExplicit:true});
+        transfers.push(pairs.buffer, orders.buffer);
+      } else if (data.bonds === true) {
         const begin = performance.now();
         bondCache ??= new BondSnapshot();
         message.bondMode = data.bondMode;
         message.bonds = streamingSource ? bondCache.infer_stream(bytes, scene, 0, data.bondMode)
           : bondCache.infer_crystal(bytes, scene, data.bondMode);
+        if (data.bondMode === 1 && streamingSource) {
+          const orders = bondCache.inferred_orders(bytes,scene,0);
+          if (orders.length) { message.bondOrders=orders; transfers.push(orders.buffer); }
+        }
         message.bondMs = performance.now() - begin;
         transfers.push(message.bonds.buffer);
       }
@@ -183,9 +200,38 @@ self.onmessage = ({ data }) => {
     return;
   }
   if (started) return;
-  if (data.kind === 'open') {
+  if (data.kind === 'open' || data.kind === 'molfile' || data.kind === 'sample') {
     started = true;
-    ingest(data.file, data.extended === true).catch(fail);
+    (async()=>{
+      let file=data.file;
+      if(data.kind==='sample') {
+        const response=await fetchSample(data.url);
+        const length=Number(response.headers.get('content-length'));
+        if(data.format==='molfile' || data.format==='crystal') {
+          if (!(0 < length && length <= 8*1024*1024)) throw new Error('MOL/SDF 样本大小无效。');
+          file=await response.blob();
+        } else {
+          if (!(0 < length && length <= 2147483648)) throw new Error('XYZ 样本大小无效。');
+          file={size:length,stream:()=>response.body};
+        }
+      }
+      if(data.format==='crystal'){
+        await init();
+        scene=PeriodicCrystal.from_json(await file.text(),1,1,1);
+        const count=scene.source_count();
+        self.postMessage({kind:'progress',parsed:count,declared:count,done:true,bounds:scene.bounds(),
+          metadata:{lattice:scene.lattice(),pbc:new Uint8Array(),hasIds:false}});
+      } else if(data.kind==='molfile' || data.format==='molfile'){
+        if (!(0 < file.size && file.size <= 8*1024*1024)) throw new Error('支持至多 8 MiB 的单记录 V2000 MOL/SDF。');
+        await init();
+        scene=new ExplicitMolecule(await file.text());
+        explicit=true;
+        const declared=scene.declared();
+        self.postMessage({kind:'progress',parsed:declared,declared,done:true,bounds:scene.bounds(),explicitTopology:true});
+      } else {
+        await ingest(file,data.extended===true);
+      }
+    })().catch(fail);
   } else if (data.kind === 'periodic' || data.kind === 'crystal') {
     started = true;
     (async () => {

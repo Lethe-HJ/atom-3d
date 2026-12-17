@@ -1,0 +1,5 @@
+3
+Lattice="7 0 0 0 7 0 0 0 7" pbc="T T T" Properties=species:S:1:pos:R:3:oxidation_state:I:1
+P 0 0 0 5
+Li 2.5 0 0 1
+O 0 -1.5 0 -2

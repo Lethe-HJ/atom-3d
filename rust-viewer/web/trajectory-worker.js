@@ -1,3 +1,4 @@
+import {fetchSample} from './sample-fetch.js';
 // Browser I/O and request glue; frame indexing, parsing and sampling stay in WASM.
 import init, { BondSnapshot, StreamingXyz, TrajectoryIndexer } from './pkg/atom3d.js';
 
@@ -120,6 +121,10 @@ function select(message) {
     bondCache ??= new BondSnapshot();
     reply.bondMode = message.bondMode;
     reply.bonds = bondCache.infer_stream(bytes, displayed.scene, displayed.frame, message.bondMode);
+    if (message.bondMode === 1) {
+      const orders = bondCache.inferred_orders(bytes,displayed.scene,displayed.frame);
+      if (orders.length) { reply.bondOrders=orders; transfers.push(orders.buffer); }
+    }
     reply.bondMs = performance.now() - begin;
     transfers.push(reply.bonds.buffer);
   }
@@ -191,9 +196,18 @@ async function pump() {
 
 let opening = false;
 self.onmessage = ({data}) => {
-  if (data.kind === 'open' && !opening) {
+  if ((data.kind === 'open' || data.kind === 'sample') && !opening) {
     opening = true;
-    open(data.file, data.extended === true).catch(fail);
+    (async()=>{
+      let file=data.file;
+      if(data.kind==='sample'){
+        const response=await fetchSample(data.url);
+        const length=Number(response.headers.get('content-length'));
+        if (!(0 < length && length <= 2147483648)) throw new Error('轨迹样本大小无效。');
+        file=await response.blob();
+      }
+      await open(file,data.extended===true);
+    })().catch(fail);
   } else if (data.kind === 'seek' && Number.isSafeInteger(data.generation)
       && data.generation > newest && Number.isInteger(data.frame) && data.frame >= 0) {
     newest = data.generation;

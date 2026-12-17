@@ -352,7 +352,7 @@ pub struct BondSnapshot {
     charges: Vec<i8>,
     mode: u8,
     packet: Vec<u32>,
-    full: Option<(u32, BondResult)>,
+    full: Option<(u32, BondResult, Vec<u8>)>,
 }
 
 const BOND_LIMITS: BondLimits = BondLimits {
@@ -437,10 +437,15 @@ impl BondSnapshot {
                 scene.parser.oxidation_signs().map(|s| (s, None)),
             );
         }
-        if self.full.as_ref().map(|(cached, _)| *cached) != Some(frame) {
+        if self.full.as_ref().map(|(cached, _, _)| *cached) != Some(frame) {
             let atoms = scene.scene.bond_atoms();
             let result = infer_bonds_with_charges(&atoms, formal, BOND_LIMITS, BondMode::Molecular);
-            self.full = Some((frame, result));
+            let orders = if result.truncated {
+                vec![1; result.pairs.len()]
+            } else {
+                crate::bond_order::infer_clear_double_bonds(&atoms, &result.pairs, formal)
+            };
+            self.full = Some((frame, result, orders));
         }
         let result = &self.full.as_ref().expect("cached full frame").1;
         let mut slots = vec![u32::MAX; count];
@@ -459,6 +464,34 @@ impl BondSnapshot {
             }
         }
         Ok(packet.into_boxed_slice())
+    }
+    /// Orders for the same filtered molecular graph as infer_stream. Empty
+    /// means all bonds are untyped; sampling never upgrades a guessed edge.
+    pub fn inferred_orders(
+        &self,
+        bytes: &[u8],
+        scene: &StreamingXyz,
+        frame: u32,
+    ) -> Result<Box<[u32]>, JsValue> {
+        let Some((cached, result, orders)) = &self.full else {
+            return Ok(Box::new([]));
+        };
+        if *cached != frame || !orders.contains(&2) {
+            return Ok(Box::new([]));
+        }
+        let mut slots = vec![u32::MAX; scene.parsed() as usize];
+        for (i, row) in bond_rows(bytes, scene.parser.has_ids())?.enumerate() {
+            *slots
+                .get_mut(bond_row_id(row))
+                .ok_or_else(|| JsValue::from_str("成键编号无效。"))? = i as u32;
+        }
+        let mut out = Vec::new();
+        for (&[a, b], &order) in result.pairs.iter().zip(orders) {
+            if slots[a as usize] != u32::MAX && slots[b as usize] != u32::MAX {
+                out.push(u32::from(order));
+            }
+        }
+        Ok(out.into_boxed_slice())
     }
 }
 
@@ -529,5 +562,72 @@ impl BondSnapshot {
             self.packet.extend(edge);
         }
         Ok(self.packet.clone().into_boxed_slice())
+    }
+}
+
+/// First explicit MOL/SDF record. File bonds remain authoritative; endpoints
+/// are mapped to the matching viewport after spatial culling.
+#[wasm_bindgen]
+pub struct ExplicitMolecule {
+    scene: StreamScene,
+    atoms: u32,
+    bounds: [f64; 6],
+    edges: Vec<crate::molfile::ExplicitBond>,
+}
+
+#[wasm_bindgen]
+impl ExplicitMolecule {
+    #[wasm_bindgen(constructor)]
+    pub fn new(text: &str) -> Result<Self, JsValue> {
+        let file = crate::molfile::parse_v2000(text).map_err(js_error)?;
+        let mut scene = StreamScene::new();
+        let mut lo = DVec3::splat(f64::INFINITY);
+        let mut hi = DVec3::splat(f64::NEG_INFINITY);
+        for (i, atom) in file.atoms.iter().enumerate() {
+            scene.push(i as u32, atom.point, atom.element);
+            lo = lo.min(atom.point);
+            hi = hi.max(atom.point);
+        }
+        Ok(Self {
+            scene,
+            atoms: file.atoms.len() as u32,
+            bounds: [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z],
+            edges: file.bonds,
+        })
+    }
+
+    pub fn declared(&self) -> u32 {
+        self.atoms
+    }
+    pub fn bounds(&self) -> Box<[f64]> {
+        Box::new(self.bounds)
+    }
+
+    pub fn snapshot(&self, params: &[f64]) -> Result<Box<[u8]>, JsValue> {
+        let atoms = self.scene.snapshot(&view_request(params)?);
+        let mut out = Vec::with_capacity(atoms.len() * RECORD_BYTES);
+        for atom in atoms {
+            encode_atom(&mut out, atom.id, atom.point, atom.element);
+        }
+        Ok(out.into_boxed_slice())
+    }
+
+    /// Flat [slot A, slot B, order] records. Aromatic is explicit code 4.
+    pub fn explicit_orders(&self, bytes: &[u8]) -> Result<Box<[u32]>, JsValue> {
+        let mut slots = vec![u32::MAX; self.atoms as usize];
+        for (i, row) in bond_rows(bytes, false)?.enumerate() {
+            *slots
+                .get_mut(bond_row_id(row))
+                .ok_or_else(|| JsValue::from_str("文件键端点无效。"))? = i as u32;
+        }
+        let mut out = Vec::with_capacity(self.edges.len() * 3);
+        for e in &self.edges {
+            let a = slots[e.a as usize];
+            let b = slots[e.b as usize];
+            if a != u32::MAX && b != u32::MAX {
+                out.extend([a.min(b), a.max(b), u32::from(e.order)]);
+            }
+        }
+        Ok(out.into_boxed_slice())
     }
 }

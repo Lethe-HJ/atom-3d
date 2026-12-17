@@ -30,9 +30,17 @@ struct Instance {
 const ATOM_LAYOUT: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
 const CELL_LAYOUT: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
-const BOND_LAYOUT: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-// 24 bytes per pair, at most 1.5 MiB live data (2 MiB rounded allocation).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BondInstance {
+    first: [f32; 3],
+    second: [f32; 3],
+    order: u32,
+}
+
+const BOND_LAYOUT: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32];
+// 28 bytes per pair, at most 1.75 MiB live data (2 MiB rounded allocation).
 const MAX_DRAW_BONDS: usize = 65_536;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
@@ -50,7 +58,8 @@ pub struct Gpu {
     bond_vertices: Option<wgpu::Buffer>,
     bond_count: u32,
     bond_capacity: u64,
-    bond_staging: Vec<[[f32; 3]; 2]>,
+    bond_staging: Vec<BondInstance>,
+    bond_lane_count: u32,
     atom_count: u32,
     atom_capacity: u64,
     cell_count: u32,
@@ -202,7 +211,7 @@ impl Gpu {
             "bonds_vs",
             "bonds_fs",
             &[wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[[f32; 3]; 2]>() as u64,
+                array_stride: std::mem::size_of::<BondInstance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &BOND_LAYOUT,
             }],
@@ -226,6 +235,7 @@ impl Gpu {
             bond_count: 0,
             bond_capacity: 0,
             bond_staging: Vec::new(),
+            bond_lane_count: 1,
             atom_count: 0,
             atom_capacity: 0,
             cell_count: 0,
@@ -310,15 +320,35 @@ impl Gpu {
     /// same normalized coordinates as atoms. An empty slice clears the layer
     /// without allocating or touching the reusable GPU buffer.
     pub fn set_bonds(&mut self, endpoints: &[[Vec3; 2]]) {
+        self.stage_bonds(endpoints.iter().copied().map(|pair| (pair, 1)));
+    }
+
+    /// Explicit bond orders: 1/2/3 = solid lanes; 4 = solid + dashed aromatic.
+    /// Unknown orders are not rendered as misleading single bonds.
+    pub fn set_ordered_bonds(&mut self, endpoints: &[([Vec3; 2], u8)]) {
+        self.stage_bonds(endpoints.iter().copied());
+    }
+
+    fn stage_bonds(&mut self, endpoints: impl Iterator<Item = ([Vec3; 2], u8)>) {
         self.bond_count = 0;
-        if self.is_lost() || endpoints.is_empty() {
+        self.bond_lane_count = 1;
+        if self.is_lost() {
             return;
         }
         self.bond_staging.clear();
-        self.bond_staging
-            .extend(endpoints.iter().take(MAX_DRAW_BONDS).filter_map(|&[a, b]| {
-                (a.is_finite() && b.is_finite() && a != b).then(|| [a.to_array(), b.to_array()])
-            }));
+        for ([a, b], order) in endpoints.take(MAX_DRAW_BONDS) {
+            if !(1..=4).contains(&order) || !a.is_finite() || !b.is_finite() || a == b {
+                continue;
+            }
+            self.bond_lane_count =
+                self.bond_lane_count
+                    .max(if order == 4 { 2 } else { u32::from(order) });
+            self.bond_staging.push(BondInstance {
+                first: a.to_array(),
+                second: b.to_array(),
+                order: u32::from(order),
+            });
+        }
         self.bond_count = self.bond_staging.len() as u32;
         let bytes: &[u8] = bytemuck::cast_slice(&self.bond_staging);
         if bytes.is_empty() {
@@ -415,7 +445,7 @@ impl Gpu {
             if let Some(bonds) = self.bond_vertices.as_ref().filter(|_| self.bond_count != 0) {
                 pass.set_pipeline(&self.bonds);
                 pass.set_vertex_buffer(0, bonds.slice(..));
-                pass.draw(0..6, 0..self.bond_count);
+                pass.draw(0..6 * self.bond_lane_count, 0..self.bond_count);
             }
             if let Some(atoms) = self.atom_vertices.as_ref().filter(|_| self.atom_count != 0) {
                 pass.set_pipeline(&self.atoms);

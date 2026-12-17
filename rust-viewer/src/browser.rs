@@ -152,6 +152,7 @@ struct Progressive {
     periodic: Option<ReplicaGrid>,
     extended_info: Option<ExtendedInfo>,
     done: bool,
+    explicit_topology: bool,
     first_preview: bool,
     first_pick: bool,
     started_ms: f64,
@@ -172,6 +173,7 @@ impl Progressive {
             periodic: None,
             extended_info: None,
             done: false,
+            explicit_topology: false,
             first_preview: false,
             first_pick: false,
             started_ms,
@@ -229,7 +231,8 @@ struct App {
     bonds_enabled: bool,
     bond_mode: u8,
     bond_status: Element,
-    bond_pairs: Vec<[u32; 2]>,
+    bond_pairs: Vec<([u32; 2], u8)>,
+    bond_control: HtmlInputElement,
 }
 
 impl App {
@@ -330,6 +333,10 @@ impl App {
             "data-bond-truncated",
             "data-bond-ms",
             "data-bond-profile",
+            "data-bond-double",
+            "data-bond-triple",
+            "data-bond-aromatic",
+            "data-bond-explicit",
         ] {
             let _ = self.canvas.remove_attribute(key);
         }
@@ -345,14 +352,17 @@ impl App {
         let endpoints: Vec<_> = self
             .bond_pairs
             .iter()
-            .filter_map(|&[a, b]| {
-                Some([
-                    *self.display.points.get(a as usize)?,
-                    *self.display.points.get(b as usize)?,
-                ])
+            .filter_map(|&([a, b], order)| {
+                Some((
+                    [
+                        *self.display.points.get(a as usize)?,
+                        *self.display.points.get(b as usize)?,
+                    ],
+                    order,
+                ))
             })
             .collect();
-        self.gpu.set_bonds(&endpoints);
+        self.gpu.set_ordered_bonds(&endpoints);
     }
 
     fn accept_bonds(&mut self, message: &JsValue) -> Result<(), String> {
@@ -364,7 +374,11 @@ impl App {
             return Ok(());
         };
         let profile = self.resolved_bond_mode();
-        if number(message, "bondMode") != Some(u32::from(profile)) {
+        let explicit = Reflect::get(message, &"bondExplicit".into())
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !explicit && number(message, "bondMode") != Some(u32::from(profile)) {
             self.clear_bonds();
             return Ok(());
         }
@@ -382,7 +396,37 @@ impl App {
         {
             return Err("Worker 成键端点无效。".into());
         }
-        self.bond_pairs = pairs.chunks_exact(2).map(|v| [v[0], v[1]]).collect();
+        let orders = Reflect::get(message, &"bondOrders".into())
+            .ok()
+            .and_then(|v| v.dyn_into::<Uint32Array>().ok());
+        if explicit && orders.is_none()
+            || orders
+                .as_ref()
+                .is_some_and(|o| o.length() as usize != pairs.len() / 2)
+        {
+            return Err("Worker 键级缓冲大小无效。".into());
+        }
+        let mut counts = [0usize; 5];
+        self.bond_pairs.clear();
+        for (i, v) in pairs.chunks_exact(2).enumerate() {
+            let order = orders.as_ref().map_or(1, |o| o.get_index(i as u32));
+            if !(1..=4).contains(&order) {
+                return Err("Worker 键级无效。".into());
+            }
+            counts[order as usize] += 1;
+            self.bond_pairs.push(([v[0], v[1]], order as u8));
+        }
+        let _ = self.canvas.set_attribute(
+            "data-bond-explicit",
+            if explicit { "true" } else { "false" },
+        );
+        for (key, count) in [
+            ("data-bond-double", counts[2]),
+            ("data-bond-triple", counts[3]),
+            ("data-bond-aromatic", counts[4]),
+        ] {
+            let _ = self.canvas.set_attribute(key, &count.to_string());
+        }
         self.upload_bonds();
         let count = self.bond_pairs.len();
         let suffix = if *truncated != 0 {
@@ -399,18 +443,23 @@ impl App {
         } else {
             "当前结构"
         };
-        let name = if profile == 1 {
+        let name = if explicit {
+            "文件原始键"
+        } else if profile == 1 {
             "分子价态约束"
         } else {
             "晶体距离配位"
         };
-        let tail = if profile == 1 {
-            "不推断键级。"
+        let tail = if explicit {
+            "未重新推断。"
+        } else if profile == 1 {
+            "仅对明确几何推断双键。"
         } else {
             "不自动补周期映像。"
         };
         self.bond_status.set_text_content(Some(&format!(
-            "{name}：{scope}显示 {count} 条{suffix}。{tail}"
+            "{name}：{scope}显示 {count} 条{suffix}（双键 {}）。{tail}",
+            counts[2]
         )));
         let _ = self
             .canvas
@@ -906,6 +955,8 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 ("bonds", get("bonds")),
                 ("bondMs", get("bondMs")),
                 ("bondMode", get("bondMode")),
+                ("bondOrders", get("bondOrders")),
+                ("bondExplicit", get("bondExplicit")),
             ] {
                 set_field(&snapshot, k, value).map_err(|_| invalid())?;
             }
@@ -978,6 +1029,16 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             let Some(load) = &mut app.progressive else {
                 return Ok(());
             };
+            if Reflect::get(message, &"explicitTopology".into())
+                .ok()
+                .and_then(|v| v.as_bool())
+                == Some(true)
+                && !load.explicit_topology
+            {
+                load.explicit_topology = true;
+                app.bonds_enabled = true;
+                app.bond_control.set_checked(true);
+            }
             let metadata = Reflect::get(message, &"metadata".into()).map_err(|_| invalid())?;
             if !metadata.is_undefined() {
                 if load.extended_info.is_some() || load.periodic.is_some() {
@@ -1198,12 +1259,120 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
             return;
         }
         let request = Object::new();
-        let extended = file.name().to_ascii_lowercase().ends_with(".extxyz");
+        let name = file.name().to_ascii_lowercase();
+        let extended = name.ends_with(".extxyz");
+        let molfile = name.ends_with(".sdf") || name.ends_with(".mol");
         if Reflect::set(&request, &"extended".into(), &extended.into()).is_ok()
-            && Reflect::set(&request, &"kind".into(), &"open".into()).is_ok()
+            && set_field(
+                &request,
+                "kind",
+                if molfile { "molfile" } else { "open" }.into(),
+            )
+            .is_ok()
             && Reflect::set(&request, &"file".into(), &file).is_ok()
         {
             start_worker(&state, &request, file.name(), None);
+        }
+    })
+}
+
+fn start_trajectory(s: &State, request: &Object, filename: String, sample: bool) {
+    let job = {
+        let mut app = s.borrow_mut();
+        cancel_import(&mut app);
+        app.abandon_partial();
+        app.begin_import(filename, None);
+        app.trajectory = Some(Trajectory::default());
+        let _ = app.canvas.remove_attribute("data-trajectory-frame");
+        let _ = app
+            .canvas
+            .set_attribute("data-trajectory-state", "indexing");
+        app.set_status(if sample {
+            "正在下载静态轨迹样本…"
+        } else {
+            "正在 Worker 顺序索引轨迹…"
+        });
+        app.sync_timeline();
+        app.current_job
+    };
+    if attach_worker(s, request, job).is_err() {
+        s.borrow_mut().fail_import("无法启动轨迹 Worker。");
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SampleEntry {
+    title: String,
+    url: String,
+    file: String,
+    kind: String,
+}
+
+fn bind_samples(state: &State, document: &Document) -> Result<(), JsValue> {
+    let catalogue: Rc<Vec<SampleEntry>> = Rc::new(
+        serde_json::from_str(include_str!("../web/samples/catalog.json"))
+            .map_err(|e| JsValue::from_str(&e.to_string()))?,
+    );
+    let select = required::<Element>(document, "sample-select")?;
+    let open = required::<Element>(document, "sample-open")?;
+    let download = required::<Element>(document, "sample-download")?;
+    for (i, entry) in catalogue.iter().enumerate() {
+        let option = document.create_element("option")?;
+        option.set_attribute("value", &i.to_string())?;
+        option.set_text_content(Some(&entry.title));
+        select.append_child(&option)?;
+    }
+    select.remove_attribute("disabled")?;
+    let selected = |select: &Element| {
+        Reflect::get(select, &"value".into())
+            .ok()?
+            .as_string()?
+            .parse::<usize>()
+            .ok()
+    };
+    {
+        let select_node = select.clone();
+        let catalogue = catalogue.clone();
+        let open = open.clone();
+        let download = download.clone();
+        listen(&select, "change", move |_: Event| {
+            if let Some(entry) = selected(&select_node).and_then(|i| catalogue.get(i)) {
+                let _ = open.remove_attribute("disabled");
+                let _ = download.set_attribute("href", &entry.url);
+                let _ = download.set_attribute("download", &entry.file);
+                let _ = download.remove_attribute("hidden");
+            } else {
+                let _ = open.set_attribute("disabled", "");
+                let _ = download.remove_attribute("href");
+                let _ = download.set_attribute("hidden", "");
+            }
+        })?;
+    }
+    let s = state.clone();
+    listen(&open, "click", move |_: Event| {
+        let Some(entry) = selected(&select).and_then(|i| catalogue.get(i)) else {
+            return;
+        };
+        let request = Object::new();
+        let trajectory = matches!(entry.kind.as_str(), "trajectory" | "ext-trajectory");
+        let extended = matches!(entry.kind.as_str(), "extxyz" | "ext-trajectory");
+        for (k, v) in [
+            ("kind", "sample".into()),
+            ("url", entry.url.as_str().into()),
+            ("format", entry.kind.as_str().into()),
+            ("extended", extended.into()),
+        ] {
+            if set_field(&request, k, v).is_err() {
+                return;
+            }
+        }
+        if trajectory {
+            start_trajectory(&s, &request, entry.file.clone(), true);
+        } else {
+            start_worker(&s, &request, entry.file.clone(), None);
+            if s.borrow().import.is_some() {
+                s.borrow().set_status("正在从站点读取静态结构样本…");
+            }
         }
     })
 }
@@ -1238,23 +1407,7 @@ fn bind_trajectory(
         {
             return;
         }
-        let job = {
-            let mut app = s.borrow_mut();
-            cancel_import(&mut app);
-            app.abandon_partial();
-            app.begin_import(file.name(), None);
-            app.trajectory = Some(Trajectory::default());
-            let _ = app.canvas.remove_attribute("data-trajectory-frame");
-            let _ = app
-                .canvas
-                .set_attribute("data-trajectory-state", "indexing");
-            app.set_status("正在 Worker 顺序索引轨迹…");
-            app.sync_timeline();
-            app.current_job
-        };
-        if attach_worker(&s, &request, job).is_err() {
-            s.borrow_mut().fail_import("无法启动轨迹 Worker。");
-        }
+        start_trajectory(&s, &request, file.name(), false);
     })?;
     input.set_disabled(false);
     let s = state.clone();
@@ -1435,6 +1588,7 @@ pub async fn start() -> Result<(), JsValue> {
         bond_mode: 0,
         bond_status: required::<Element>(&document, "bond-status")?,
         bond_pairs: Vec::new(),
+        bond_control: required::<HtmlInputElement>(&document, "bonds")?,
     }));
     {
         let mut app = state.borrow_mut();
@@ -1453,6 +1607,7 @@ pub async fn start() -> Result<(), JsValue> {
     }
 
     bind_file(&state, input.clone())?;
+    bind_samples(&state, &document)?;
     bind_bonds(&state, required::<HtmlInputElement>(&document, "bonds")?)?;
     bind_bond_mode(&state, required::<Element>(&document, "bond-mode")?)?;
     bind_trajectory(

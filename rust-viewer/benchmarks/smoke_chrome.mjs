@@ -587,6 +587,53 @@ try {
     console.log('Bonds: built-in, water, four-neighbor carbon, coordination mode, explicit N+, neutral N, trajectory switch, and 24,576 inputs verified.');
   }
 
+  if (process.env.ATOM3D_SAMPLES === '1') {
+    const stage = async label => {
+      await js('(()=>{const box=document.querySelector("#sample-select"); const option=[...box.options].find(o=>o.textContent.includes('+JSON.stringify(label)+'));if(!option)throw Error("sample not listed");box.value=option.value;box.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#sample-open").click();})()');
+    };
+    await poll('!document.querySelector("#sample-select").disabled');
+    await stage('乙烯 SDF · 文件自带双键');
+    await poll(state('importState')+' === "complete" && '+state('bondExplicit')+' === "true" && '+state('bondDouble')+' === "1"');
+    assert((await metrics()).bondCount==='5');
+    const download = await js('document.querySelector("#sample-download").href');
+    assert.equal(new URL(download).origin,origin);
+    assert((await fetch(download)).ok,'sample is not downloadable');
+    await stage('乙炔 SDF');
+    await poll(state('bondExplicit')+' === "true" && '+state('bondTriple')+' === "1"');
+    await stage('苯 SDF');
+    await poll(state('bondExplicit')+' === "true" && '+state('bondAromatic')+' === "6"');
+    await stage('明确无键');
+    await poll(state('bondExplicit')+' === "true" && '+state('bondCount')+' === "0"');
+    await stage('乙烯 XYZ');
+    await poll(state('bondExplicit')+' === "false" && '+state('bondDouble')+' === "1"');
+    await stage('斜晶胞');
+    await poll(state('importState')+' === "complete" && document.querySelector("#structure").textContent.includes("skew.extxyz")');
+    await stage('跨帧追踪 ID');
+    await poll(state('trajectoryState')+' === "ready" && !document.querySelector("#trajectory-slider").disabled');
+    await stage('LiFePO₄ · 28');
+    await poll(state('importState')+' === "complete" && document.querySelector("#structure").textContent.includes("LiFePO4.json")');
+    console.log('Samples: dropdown, same-origin download, explicit zero/double/triple/aromatic, inferred ethene double, typed crystal and trajectory passed.');
+    if (process.env.ATOM3D_VERIFY_BIG === '1') {
+      for (const [name, size] of [
+        ['ten-million.xyz',268622534],
+        ['au-11222395.xyz',254992270],
+        ['glassGAP7K-no-quippy-prefix.extxyz',97013052],
+      ]) {
+        const item = new URL('/atom-3d/sample-data/v1/'+name,url);
+        const response = await fetch(item,{method:'HEAD'});
+        assert.equal(response.status,200);
+        assert.equal(+response.headers.get('content-length'),size);
+        const range = await fetch(item,{headers:{Range:'bytes=0-63'}});
+        assert.equal(range.status,206);
+        const first=await range.text();
+        assert(/^\d+\n/.test(first),name);
+        console.log(name+' static length and Range verified: '+size);
+      }
+    }
+    await js('document.querySelector("#bonds").click()');
+    await poll('!'+state('bondCount'));
+  }
+
   const single = join(root, 'exact-one.xyz');
   await writeFile(single, '1\r\nsmoke\r\nAu 2.5 -3.125 1.25');
   await choose(single);

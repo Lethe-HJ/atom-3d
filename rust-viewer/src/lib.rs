@@ -1,5 +1,7 @@
+pub mod bond_order;
 pub mod bonds;
 pub mod extxyz;
+pub mod molfile;
 pub mod periodic;
 pub mod periodic_preview;
 pub mod stream_scene;
