@@ -1,5 +1,6 @@
 LICENSE.txt
 THIRD-PARTY-NOTICES.txt
+density-worker.js
 index.html
 pkg/atom3d.js
 pkg/atom3d_bg.wasm
