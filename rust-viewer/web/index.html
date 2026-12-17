@@ -41,8 +41,8 @@
         <a href="./samples/ATTRIBUTION.md">来源与许可</a>
       </fieldset>
       <details id="editor">
-        <summary>编辑与导出（单帧 XYZ）</summary>
-        <p class="fine" id="edit-status" role="status">仅支持已完整加载、最多 10 万原子的基础 XYZ。</p>
+        <summary>编辑与导出（单帧 XYZ / ExtXYZ）</summary>
+        <p class="fine" id="edit-status" role="status">支持已完整加载、最多 10 万原子的单帧基础 XYZ；部分本地 ExtXYZ 支持保真编辑。</p>
         <fieldset id="edit-controls" disabled>
           <legend>修改结构</legend>
           <div class="edit-group">
@@ -53,7 +53,7 @@
             <button id="edit-add" type="button">按上方元素和坐标添加</button>
             <button id="edit-delete" type="button" disabled>删除选中原子</button>
           </div>
-          <div class="edit-group">
+          <div class="edit-group" id="edit-batch-group">
             <strong>按元素批量</strong>
             <label>匹配元素 <input id="edit-match" type="text" maxlength="2" autocomplete="off"></label>
             <label>替换为（可空） <input id="edit-replace" type="text" maxlength="2" autocomplete="off"></label>

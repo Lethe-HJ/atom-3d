@@ -154,7 +154,7 @@ struct Progressive {
     extended_info: Option<ExtendedInfo>,
     done: bool,
     explicit_topology: bool,
-    editable_xyz: bool,
+    edit_mode: u8,
     first_preview: bool,
     first_pick: bool,
     started_ms: f64,
@@ -177,7 +177,7 @@ impl Progressive {
             extended_info: None,
             done: false,
             explicit_topology: false,
-            editable_xyz: false,
+            edit_mode: 0,
             first_preview: false,
             first_pick: false,
             started_ms,
@@ -214,6 +214,10 @@ struct EditorControls {
     offset: HtmlInputElement,
     apply: Element,
     delete: Element,
+    add: Element,
+    batch: Element,
+    export: Element,
+    mode: u8,
     undo: Element,
     redo: Element,
     available: bool,
@@ -236,6 +240,10 @@ impl EditorControls {
             offset: required(doc, "edit-offset")?,
             apply: required(doc, "edit-apply")?,
             delete: required(doc, "edit-delete")?,
+            add: required(doc, "edit-add")?,
+            batch: required(doc, "edit-batch-group")?,
+            export: required(doc, "edit-export")?,
+            mode: 0,
             undo: required(doc, "edit-undo")?,
             redo: required(doc, "edit-redo")?,
             available: false,
@@ -249,6 +257,33 @@ impl EditorControls {
 
     fn status(&self, text: &str) {
         self.status.set_text_content(Some(text));
+    }
+
+    fn is_extended(&self) -> bool {
+        matches!(self.mode, 2 | 3)
+    }
+
+    fn set_mode(&mut self, mode: u8) {
+        self.mode = mode;
+        self.available = matches!(mode, 1..=3);
+        let ext = self.is_extended();
+        for control in [&self.add, &self.delete, &self.batch] {
+            if ext {
+                let _ = control.set_attribute("hidden", "");
+            } else {
+                let _ = control.remove_attribute("hidden");
+            }
+        }
+        self.element.set_disabled(mode == 3);
+        self.export
+            .set_text_content(Some(if ext { "导出 ExtXYZ" } else { "导出 XYZ" }));
+        self.status(match mode {
+            1 => "点选或按元素编辑。基础 XYZ 只保存元素和坐标。",
+            2 => "可编辑单颗原子的元素和坐标。保留原文件的其他字段，不重新计算其值。",
+            3 => "此文件声明了形式电荷或氧化态，暂时只可改坐标。原字段会保留，不重新计算。",
+            4 => "文件包含力、能量等原始计算结果。为避免把旧结果和新结构混在一起，当前只读。",
+            _ => "支持完整的单帧基础 XYZ，以及部分本地 ExtXYZ（最多 10 万原子、ExtXYZ 至多 16 MiB）。",
+        });
     }
 
     fn update_buttons(&self, selected: bool) {
@@ -270,7 +305,7 @@ impl EditorControls {
     }
 
     fn clear(&mut self) {
-        self.available = false;
+        self.set_mode(0);
         self.pending = false;
         self.refresh = false;
         self.can_undo = false;
@@ -281,7 +316,6 @@ impl EditorControls {
         self.filter.set_value("");
         self.replacement.set_value("");
         self.offset.set_value("0 0 0");
-        self.status("仅支持已完整加载、最多 10 万原子的基础 XYZ。");
         self.update_buttons(false);
     }
 }
@@ -335,7 +369,7 @@ impl App {
         !self.editor.dirty
             || self
                 .window
-                .confirm_with_message("当前 XYZ 有未导出的编辑。确定切换结构并丢弃这些修改？")
+                .confirm_with_message("当前结构有未导出的编辑。确定切换结构并丢弃这些修改？")
                 .unwrap_or(false)
     }
 
@@ -438,7 +472,12 @@ impl App {
         let anchor = doc.create_element("a")?.dyn_into::<HtmlAnchorElement>()?;
         let url = Url::create_object_url_with_blob(blob)?;
         anchor.set_href(&url);
-        anchor.set_download(&format!("{stem}-edited.xyz"));
+        let ext = if self.editor.is_extended() {
+            "extxyz"
+        } else {
+            "xyz"
+        };
+        anchor.set_download(&format!("{stem}-edited.{ext}"));
         anchor.click();
         let pending_revoke = url.clone();
         let callback = Closure::once_into_js(move || {
@@ -1284,7 +1323,11 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                             .filter(|n| (1..=crate::editor::EDIT_LIMIT).contains(n))
                             .ok_or("无效的编辑后原子数。")?;
                         let load = app.progressive.as_mut().ok_or("结构已关闭。")?;
-                        load.bounds = Some(bounds);
+                        load.bounds = Some(
+                            load.extended_info
+                                .as_ref()
+                                .map_or(bounds, |info| info.fit_bounds(bounds)),
+                        );
                         load.declared = count;
                         load.parsed = count;
                         let _ = app
@@ -1303,7 +1346,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                         app.details.set_text_content(Some("正在更新选中原子…"));
                         app.clear_bonds();
                         app.editor
-                            .status(&format!("已更新 {changed} 个源原子；可导出 XYZ。"));
+                            .status(&format!("已更新 {changed} 个源原子，可以导出当前结构。"));
                     } else {
                         app.editor.status("没有原子发生变化。");
                     }
@@ -1314,7 +1357,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                         .and_then(|v| v.dyn_into::<Blob>().ok());
                     if blob.is_some_and(|b| app.download_xyz(&b).is_ok()) {
                         app.editor.dirty = false;
-                        app.editor.status("已发起 XYZ 下载。");
+                        app.editor.status("已发起结构文件下载。");
                     } else {
                         app.editor.status("无法发起 XYZ 下载。");
                     }
@@ -1410,11 +1453,13 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             load.parsed = parsed;
             load.declared = declared;
             load.done = done;
-            load.editable_xyz = done
-                && Reflect::get(message, &"editable".into())
-                    .ok()
-                    .and_then(|v| v.as_bool())
-                    == Some(true);
+            load.edit_mode = if done {
+                number(message, "editMode")
+                    .filter(|mode| *mode <= 4)
+                    .unwrap_or(0) as u8
+            } else {
+                0
+            };
             let elapsed = now - load.started_ms;
             let _ = app
                 .canvas
@@ -1482,7 +1527,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 let stable = stable
                     .dyn_into::<Uint32Array>()
                     .map_err(|_| "无效的编辑原子编号。")?;
-                if !load.editable_xyz || stable.length() as usize != ids.len() {
+                if load.edit_mode != 1 || stable.length() as usize != ids.len() {
                     return Err("无效的编辑原子编号。".into());
                 }
                 stable.to_vec()
@@ -1505,12 +1550,10 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             if load.done {
                 app.backup = None;
             }
-            let editor_first = load.editable_xyz && !app.editor.available;
+            let editor_first = load.edit_mode != app.editor.mode;
             let editor_refresh = app.editor.refresh;
             if editor_first {
-                app.editor.available = true;
-                app.editor
-                    .status("点选单颗原子，或按元素批量修改。XYZ 只保存元素和坐标。");
+                app.editor.set_mode(load.edit_mode);
             }
             if editor_refresh {
                 app.editor.refresh = false;

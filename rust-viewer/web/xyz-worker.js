@@ -21,6 +21,8 @@ let started = false;
 let failed = false;
 const snapshotCache = new SnapshotCache();
 let editRevision = 0;
+let exportBusy = false;
+const sourceSize = () => retainedSource?.size ?? 0;
 const timings = { ioMs: 0, parseMs: 0, sampleMs: 0, readCalls: 0 };
 
 function releaseReadStream() {
@@ -64,7 +66,7 @@ async function ingest(file, extended) {
     }
     self.postMessage({
       kind: 'progress', read, size: file.size, done, metadata,
-      parsed, declared: scene.declared(), bounds: scene.bounds(), editable: done && scene.editable(), ...timings,
+      parsed, declared: scene.declared(), bounds: scene.bounds(), editMode: done ? scene.edit_mode(sourceSize()) : 0, ...timings,
     });
   };
   const parse = bytes => {
@@ -205,15 +207,31 @@ self.onmessage = ({ data }) => {
     return;
   }
   if (data.kind === 'edit' || data.kind === 'export-xyz') {
+    const reportError = error => self.postMessage({kind:'edit-error', error:String(error)});
     try {
-      if (!streamingSource || !scene?.editable()) throw new Error('目前只支持至多 10 万原子的单帧基础 XYZ。');
+      if (!streamingSource || !scene || exportBusy) throw new Error('当前结构不可编辑，或导出尚未完成。');
+      const mode = scene.edit_mode(sourceSize());
+      if (mode < 1 || mode > 3) throw new Error('当前结构不可编辑。');
       if (data.kind === 'export-xyz') {
-        const parts = [];
-        const stride = scene.xyz_export_rows_per_chunk();
-        for (let from = 0; from < scene.parsed(); from += stride) parts.push(scene.xyz_export_chunk(from));
-        self.postMessage({kind: 'xyz-export', blob: new Blob(parts, {type:'chemical/x-xyz'})});
+        exportBusy = true;
+        (async () => {
+          const parts = [];
+          if (mode === 1) {
+            const stride = scene.xyz_export_rows_per_chunk();
+            for (let from = 0; from < scene.parsed(); from += stride) parts.push(scene.xyz_export_chunk(from));
+          } else {
+            const stride = scene.ext_export_rows_per_chunk();
+            const size = sourceSize();
+            for (let from = 0; from < scene.parsed(); from += stride) {
+              const [lo, hi] = scene.ext_export_range(from, size);
+              const bytes = new Uint8Array(await retainedSource.slice(lo, hi).arrayBuffer());
+              parts.push(scene.ext_export_chunk(from, size, bytes));
+            }
+          }
+          self.postMessage({kind:'xyz-export', blob:new Blob(parts, {type:'chemical/x-xyz'})});
+        })().catch(reportError).finally(() => { exportBusy = false; });
       } else {
-        const [changed, undo, redo] = scene.edit(data.command, data.row, data.filter, data.replace, data.values);
+        const [changed, undo, redo] = scene.edit(data.command, data.row, data.filter, data.replace, data.values, sourceSize());
         if (changed) {
           editRevision++;
           // The same frame number no longer implies the same molecular graph.
@@ -223,7 +241,7 @@ self.onmessage = ({ data }) => {
         self.postMessage({kind:'edit-result', changed, undo:!!undo, redo:!!redo, bounds:scene.bounds(), count:scene.parsed()});
       }
     } catch (error) {
-      self.postMessage({kind:'edit-error', error:String(error)});
+      reportError(error);
     }
     return;
   }

@@ -827,6 +827,90 @@ try {
     console.log('ExtXYZ: skewed cell, explicit PBC, full-width source ID, original extra columns and duplicate rejection verified.');
   }
 
+  if (process.env.ATOM3D_EXT_EDIT_FIXTURE) {
+    const fixture = resolve(process.env.ATOM3D_EXT_EDIT_FIXTURE);
+    const output = process.env.ATOM3D_EXT_EDIT_OUTPUT;
+    const original = (await readFile(fixture, 'utf8')).replace(/\r?\n/g, '\r\n').trimEnd();
+    const source = join(root, 'alloy.extxyz');
+    await writeFile(source, original);
+    await choose(source);
+    const editable = '!document.querySelector("#edit-controls").disabled';
+    await poll('document.querySelector("#structure").textContent.includes("alloy.extxyz") && '+editable);
+    assert(await js('document.querySelector("#edit-element").disabled && document.querySelector("#edit-add").hidden && document.querySelector("#edit-batch-group").hidden'));
+    await js('document.querySelector("#editor").open=true');
+    // Project fixture row 2 independently from the known default fit bounds and camera angles.
+    const node = await js('(()=>{const r='+canvas+'.getBoundingClientRect();return {left:r.left,top:r.top,w:r.width,h:r.height};})()');
+    const min=[-.5,0,0], max=[5.25,5.75,6], ni=[1.25,2.5,3.75];
+    const scale=1.8/Math.hypot(...max.map((v,k)=>v-min[k]));
+    const [nx,ny,nz]=ni.map((v,k)=>(v-(min[k]+max[k])/2)*scale);
+    const yaw=-.42,pitch=.32;
+    const vx=Math.cos(yaw)*nx+Math.sin(yaw)*nz;
+    const vz=-Math.sin(yaw)*nx+Math.cos(yaw)*nz;
+    const vy=Math.cos(pitch)*ny-Math.sin(pitch)*vz;
+    const aspect=node.w/node.h, hh=1.1/Math.min(aspect,1);
+    const at={x:node.left+(1+vx/(hh*aspect))*node.w/2,y:node.top+(1-vy/hh)*node.h/2};
+    await send('Input.dispatchMouseEvent', {type:'mousePressed', ...at, button:'left', clickCount:1});
+    await send('Input.dispatchMouseEvent', {type:'mouseReleased', ...at, button:'left', clickCount:1});
+    const selection = 'document.querySelector("#selection").textContent';
+    await poll(selection+'.includes("9007199254740993")');
+    await js('document.querySelector("#edit-position").value="1.125 2.25 3.375"; document.querySelector("#edit-apply").click()');
+    await poll(selection+'.includes("Ni · (1.1250, 2.2500, 3.3750)") && '+editable);
+    await js('document.querySelector("#edit-undo").click()');
+    await poll(selection+'.includes("Ni · (1.2500, 2.5000, 3.7500)") && '+editable);
+    await js('document.querySelector("#edit-redo").click()');
+    await poll(selection+'.includes("Ni · (1.1250, 2.2500, 3.3750)") && '+editable);
+    await send('Browser.setDownloadBehavior', {behavior:'allow',downloadPath:root});
+    await js('document.querySelector("#edit-export").click()');
+    const download = join(root, 'alloy-edited.extxyz');
+    const until = Date.now()+12000;
+    let edited;
+    while (Date.now()<until) {
+      try { edited=await readFile(download,'utf8'); break; } catch(e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+      await sleep(50);
+    }
+    assert.equal(edited, original.replace('Ni 1.25 2.5 3.75','Ni 1.125e0 2.25e0 3.375e0'));
+    if (output) await writeFile(resolve(output), edited, {flag:'wx'});
+    await choose(download);
+    await poll('document.querySelector("#structure").textContent.includes("alloy-edited.extxyz") && '+editable);
+    assert.match(await js('document.querySelector("#structure").textContent'), /晶胞 · PBC \[T, F, T\]/);
+
+    const splitFile = '513\r\nProperties=label:S:1:pos:R:3:species:S:1\r\n' +
+      'untouched 00 -0 0e0 C\r\n'.repeat(512) + 'last 1 0 0 C\r\n\r\n';
+    const splitExport = await js(`new Promise((ok, bad) => {
+      const worker = new Worker('./xyz-worker.js', {type:'module'});
+      let phase = 0;
+      const done = (callback, value) => { worker.terminate(); callback(value); };
+      worker.onmessage = async ({data}) => {
+        if (data.kind === 'error' || data.kind === 'edit-error') {
+          if (phase === 1 && data.kind === 'edit-error') {
+            phase = 2; worker.postMessage({kind:'edit', command:'row', row:512, filter:'',replace:'Si',values:new Float64Array([2,0,0])});
+          } else { done(bad, new Error(data.error)); }
+        } else if (data.kind === 'progress' && data.done) {
+          if (data.editMode !== 2) return done(bad, new Error('mode'));
+          phase = 1; worker.postMessage({kind:'edit', command:'delete-row', row:0, filter:'',replace:'',values:new Float64Array(3)});
+        } else if (data.kind === 'edit-result') {
+          if (phase !== 2 || data.changed !== 1 || data.count !== 513) return done(bad, new Error('edit result'));
+          worker.postMessage({kind:'export-xyz'});
+        } else if (data.kind === 'xyz-export') {
+          done(ok, await data.blob.text());
+        }
+      };
+      worker.postMessage({kind:'open', extended:true,file:new File([${JSON.stringify(splitFile)}],'split.extxyz')});
+    })`);
+    assert.equal(splitExport, splitFile.replace('last 1 0 0 C', 'last 2e0 0 0 Si'));
+
+    const results = join(root, 'results.extxyz');
+    await writeFile(results, '1\nProperties=species:S:1:pos:R:3:REF_forces:R:3 DFT_energy=-2\nH 0 0 0 1 2 3\n');
+    await choose(results);
+    await poll('document.querySelector("#edit-status").textContent.includes("当前只读")');
+    assert.equal(await js('document.querySelector("#edit-controls").disabled'),true);
+    await choose(single);
+    await poll('document.querySelector("#structure").textContent.includes("exact-one.xyz") && '+editable);
+    console.log('ExtXYZ edit: selected exact i64 row, undo/redo, native export with only three tokens changed (CRLF/no final newline), reopen and original-results guard passed.');
+  }
+
   const truncated = join(root, 'bad.xyz');
   await writeFile(truncated, '4\ntruncated\nH 0 0 0\n');
   await choose(truncated);

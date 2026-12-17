@@ -29,11 +29,22 @@ Click an atom to change its element and absolute Å coordinates or to delete it.
 Enter an element and coordinates to add an atom. The batch form replaces,
 translates, or deletes all atoms matching one element. Each batch is one undo
 operation, and deleting the final atom is rejected. Surviving IDs and atom order
-remain stable within this session; plain XYZ does not store those IDs. Export downloads an edited XYZ from the browser and keeps the
+remain stable within this session; plain XYZ does not store those IDs. Export
+downloads an edited XYZ from the browser and keeps the
 source comment, row order, and f64 round-trip precision. The original file is
-not overwritten. ExtXYZ, MOL/SDF, periodic replicas, and trajectories remain
-read-only in this editor. Position edits and deletions rebuild the bounded spatial index in
-the Worker; appends reuse it; the 10M viewer path stays read-only.
+not overwritten. MOL/SDF, periodic replicas, and trajectories remain read-only.
+
+For supported local single-frame [**ExtXYZ**](https://github.com/libAtoms/extxyz#extended-xyz-specification) (up to 100,000 atoms / 16 MiB), edit
+one atom’s position and, if no formal charge or oxidation state is declared, its
+element. The Worker patches only the changed tokens of the original file by byte
+range; it preserves the raw header, cell, explicit PBC, exact signed IDs, unknown
+columns, row order and line endings. ExtXYZ add/delete and bulk edits are not yet
+supported. Files with recognized calculation outputs (for example DFT energy,
+forces or stress) are read-only, because reusing those results after edits would
+mislabel the new structure. Unknown original fields are copied, not recomputed
+or certified for the new geometry. Position edits and deletions rebuild the
+bounded spatial index in the Worker; appends reuse it. The 10M viewer path
+stays read-only.
 
 ## Streaming and precision
 
@@ -65,6 +76,11 @@ python3 benchmarks/generate_xyz.py /tmp/atom3d-10m.xyz
 node benchmarks/smoke_worker.mjs /tmp/atom3d-10m.xyz 10000000
 node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell /tmp/atom3d-10m.xyz
 ATOM3D_EDITOR=1 node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell
+python3 benchmarks/check_extxyz_edit_libatoms.py --write-fixture /tmp/alloy.extxyz
+ATOM3D_EXT_EDIT_FIXTURE=/tmp/alloy.extxyz ATOM3D_EXT_EDIT_OUTPUT=/tmp/alloy-edited.extxyz \
+  node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell
+# With libAtoms extxyz==0.4.8 (development only):
+python3 benchmarks/check_extxyz_edit_libatoms.py /tmp/alloy-edited.extxyz --original /tmp/alloy.extxyz
 ~~~
 
 The fixture is an actual local file, not periodic instancing. Cloud smoke tests

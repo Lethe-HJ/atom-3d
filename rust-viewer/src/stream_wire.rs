@@ -2,7 +2,10 @@ use crate::{
     bonds::{
         infer_bonds_with_charges, infer_crystal_bonds, BondAtom, BondLimits, BondMode, BondResult,
     },
-    editor::{xyz_chunk, EditHistory, EditPosition, EditTarget, EDIT_LIMIT, EXPORT_ROWS},
+    editor::{
+        patch_extended_row, xyz_chunk, EditHistory, EditPosition, EditTarget, EDIT_LIMIT,
+        EXPORT_ROWS,
+    },
     periodic::PeriodicView,
     periodic_preview,
     stream_scene::{LodRequest, StreamScene},
@@ -16,6 +19,8 @@ use wasm_bindgen::prelude::*;
 pub(crate) const RECORD_BYTES: usize = 29;
 pub(crate) const SNAPSHOT_BUDGET: usize = 24_576;
 pub(crate) const MAX_FILE_BYTES: f64 = 2_147_483_648.0;
+const EXT_EDIT_FILE_BYTES: u32 = 16 * 1024 * 1024;
+const EXT_EXPORT_ROWS: u32 = 512;
 
 #[wasm_bindgen]
 pub struct TrajectoryIndexer(TrajectoryIndex);
@@ -130,6 +135,34 @@ impl StreamingXyz {
         self.parser.editable_comment().is_some() && (1..=EDIT_LIMIT).contains(&self.parsed())
     }
 
+    /// 0 unavailable, 1 plain XYZ, 2 ExtXYZ, 3 ExtXYZ (coordinates only),
+    /// 4 original results would be invalidated (read-only).
+    pub fn edit_mode(&self, source_bytes: u32) -> u8 {
+        if self.editable() {
+            return 1;
+        }
+        let Some(header) = self.parser.header() else {
+            return 0;
+        };
+        if header.has_computed_results() {
+            return 4;
+        }
+        // Only a retained local source can reproduce original properties.
+        if !(1..=EDIT_LIMIT).contains(&self.parsed())
+            || !(1..=EXT_EDIT_FILE_BYTES).contains(&source_bytes)
+            || !self.parser.is_finished()
+        {
+            return 0;
+        }
+        if header.property("formal_charge").is_some()
+            || header.property("oxidation_state").is_some()
+        {
+            3
+        } else {
+            2
+        }
+    }
+
     pub fn edit(
         &mut self,
         command: &str,
@@ -137,9 +170,16 @@ impl StreamingXyz {
         filter: &str,
         replace: &str,
         values: &[f64],
+        source_bytes: u32,
     ) -> Result<Box<[u32]>, JsValue> {
-        if !self.editable() {
+        let mode = self.edit_mode(source_bytes);
+        if !matches!(mode, 1..=3) {
             return Err(js_error("此结构不能在当前版本编辑。"));
+        }
+        if mode != 1 && !matches!(command, "row" | "undo" | "redo") {
+            return Err(js_error(
+                "ExtXYZ 目前不增删原子或批量编辑，以保留原始字段。",
+            ));
         }
         let history = self.history.get_or_insert_with(Default::default);
         let symbol =
@@ -169,6 +209,13 @@ impl StreamingXyz {
                 } else {
                     Some(symbol(replace)?)
                 };
+                if mode == 3
+                    && element.is_some_and(|symbol| {
+                        row >= self.scene.len() || self.scene.atom(row).element != symbol
+                    })
+                {
+                    return Err(js_error("该文件声明了形式电荷或氧化态；只允许改坐标。"));
+                }
                 let (target, position) = if command == "row" {
                     (EditTarget::Row(row), EditPosition::Absolute(xyz))
                 } else {
@@ -219,6 +266,45 @@ impl StreamingXyz {
 
     pub fn xyz_export_rows_per_chunk(&self) -> u32 {
         EXPORT_ROWS
+    }
+
+    pub fn ext_export_rows_per_chunk(&self) -> u32 {
+        EXT_EXPORT_ROWS
+    }
+
+    pub fn ext_export_range(&self, from: u32, size: u32) -> Result<Box<[u32]>, JsValue> {
+        let [lo, hi] = self.ext_source_chunk(from, size)?;
+        Ok(Box::new([lo, hi]))
+    }
+
+    pub fn ext_export_chunk(
+        &self,
+        from: u32,
+        size: u32,
+        source: &[u8],
+    ) -> Result<Box<[u8]>, JsValue> {
+        let [base, end] = self.ext_source_chunk(from, size)?;
+        if source.len() != (end - base) as usize {
+            return Err(js_error("源 ExtXYZ 区块长度已改变。"));
+        }
+        let header = self.parser.header().expect("valid ExtXYZ schema");
+        let mut previous = 0usize;
+        let mut out = Vec::with_capacity(source.len());
+        for row in from..(from + EXT_EXPORT_ROWS).min(self.parsed()) {
+            let [lo, hi] = self
+                .parser
+                .source_row_range(row)
+                .ok_or_else(|| js_error("源 ExtXYZ 行不存在。"))?;
+            let lo = (lo - base) as usize;
+            let hi = (hi - base) as usize;
+            let atom = self.scene.atom(row);
+            out.extend_from_slice(&source[previous..lo]);
+            patch_extended_row(header, &source[lo..hi], atom.element, atom.point, &mut out)
+                .map_err(js_error)?;
+            previous = hi;
+        }
+        out.extend_from_slice(&source[previous..]);
+        Ok(out.into_boxed_slice())
     }
 
     pub fn has_ids(&self) -> bool {
@@ -276,6 +362,34 @@ impl StreamingXyz {
             }
         }
         Ok(out.into_boxed_slice())
+    }
+}
+
+impl StreamingXyz {
+    fn ext_source_chunk(&self, from: u32, size: u32) -> Result<[u32; 2], JsValue> {
+        if !matches!(self.edit_mode(size), 2 | 3)
+            || from >= self.parsed()
+            || from % EXT_EXPORT_ROWS != 0
+        {
+            return Err(js_error("无有效的 ExtXYZ 导出区块。"));
+        }
+        let required = |row| {
+            self.parser
+                .source_row_range(row)
+                .ok_or_else(|| js_error("源 ExtXYZ 行不存在。"))
+        };
+        let last = required(self.parsed() - 1)?[1];
+        if size < last {
+            return Err(js_error("源 ExtXYZ 文件长度已改变。"));
+        }
+        let lo = if from == 0 { 0 } else { required(from)?[0] };
+        let after = from + EXT_EXPORT_ROWS;
+        let hi = if after >= self.parsed() {
+            size
+        } else {
+            required(after)?[0]
+        };
+        Ok([lo, hi])
     }
 }
 

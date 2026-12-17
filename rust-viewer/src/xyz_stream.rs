@@ -255,6 +255,11 @@ impl XyzStream {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn editable_comment(&self) -> Option<&str> {
         (self.finished && self.extended.is_none()).then_some(&self.comment)
     }

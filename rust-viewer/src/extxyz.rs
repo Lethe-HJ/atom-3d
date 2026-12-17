@@ -77,6 +77,53 @@ impl ExtXyzHeader {
         self.position_offset
     }
 
+    /// Recognized simulation outputs describe the original geometry, not
+    /// an edited one. Treat prefixed/suffixed labels as results, too.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn has_computed_results(&self) -> bool {
+        fn result_key(name: &str) -> bool {
+            name.to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|part| {
+                    matches!(
+                        part,
+                        "energy"
+                            | "energies"
+                            | "force"
+                            | "forces"
+                            | "stress"
+                            | "stresses"
+                            | "virial"
+                            | "virials"
+                            | "hessian"
+                            | "dipole"
+                            | "dipoles"
+                            | "gradient"
+                            | "gradients"
+                            | "pressure"
+                            | "potentialenergy"
+                            | "kineticenergy"
+                            | "polarization"
+                            | "polarizability"
+                            | "magmom"
+                            | "magmoms"
+                            | "charges"
+                            | "charge"
+                            | "q"
+                            | "velocity"
+                            | "velocities"
+                            | "momentum"
+                            | "momenta"
+                    )
+                })
+        }
+        self.metadata.iter().any(|m| result_key(&m.name))
+            || self
+                .properties
+                .iter()
+                .any(|p| p.name != "formal_charge" && result_key(&p.name))
+    }
+
     /// Read only the declared position triplet. The caller retains the original
     /// columns and is responsible for validating/preserving other properties.
     pub fn position_from_columns(&self, fields: &[&str]) -> Result<DVec3, ExtXyzError> {
@@ -488,6 +535,21 @@ pub fn parse_extxyz_header(line: &str) -> Result<ExtXyzHeader, ExtXyzError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefixed_and_suffixed_outputs_remain_read_only() {
+        for head in [
+            "Properties=species:S:1:pos:R:3:REF_forces:R:3",
+            "Properties=species:S:1:pos:R:3 DFT_energy=-12",
+            "Properties=species:S:1:pos:R:3 Stress-DFT=12",
+        ] {
+            assert!(
+                parse_extxyz_header(head).unwrap().has_computed_results(),
+                "{head}"
+            );
+        }
+        assert!(!parse_extxyz_header(r#"Properties=species:S:1:pos:R:3:formal_charge:I:1:oxidation_state:I:1:label:S:1 title="energy reference""#).unwrap().has_computed_results());
+    }
 
     #[test]
     fn skewed_lattice_keeps_file_column_vectors_and_explicit_flags() {

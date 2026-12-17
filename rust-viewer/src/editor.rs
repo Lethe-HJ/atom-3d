@@ -1,5 +1,6 @@
 //! Reversible transactions over canonical single-frame XYZ rows, never viewport samples.
 use crate::{
+    extxyz::ExtXyzHeader,
     stream_scene::{LodAtom, StreamScene},
     structure::Element,
 };
@@ -283,6 +284,45 @@ impl EditHistory {
     }
 }
 
+/// Patch a validated source row, copying every untouched byte, including
+/// original numeric spelling and opaque string/logical properties.
+pub(crate) fn patch_extended_row(
+    header: &ExtXyzHeader,
+    row: &[u8],
+    element: Element,
+    point: DVec3,
+    out: &mut Vec<u8>,
+) -> Result<(), &'static str> {
+    let text = std::str::from_utf8(row).map_err(|_| "源 ExtXYZ 行不是 UTF-8。")?;
+    let mut copied = 0;
+    let mut columns = 0;
+    for (idx, token) in text.split_ascii_whitespace().enumerate() {
+        columns += 1;
+        let coord = idx
+            .checked_sub(header.position_offset())
+            .filter(|axis| *axis < 3);
+        let replacement = if idx == header.species_offset() && token != element.symbol() {
+            Some(element.symbol().to_string())
+        } else if let Some(axis) = coord {
+            let original = token.parse::<f64>().map_err(|_| "无效的源 ExtXYZ 坐标。")?;
+            (original.to_bits() != point[axis].to_bits()).then(|| format!("{:e}", point[axis]))
+        } else {
+            None
+        };
+        if let Some(replacement) = replacement {
+            let start = token.as_ptr() as usize - text.as_ptr() as usize;
+            out.extend_from_slice(&row[copied..start]);
+            out.extend_from_slice(replacement.as_bytes());
+            copied = start + token.len();
+        }
+    }
+    if columns != header.column_count() {
+        return Err("源 ExtXYZ 行与字段声明不一致。");
+    }
+    out.extend_from_slice(&row[copied..]);
+    Ok(())
+}
+
 pub fn xyz_chunk(scene: &StreamScene, comment: &str, from: u32) -> Vec<u8> {
     let end = from.saturating_add(EXPORT_ROWS).min(scene.len());
     let mut out = String::with_capacity(end.saturating_sub(from) as usize * 48);
@@ -427,6 +467,40 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&xyz_chunk(&s, "order", 0)).unwrap(),
             "1\norder\nO 1e0 1e0 1e0\n"
+        );
+    }
+
+    #[test]
+    fn extended_export_patches_only_changed_tokens_in_file_column_order() {
+        use crate::extxyz::parse_extxyz_header;
+        let hdr = parse_extxyz_header(
+            "Properties=id:I:1:oxidation_state:I:1:pos:R:3:note:S:1:species:S:1:active:L:1",
+        )
+        .unwrap();
+        let old = "9007199254740993  +3  1.2500\t-0 3.0000e0 标签 Fe T \r";
+        let mut out = vec![];
+        let fe = Element::parse("Fe").unwrap();
+        patch_extended_row(
+            &hdr,
+            old.as_bytes(),
+            fe,
+            DVec3::new(1.25, -0., 3.),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out, old.as_bytes());
+        out.clear();
+        patch_extended_row(
+            &hdr,
+            old.as_bytes(),
+            Element::parse("Ni").unwrap(),
+            DVec3::new(1.125, -0., 3.),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&out).unwrap(),
+            "9007199254740993  +3  1.125e0\t-0 3.0000e0 标签 Ni T \r"
         );
     }
 

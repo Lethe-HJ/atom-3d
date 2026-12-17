@@ -30,3 +30,5 @@ h1 { margin-top: 0; font-size: 18px; }
 .edit-group label, .edit-group input { display: block; }
 .edit-group input { width: 100%; color: inherit; background: #101824; border: 1px solid #4b6375; padding: 4px; border-radius: 4px; font: inherit; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.edit-group[hidden] { display: none; }
