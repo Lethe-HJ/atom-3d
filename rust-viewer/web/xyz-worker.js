@@ -164,10 +164,10 @@ self.onmessage = ({ data }) => {
       const bytes = scene.snapshot(data.params);
       timings.sampleMs += performance.now() - start;
       if (snapshotCache.avoids(bytes,data,data.seq,editRevision)) {
-        self.postMessage({kind:'unchanged',seq:data.seq,reused:snapshotCache.reused,sent:snapshotCache.sent});
+        self.postMessage({kind:'unchanged',seq:data.seq,bondDocument:data.bondDocument,bondRevision:data.bondRevision,reused:snapshotCache.reused,sent:snapshotCache.sent});
         return;
       }
-      const message = { kind: 'snapshot', seq: data.seq, bytes, sampleMs: timings.sampleMs, reused:snapshotCache.reused, sent:snapshotCache.sent };
+      const message = { kind: 'snapshot', seq: data.seq, bondDocument:data.bondDocument,bondRevision:data.bondRevision, bytes, sampleMs: timings.sampleMs, reused:snapshotCache.reused, sent:snapshotCache.sent };
       const transfers = [bytes.buffer];
       if (editRevision !== 0) {
         const ids = scene.stable_editor_ids(bytes);

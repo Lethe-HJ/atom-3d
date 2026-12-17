@@ -117,11 +117,12 @@ function select(message) {
   const key = String(message.generation)+':' + (typeof message.fileId==='string' ? message.fileId:'');
   if (snapshotCache.avoids(bytes,message,message.view,key)) {
     postMessage({kind:'unchanged',generation:message.generation,view:message.view,frame:displayed.frame,
-      reused:snapshotCache.reused,sent:snapshotCache.sent});
+      reused:snapshotCache.reused,sent:snapshotCache.sent,
+      bondDocument:message.bondDocument,bondRevision:message.bondRevision});
     return;
   }
   const reply = {
-    kind: 'snapshot', generation: message.generation, view: message.view, frame: displayed.frame, row, bytes, fileId: message.fileId, reused:snapshotCache.reused, sent:snapshotCache.sent,
+    kind: 'snapshot', bondDocument:message.bondDocument,bondRevision:message.bondRevision, generation: message.generation, view: message.view, frame: displayed.frame, row, bytes, fileId: message.fileId, reused:snapshotCache.reused, sent:snapshotCache.sent,
   };
   const transfers = [bytes.buffer];
   if (message.bonds === true) {

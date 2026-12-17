@@ -1,0 +1,180 @@
+//! Draw policy is independent of chemistry and of the currently sampled edges.
+//! In particular, an empty file projection still has authoritative topology.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Topology {
+    Unknown,
+    File,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BondRequest {
+    None,
+    File,
+    Inferred(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReplyScope {
+    pub document: u32,
+    pub policy: u32,
+}
+
+impl ReplyScope {
+    pub(crate) fn accepts(self, document: Option<u32>, policy: Option<u32>) -> bool {
+        document == Some(self.document) && policy == Some(self.policy)
+    }
+}
+
+pub(crate) struct BondPolicy {
+    topology: Topology,
+    pub visible: bool,
+    pub infer: bool,
+    pub mode: u8,
+    revision: u32,
+}
+
+impl Default for BondPolicy {
+    fn default() -> Self {
+        Self {
+            topology: Topology::Unknown,
+            visible: false,
+            infer: true,
+            mode: 0,
+            revision: 0,
+        }
+    }
+}
+
+impl BondPolicy {
+    pub(crate) fn scope(&self, document: u32) -> ReplyScope {
+        ReplyScope {
+            document,
+            policy: self.revision,
+        }
+    }
+
+    pub(crate) fn topology(&self) -> Topology {
+        self.topology
+    }
+
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn begin(&mut self) {
+        self.topology = Topology::Unknown;
+        self.changed();
+    }
+
+    /// Explicit bonds are initially shown for a newly loaded file. Turning
+    /// visibility off subsequently hides its draw slots, not its topology.
+    pub(crate) fn set_file(&mut self) -> bool {
+        if self.topology == Topology::File {
+            return false;
+        }
+        self.topology = Topology::File;
+        self.visible = true;
+        self.changed();
+        true
+    }
+
+    pub(crate) fn suspend(&mut self) {
+        self.topology = Topology::Unavailable;
+        self.visible = false;
+        self.changed();
+    }
+
+    pub(crate) fn show(&mut self, visible: bool) -> bool {
+        if self.topology == Topology::Unavailable || self.visible == visible {
+            return false;
+        }
+        self.visible = visible;
+        self.changed();
+        true
+    }
+
+    pub(crate) fn inference(&mut self, infer: bool) -> bool {
+        if self.topology != Topology::Unknown || self.infer == infer {
+            return false;
+        }
+        self.infer = infer;
+        self.changed();
+        true
+    }
+
+    pub(crate) fn mode(&mut self, mode: u8) -> bool {
+        if self.topology != Topology::Unknown || self.mode == mode || mode > 2 {
+            return false;
+        }
+        self.mode = mode;
+        self.changed();
+        true
+    }
+
+    pub(crate) fn request(&self, ready: bool, resolved: u8) -> BondRequest {
+        if !ready || !self.visible {
+            return BondRequest::None;
+        }
+        match self.topology {
+            Topology::File => BondRequest::File,
+            Topology::Unknown if self.infer => BondRequest::Inferred(resolved),
+            _ => BondRequest::None,
+        }
+    }
+
+    pub(crate) fn can_infer(&self) -> bool {
+        self.topology == Topology::Unknown && self.infer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_topology_is_authoritative_and_not_inference_policy() {
+        let mut p = BondPolicy::default();
+        assert!(p.inference(false));
+        assert!(p.set_file());
+        let scope = p.scope(5);
+        assert_eq!(p.request(true, 2), BondRequest::File);
+        assert!(!p.mode(1));
+        assert!(!p.inference(true));
+        assert_eq!(p.scope(5), scope);
+        p.show(false);
+        assert_eq!(p.request(true, 1), BondRequest::None);
+        assert_eq!(p.topology(), Topology::File);
+        p.show(true);
+        assert_eq!(p.request(true, 1), BondRequest::File);
+        p.begin();
+        assert_eq!(
+            p.request(true, 1),
+            BondRequest::None,
+            "no explicit or inferred data"
+        );
+        assert!(!p.infer, "user inference preference survives imports");
+    }
+
+    #[test]
+    fn scopes_reject_old_document_and_each_inference_change() {
+        let mut p = BondPolicy::default();
+        p.show(true);
+        assert_eq!(p.request(false, 1), BondRequest::None);
+        assert_eq!(p.request(true, 1), BondRequest::Inferred(1));
+        let first = p.scope(9);
+        p.mode(2);
+        let second = p.scope(9);
+        assert!(!second.accepts(Some(9), Some(first.policy)));
+        assert!(!second.accepts(Some(8), Some(second.policy)));
+        assert!(second.accepts(Some(9), Some(second.policy)));
+        p.inference(false);
+        p.inference(true);
+        p.show(false);
+        p.show(true);
+        assert_ne!(second, p.scope(9));
+        p.suspend();
+        assert!(!p.show(true));
+        assert_eq!(p.request(true, 2), BondRequest::None);
+    }
+}

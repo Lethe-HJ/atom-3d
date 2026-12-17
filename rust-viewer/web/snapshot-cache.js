@@ -12,11 +12,12 @@ export class SnapshotCache {
     }
     const saved = this.previous;
     if (saved && request.have === saved.token && saved.scopedKey === scopedKey
-        && saved.mode === request.bondMode && sameBytes(bytes,saved.bytes)) {
+        && saved.mode === request.bondMode && saved.document === request.bondDocument
+        && saved.policy === request.bondRevision && sameBytes(bytes,saved.bytes)) {
       this.reused += 1;
       return true;
     }
-    this.previous = {bytes:bytes.slice(), token, mode:request.bondMode, scopedKey};
+    this.previous = {bytes:bytes.slice(), token, mode:request.bondMode, document:request.bondDocument, policy:request.bondRevision, scopedKey};
     this.sent += 1;
     return false;
   }

@@ -194,7 +194,8 @@ impl DensityPanel {
             if let Some(job) = job {
                 app.feature_mesh.close(&mut app.gpu, job.requests.owner());
             }
-            app.bond_control.set_disabled(false);
+            app.bond_feature.policy.begin();
+            app.bond_feature.sync(&app.canvas);
             let p = &mut app.density;
             p.invalidate_pick();
             p.pick_mode.set_checked(false);
@@ -454,11 +455,8 @@ fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
             let frame = Frame::from_bounds(meta_bounds(&model));
             app.replace_model(&name, model);
             app.reframe_model(frame);
-            app.bonds_enabled = false;
-            app.bond_control.set_checked(false);
-            app.bond_control.set_disabled(true);
-            app.bond_status
-                .set_text_content(Some("CHGCAR 密度视图不推断原子键。"));
+            app.bond_feature.policy.suspend();
+            app.bond_policy_changed();
 
             let meta = DensityMeta {
                 frame,

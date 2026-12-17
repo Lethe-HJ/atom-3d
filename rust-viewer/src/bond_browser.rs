@@ -1,0 +1,195 @@
+//! Bond feature owns the applied slot edges and controls. App coordinates
+//! atom snapshot submission; the Worker remains authoritative for file orders.
+use super::*;
+use crate::bond_policy::{BondPolicy, BondRequest, Topology};
+
+pub(super) struct BondFeature {
+    pub(super) policy: BondPolicy,
+    pub(super) show: HtmlInputElement,
+    pub(super) infer: HtmlInputElement,
+    pub(super) mode: Element,
+    pub(super) status: Element,
+    pairs: Vec<([u32; 2], u8)>,
+}
+
+impl BondFeature {
+    pub(super) fn new(doc: &Document) -> Result<Self, JsValue> {
+        Ok(Self {
+            policy: BondPolicy::default(),
+            show: required(doc, "bonds")?,
+            infer: required(doc, "bond-inference")?,
+            mode: required(doc, "bond-mode")?,
+            status: required(doc, "bond-status")?,
+            pairs: Vec::new(),
+        })
+    }
+
+    pub(super) fn sync(&self, canvas: &HtmlCanvasElement) {
+        let source = self.policy.topology();
+        self.show.set_checked(self.policy.visible);
+        self.show.set_disabled(source == Topology::Unavailable);
+        self.infer.set_checked(self.policy.infer);
+        self.infer.set_disabled(source != Topology::Unknown);
+        if self.policy.can_infer() {
+            let _ = self.mode.remove_attribute("disabled");
+        } else {
+            let _ = self.mode.set_attribute("disabled", "");
+        }
+        let _ = canvas.set_attribute(
+            "data-bond-source",
+            match source {
+                Topology::Unknown => "inferable",
+                Topology::File => "file",
+                Topology::Unavailable => "unavailable",
+            },
+        );
+    }
+
+    pub(super) fn clear_draw(&mut self, gpu: &mut Gpu, canvas: &HtmlCanvasElement) {
+        gpu.set_indexed_bonds(&[]);
+        self.pairs.clear();
+        for key in [
+            "data-bond-count",
+            "data-bond-candidates",
+            "data-bond-truncated",
+            "data-bond-ms",
+            "data-bond-profile",
+            "data-bond-double",
+            "data-bond-triple",
+            "data-bond-aromatic",
+            "data-bond-explicit",
+            "data-bond-instance-bytes",
+        ] {
+            let _ = canvas.remove_attribute(key);
+        }
+        self.status
+            .set_text_content(Some(match self.policy.topology() {
+                Topology::Unavailable => "电荷密度视图不显示原子键。",
+                Topology::File if !self.policy.visible => "已隐藏文件自带键；未修改文件拓扑。",
+                Topology::File => "从当前视图读取文件自带键。",
+                Topology::Unknown if !self.policy.infer => "已关闭成键推断；不影响文件自带键。",
+                Topology::Unknown if self.policy.visible => "推断键将在结构就绪后计算。",
+                Topology::Unknown => "距离推断，不代表键级。",
+            }));
+    }
+
+    pub(super) fn accept(
+        &mut self,
+        gpu: &mut Gpu,
+        canvas: &HtmlCanvasElement,
+        message: &JsValue,
+        slots: usize,
+        limited: bool,
+        want: BondRequest,
+    ) -> Result<(), String> {
+        if want == BondRequest::None {
+            self.clear_draw(gpu, canvas);
+            return Ok(());
+        }
+        let raw = Reflect::get(message, &"bonds".into())
+            .ok()
+            .and_then(|v| v.dyn_into::<Uint32Array>().ok())
+            .ok_or("Worker 未返回请求的成键数据。")?;
+        let explicit = Reflect::get(message, &"bondExplicit".into())
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let profile = match want {
+            BondRequest::File if explicit => 0,
+            BondRequest::Inferred(profile)
+                if !explicit && number(message, "bondMode") == Some(u32::from(profile)) =>
+            {
+                profile
+            }
+            _ => return Err("Worker 成键来源与当前结构或模式不符。".into()),
+        };
+        if !(2..=98_306).contains(&raw.length()) || raw.length() % 2 != 0 {
+            return Err("Worker 成键缓冲大小无效。".into());
+        }
+        let packed = raw.to_vec();
+        let [candidates, truncated, pairs @ ..] = &packed[..] else {
+            unreachable!()
+        };
+        if *truncated > 1
+            || pairs
+                .chunks_exact(2)
+                .any(|pair| pair[0] >= pair[1] || pair[1] as usize >= slots)
+        {
+            return Err("Worker 成键端点无效。".into());
+        }
+        let orders = Reflect::get(message, &"bondOrders".into())
+            .ok()
+            .and_then(|v| v.dyn_into::<Uint32Array>().ok());
+        if explicit && orders.is_none()
+            || orders
+                .as_ref()
+                .is_some_and(|o| o.length() as usize != pairs.len() / 2)
+        {
+            return Err("Worker 键级缓冲大小无效。".into());
+        }
+        let mut counts = [0usize; 5];
+        self.pairs.clear();
+        for (i, v) in pairs.chunks_exact(2).enumerate() {
+            let order = orders.as_ref().map_or(1, |o| o.get_index(i as u32));
+            if !(1..=4).contains(&order) {
+                return Err("Worker 键级无效。".into());
+            }
+            counts[order as usize] += 1;
+            self.pairs.push(([v[0], v[1]], order as u8));
+        }
+        let _ = canvas.set_attribute(
+            "data-bond-explicit",
+            if explicit { "true" } else { "false" },
+        );
+        for (key, count) in [
+            ("data-bond-double", counts[2]),
+            ("data-bond-triple", counts[3]),
+            ("data-bond-aromatic", counts[4]),
+        ] {
+            let _ = canvas.set_attribute(key, &count.to_string());
+        }
+        gpu.set_indexed_bonds(&self.pairs);
+        let _ = canvas.set_attribute(
+            "data-bond-instance-bytes",
+            &(self.pairs.len() * 8).to_string(),
+        );
+        let count = self.pairs.len();
+        let suffix = if *truncated != 0 {
+            "（达到计算上限）"
+        } else {
+            ""
+        };
+        let scope = if limited {
+            "当前绘制的原子之间"
+        } else {
+            "当前结构"
+        };
+        let name = if explicit {
+            "文件原始键"
+        } else if profile == 1 {
+            "分子价态约束"
+        } else {
+            "晶体距离配位"
+        };
+        let tail = if explicit {
+            "未重新推断。"
+        } else if profile == 1 {
+            "仅对明确几何推断双键。"
+        } else {
+            "不自动补周期映像。"
+        };
+        self.status.set_text_content(Some(&format!(
+            "{name}：{scope}显示 {count} 条{suffix}（双键 {}）。{tail}",
+            counts[2]
+        )));
+        let _ = canvas.set_attribute("data-bond-profile", &profile.to_string());
+        let _ = canvas.set_attribute("data-bond-count", &count.to_string());
+        let _ = canvas.set_attribute("data-bond-candidates", &candidates.to_string());
+        let _ = canvas.set_attribute("data-bond-truncated", &truncated.to_string());
+        let _ = canvas.remove_attribute("data-bond-ms");
+        if let Some(ms) = nonnegative(message, "bondMs") {
+            let _ = canvas.set_attribute("data-bond-ms", &format!("{ms:.3}"));
+        }
+        Ok(())
+    }
+}

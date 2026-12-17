@@ -28,6 +28,10 @@ type State = Rc<RefCell<App>>;
 #[path = "density_browser.rs"]
 mod density_browser;
 use density_browser::DensityPanel;
+#[path = "bond_browser.rs"]
+mod bond_browser;
+use crate::bond_policy::{BondRequest, ReplyScope};
+use bond_browser::BondFeature;
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -132,6 +136,14 @@ struct Backup {
     picked: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct SnapshotRequest {
+    sequence: u32,
+    frame_epoch: u32,
+    scope: ReplyScope,
+    bonds: BondRequest,
+}
+
 struct Progressive {
     filename: String,
     bounds: Option<[f64; 6]>,
@@ -139,14 +151,13 @@ struct Progressive {
     frame_epoch: u32,
     sequence: u32,
     accepted_packet: Option<u32>,
-    in_flight: Option<(u32, u32)>,
+    in_flight: Option<SnapshotRequest>,
     dirty: bool,
     parsed: u32,
     declared: u32,
     periodic: Option<ReplicaGrid>,
     extended_info: Option<ExtendedInfo>,
     done: bool,
-    explicit_topology: bool,
     edit_mode: u8,
     first_preview: bool,
     first_pick: bool,
@@ -169,7 +180,6 @@ impl Progressive {
             periodic: None,
             extended_info: None,
             done: false,
-            explicit_topology: false,
             edit_mode: 0,
             first_preview: false,
             first_pick: false,
@@ -344,11 +354,7 @@ struct App {
     slider: HtmlInputElement,
     play: Element,
     frame_label: Element,
-    bonds_enabled: bool,
-    bond_mode: u8,
-    bond_status: Element,
-    bond_pairs: Vec<([u32; 2], u8)>,
-    bond_control: HtmlInputElement,
+    bond_feature: BondFeature,
     editor: EditorControls,
     density: DensityPanel,
     feature_mesh: FeatureMeshHost,
@@ -555,8 +561,8 @@ impl App {
     }
 
     fn resolved_bond_mode(&self) -> u8 {
-        if self.bond_mode != 0 {
-            return self.bond_mode;
+        if self.bond_feature.policy.mode != 0 {
+            return self.bond_feature.policy.mode;
         }
         let Some(load) = &self.progressive else {
             return if self.structure.cell.is_some() { 2 } else { 1 };
@@ -579,150 +585,19 @@ impl App {
         if let Some(load) = &mut self.progressive {
             load.accepted_packet = None;
         }
-        self.bond_pairs.clear();
-        self.gpu.set_indexed_bonds(&[]);
-        for key in [
-            "data-bond-count",
-            "data-bond-candidates",
-            "data-bond-truncated",
-            "data-bond-ms",
-            "data-bond-profile",
-            "data-bond-double",
-            "data-bond-triple",
-            "data-bond-aromatic",
-            "data-bond-explicit",
-            "data-bond-instance-bytes",
-        ] {
-            let _ = self.canvas.remove_attribute(key);
-        }
-        self.bond_status
-            .set_text_content(Some(if self.bonds_enabled {
-                "推断键将在结构就绪后计算。"
-            } else {
-                "距离推断，不代表键级。"
-            }));
+        self.bond_feature.clear_draw(&mut self.gpu, &self.canvas);
     }
 
-    fn upload_bonds(&mut self) {
-        self.gpu.set_indexed_bonds(&self.bond_pairs);
-        let _ = self.canvas.set_attribute(
-            "data-bond-instance-bytes",
-            &(self.bond_pairs.len() * 8).to_string(),
-        );
+    fn bond_policy_changed(&mut self) {
+        self.bond_feature.sync(&self.canvas);
+        self.clear_bonds();
+        if let Some(load) = &mut self.progressive {
+            load.dirty = true;
+        }
     }
 
-    fn accept_bonds(&mut self, message: &JsValue) -> Result<(), String> {
-        let raw = Reflect::get(message, &"bonds".into())
-            .ok()
-            .and_then(|v| v.dyn_into::<Uint32Array>().ok());
-        let Some(raw) = raw.filter(|_| self.bonds_enabled) else {
-            self.clear_bonds();
-            return Ok(());
-        };
-        let profile = self.resolved_bond_mode();
-        let explicit = Reflect::get(message, &"bondExplicit".into())
-            .ok()
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !explicit && number(message, "bondMode") != Some(u32::from(profile)) {
-            self.clear_bonds();
-            return Ok(());
-        }
-        if !(2..=98_306).contains(&raw.length()) || raw.length() % 2 != 0 {
-            return Err("Worker 成键缓冲大小无效。".into());
-        }
-        let packed = raw.to_vec();
-        let [candidates, truncated, pairs @ ..] = &packed[..] else {
-            unreachable!()
-        };
-        if *truncated > 1
-            || pairs
-                .chunks_exact(2)
-                .any(|pair| pair[0] >= pair[1] || pair[1] as usize >= self.display.points.len())
-        {
-            return Err("Worker 成键端点无效。".into());
-        }
-        let orders = Reflect::get(message, &"bondOrders".into())
-            .ok()
-            .and_then(|v| v.dyn_into::<Uint32Array>().ok());
-        if explicit && orders.is_none()
-            || orders
-                .as_ref()
-                .is_some_and(|o| o.length() as usize != pairs.len() / 2)
-        {
-            return Err("Worker 键级缓冲大小无效。".into());
-        }
-        let mut counts = [0usize; 5];
-        self.bond_pairs.clear();
-        for (i, v) in pairs.chunks_exact(2).enumerate() {
-            let order = orders.as_ref().map_or(1, |o| o.get_index(i as u32));
-            if !(1..=4).contains(&order) {
-                return Err("Worker 键级无效。".into());
-            }
-            counts[order as usize] += 1;
-            self.bond_pairs.push(([v[0], v[1]], order as u8));
-        }
-        let _ = self.canvas.set_attribute(
-            "data-bond-explicit",
-            if explicit { "true" } else { "false" },
-        );
-        for (key, count) in [
-            ("data-bond-double", counts[2]),
-            ("data-bond-triple", counts[3]),
-            ("data-bond-aromatic", counts[4]),
-        ] {
-            let _ = self.canvas.set_attribute(key, &count.to_string());
-        }
-        self.upload_bonds();
-        let count = self.bond_pairs.len();
-        let suffix = if *truncated != 0 {
-            "（达到计算上限）"
-        } else {
-            ""
-        };
-        let limited = self
-            .progressive
-            .as_ref()
-            .is_some_and(|p| p.declared as usize > self.display.points.len());
-        let scope = if limited {
-            "当前绘制的原子之间"
-        } else {
-            "当前结构"
-        };
-        let name = if explicit {
-            "文件原始键"
-        } else if profile == 1 {
-            "分子价态约束"
-        } else {
-            "晶体距离配位"
-        };
-        let tail = if explicit {
-            "未重新推断。"
-        } else if profile == 1 {
-            "仅对明确几何推断双键。"
-        } else {
-            "不自动补周期映像。"
-        };
-        self.bond_status.set_text_content(Some(&format!(
-            "{name}：{scope}显示 {count} 条{suffix}（双键 {}）。{tail}",
-            counts[2]
-        )));
-        let _ = self
-            .canvas
-            .set_attribute("data-bond-profile", &profile.to_string());
-        let _ = self
-            .canvas
-            .set_attribute("data-bond-count", &count.to_string());
-        let _ = self
-            .canvas
-            .set_attribute("data-bond-candidates", &candidates.to_string());
-        let _ = self
-            .canvas
-            .set_attribute("data-bond-truncated", &truncated.to_string());
-        if let Some(ms) = nonnegative(message, "bondMs") {
-            self.metric("data-bond-ms", ms);
-        }
-        Ok(())
+    fn wants_builtin_bonds(&self) -> bool {
+        self.bond_feature.policy.visible && self.bond_feature.policy.can_infer()
     }
 
     fn reframe_model(&mut self, frame: Frame) {
@@ -732,6 +607,8 @@ impl App {
     }
 
     fn replace_model(&mut self, name: &str, structure: Structure) {
+        self.bond_feature.policy.begin();
+        self.bond_feature.sync(&self.canvas);
         self.clear_bonds();
         let display = DisplayModel::new(&structure);
         self.gpu.set_model(&structure, &display);
@@ -860,6 +737,8 @@ impl App {
 
     fn abandon_partial(&mut self) {
         self.editor.clear();
+        self.bond_feature.policy.begin();
+        self.bond_feature.sync(&self.canvas);
         self.clear_bonds();
         self.progressive = None;
         self.trajectory = None;
@@ -905,7 +784,7 @@ impl App {
                 }
             }
         }
-        self.upload_bonds();
+        self.clear_bonds();
         self.camera_changed();
     }
 
@@ -972,6 +851,7 @@ impl App {
 
     fn request_preview(&mut self, aspect: f32) -> Result<(), JsValue> {
         let bond_mode = self.resolved_bond_mode();
+        let scope = self.bond_feature.policy.scope(self.current_job);
         let (Some(load), Some(import)) = (&mut self.progressive, &self.import) else {
             return Ok(());
         };
@@ -1002,7 +882,10 @@ impl App {
         load.sequence = load.sequence.wrapping_add(1);
         Reflect::set(&request, &"kind".into(), &"view".into())?;
         Reflect::set(&request, &"params".into(), &params)?;
-        set_field(&request, "bonds", (self.bonds_enabled && load.done).into())?;
+        let bonds = self.bond_feature.policy.request(load.done, bond_mode);
+        set_field(&request, "bonds", (bonds != BondRequest::None).into())?;
+        set_field(&request, "bondDocument", scope.document.into())?;
+        set_field(&request, "bondRevision", scope.policy.into())?;
         set_field(&request, "bondMode", bond_mode.into())?;
         if let Some(have) = load.accepted_packet {
             set_field(&request, "have", have.into())?;
@@ -1018,7 +901,12 @@ impl App {
         }
         import.send(&request)?;
         load.dirty = false;
-        load.in_flight = Some((load.sequence, load.frame_epoch));
+        load.in_flight = Some(SnapshotRequest {
+            sequence: load.sequence,
+            frame_epoch: load.frame_epoch,
+            scope,
+            bonds,
+        });
         Ok(())
     }
 
@@ -1154,24 +1042,36 @@ fn snapshot_counts(app: &App, message: &JsValue) {
     }
 }
 
+fn reply_matches(scope: ReplyScope, message: &JsValue) -> bool {
+    scope.accepts(
+        number(message, "bondDocument"),
+        number(message, "bondRevision"),
+    )
+}
+
 fn accept_unchanged(app: &mut App, message: &JsValue, seq_field: &str) {
     let Some(load) = &mut app.progressive else {
         return;
     };
-    let Some((expected, epoch)) = load.in_flight else {
+    let Some(request) = load.in_flight else {
         return;
     };
-    if number(message, seq_field) != Some(expected) {
+    if number(message, seq_field) != Some(request.sequence)
+        || !reply_matches(request.scope, message)
+    {
         return;
     }
     load.in_flight = None;
-    if epoch != load.frame_epoch || load.accepted_packet.is_none() {
+    if request.frame_epoch != load.frame_epoch
+        || load.accepted_packet.is_none()
+        || request.scope != app.bond_feature.policy.scope(app.current_job)
+    {
         load.dirty = true;
         return;
     }
     let _ = app
         .canvas
-        .set_attribute("data-snapshot-sequence", &expected.to_string());
+        .set_attribute("data-snapshot-sequence", &request.sequence.to_string());
     snapshot_counts(app, message);
 }
 
@@ -1244,13 +1144,20 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
         }
         Some("snapshot") => {
             let view = number(message, "view").ok_or_else(invalid)?;
-            if app
-                .progressive
-                .as_ref()
-                .and_then(|p| p.in_flight)
-                .map(|(v, _)| v)
-                != Some(view)
+            let Some(load) = &mut app.progressive else {
+                return Ok(());
+            };
+            let Some(request) = load.in_flight else {
+                return Ok(());
+            };
+            if request.sequence != view || !reply_matches(request.scope, message) {
+                return Ok(());
+            }
+            if request.frame_epoch != load.frame_epoch
+                || request.scope != app.bond_feature.policy.scope(app.current_job)
             {
+                load.in_flight = None;
+                load.dirty = true;
                 return Ok(());
             }
             let row = get("row")
@@ -1279,6 +1186,8 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 ("bonds", get("bonds")),
                 ("bondMs", get("bondMs")),
                 ("bondMode", get("bondMode")),
+                ("bondDocument", get("bondDocument")),
+                ("bondRevision", get("bondRevision")),
                 ("reused", get("reused")),
                 ("sent", get("sent")),
                 ("bondOrders", get("bondOrders")),
@@ -1444,11 +1353,9 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 .ok()
                 .and_then(|v| v.as_bool())
                 == Some(true)
-                && !load.explicit_topology
+                && app.bond_feature.policy.set_file()
             {
-                load.explicit_topology = true;
-                app.bonds_enabled = true;
-                app.bond_control.set_checked(true);
+                app.bond_feature.sync(&app.canvas);
             }
             let metadata = Reflect::get(message, &"metadata".into()).map_err(|_| invalid())?;
             if !metadata.is_undefined() {
@@ -1525,14 +1432,17 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             let Some(load) = &mut app.progressive else {
                 return Ok(());
             };
-            let Some((expected, epoch)) = load.in_flight else {
+            let Some(request) = load.in_flight else {
                 return Ok(());
             };
-            if seq != expected {
+            if seq != request.sequence || !reply_matches(request.scope, message) {
                 return Ok(());
             }
             load.in_flight = None;
-            if epoch != load.frame_epoch {
+            if request.frame_epoch != load.frame_epoch
+                || request.scope != app.bond_feature.policy.scope(app.current_job)
+            {
+                load.dirty = true;
                 return Ok(());
             }
             let bytes = Reflect::get(message, &"bytes".into())
@@ -1600,9 +1510,21 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             if let Some(ms) = nonnegative(message, "sampleMs") {
                 app.metric("data-import-sample-ms", ms);
             }
-            if let Err(error) = app.accept_bonds(message) {
+            let drawn = app.display.points.len();
+            let limited = app
+                .progressive
+                .as_ref()
+                .is_some_and(|load| load.declared as usize > drawn);
+            if let Err(error) = app.bond_feature.accept(
+                &mut app.gpu,
+                &app.canvas,
+                message,
+                drawn,
+                limited,
+                request.bonds,
+            ) {
                 app.clear_bonds();
-                app.bond_status.set_text_content(Some(&error));
+                app.bond_feature.status.set_text_content(Some(&error));
             }
             snapshot_counts(app, message);
             app.inform_progress();
@@ -1908,46 +1830,53 @@ fn launch_crystal(state: &State) {
     }
 }
 
-fn bind_bonds(state: &State, control: HtmlInputElement) -> Result<(), JsValue> {
+fn bind_bonds(state: &State) -> Result<(), JsValue> {
+    let (show, infer, mode) = {
+        let app = state.borrow();
+        app.bond_feature.sync(&app.canvas);
+        let b = &app.bond_feature;
+        (b.show.clone(), b.infer.clone(), b.mode.clone())
+    };
+    for (input, visibility) in [(show, true), (infer, false)] {
+        let s = state.clone();
+        let control = input.clone();
+        listen(&control, "change", move |_: Event| {
+            let mut app = s.borrow_mut();
+            let policy = &mut app.bond_feature.policy;
+            let changed = if visibility {
+                policy.show(input.checked())
+            } else {
+                policy.inference(input.checked())
+            };
+            if !changed {
+                return;
+            }
+            app.bond_policy_changed();
+            let builtin = app.wants_builtin_bonds() && app.import.is_none();
+            drop(app);
+            if builtin {
+                launch_crystal(&s);
+            }
+            schedule(&s);
+        })?;
+    }
+    let input = mode.clone();
     let s = state.clone();
-    let input = control.clone();
-    listen(&control, "change", move |_: Event| {
-        let mut app = s.borrow_mut();
-        app.bonds_enabled = input.checked();
-        if !app.bonds_enabled {
-            app.clear_bonds();
-        }
-        let use_builtin = app.bonds_enabled && app.import.is_none();
-        app.camera_changed();
-        drop(app);
-        if use_builtin {
-            launch_crystal(&s);
-        }
-        schedule(&s);
-    })?;
-    control.set_disabled(false);
-    Ok(())
-}
-
-fn bind_bond_mode(state: &State, control: Element) -> Result<(), JsValue> {
-    let s = state.clone();
-    let input = control.clone();
-    listen(&control, "change", move |_: Event| {
+    listen(&mode, "change", move |_: Event| {
         let mode = Reflect::get(&input, &"value".into())
             .ok()
             .and_then(|v| v.as_string());
         let mut app = s.borrow_mut();
-        app.bond_mode = match mode.as_deref() {
+        if app.bond_feature.policy.mode(match mode.as_deref() {
             Some("molecular") => 1,
             Some("coordination") => 2,
             _ => 0,
-        };
-        app.clear_bonds();
-        app.camera_changed();
+        }) {
+            app.bond_policy_changed();
+        }
         drop(app);
         schedule(&s);
-    })?;
-    control.remove_attribute("disabled")
+    })
 }
 
 fn bind_periodic(state: &State, button: &Element, repeat: u32) -> Result<(), JsValue> {
@@ -2031,11 +1960,7 @@ pub async fn start() -> Result<(), JsValue> {
         slider: slider.clone(),
         play: play.clone(),
         frame_label: required::<Element>(&document, "trajectory-label")?,
-        bonds_enabled: false,
-        bond_mode: 0,
-        bond_status: required::<Element>(&document, "bond-status")?,
-        bond_pairs: Vec::new(),
-        bond_control: required::<HtmlInputElement>(&document, "bonds")?,
+        bond_feature: BondFeature::new(&document)?,
         editor: EditorControls::new(&document)?,
         density: DensityPanel::new(&document)?,
         feature_mesh: FeatureMeshHost::default(),
@@ -2091,8 +2016,7 @@ pub async fn start() -> Result<(), JsValue> {
     density_browser::bind(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_samples(&state, &document)?;
-    bind_bonds(&state, required::<HtmlInputElement>(&document, "bonds")?)?;
-    bind_bond_mode(&state, required::<Element>(&document, "bond-mode")?)?;
+    bind_bonds(&state)?;
     bind_trajectory(
         &state,
         required::<HtmlInputElement>(&document, "trajectory-file")?,
@@ -2112,7 +2036,7 @@ pub async fn start() -> Result<(), JsValue> {
     })?;
     let s = state.clone();
     listen(&demo, "click", move |_: Event| {
-        if s.borrow().bonds_enabled {
+        if s.borrow().wants_builtin_bonds() {
             launch_crystal(&s);
             return;
         }

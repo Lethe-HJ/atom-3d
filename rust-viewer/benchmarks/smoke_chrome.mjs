@@ -620,6 +620,144 @@ try {
     console.log('Bonds: built-in, water, four-neighbor carbon, coordination mode, explicit N+, neutral N, trajectory switch, and 24,576 inputs verified.');
   }
 
+  if (process.env.ATOM3D_BOND_FEATURE === '1') {
+    const visible='document.querySelector("#bonds")';
+    const infer='document.querySelector("#bond-inference")';
+    const mode='document.querySelector("#bond-mode")';
+    const status='document.querySelector("#bond-status").textContent';
+    const fixture=name=>fileURLToPath(new URL('../dist/samples/'+name,import.meta.url));
+    const setMode = v=>js(`(()=>{const e=${mode};e.value='${v}';e.dispatchEvent(new Event('change'));})()`);
+    const waitRender=()=>js('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))');
+    const image=async()=>{
+      await waitRender();
+      await sleep(150);
+      const clip=await js(`(()=>{const r=${canvas}.getBoundingClientRect();return {
+        x:Math.ceil(r.left),y:Math.ceil(r.top),width:Math.floor(r.width)-2,height:Math.floor(r.height)-2,scale:1};})()`);
+      return (await send('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:true})).data;
+    };
+    await js(`(()=>{
+      const Native=window.Worker,replayed=new WeakSet(),entries=[],workers=[];
+      window.bondProbe={entries,workers,hold:null,restore(){window.Worker=Native;},
+        replay(i,patch={}) {
+          const data={...entries[i],...patch};
+          const e=new MessageEvent('message',{data});replayed.add(e);workers.at(-1).dispatchEvent(e);
+        }};
+      window.Worker=class extends Native {
+        constructor(url,options) {
+          super(url,options);
+          const trajectory=String(url).endsWith('trajectory-worker.js');
+          if(!trajectory&&!String(url).endsWith('xyz-worker.js'))return;
+          workers.push(this);
+          this.addEventListener('message',e=>{
+            const d=e.data;
+            if(replayed.has(e)||d.kind!=='snapshot'||!(d.bonds instanceof Uint32Array))return;
+            if(bondProbe.hold===(trajectory?'trajectory':d.bondExplicit?'file':'inferred')){
+              bondProbe.hold=null;entries.push(d);e.stopImmediatePropagation();
+            }
+          });
+        }
+      };
+    })()`);
+    await js(`(()=>{if(!${infer}.checked)${infer}.click();if(!${visible}.checked)${visible}.click();})()`);
+    await setMode('molecular');
+    await choose(fixture('ethene.xyz'));
+    await poll(state('bondSource')+' === "inferable" && '+state('bondExplicit')+' === "false" && '+state('bondDouble')+' === "1"');
+    await js('bondProbe.hold="inferred"');
+    await setMode('coordination');
+    await poll('bondProbe.entries.length===1');
+    // The old response is still the one in flight, but inference is now off.
+    await js(infer+'.click();bondProbe.replay(0)');
+    await poll('!'+state('bondCount')+' && '+status+'.includes("已关闭成键推断")');
+    await waitRender();
+    assert.equal((await metrics()).bondExplicit,undefined);
+    await js(infer+'.click()');
+    await poll(state('bondProfile')+' === "2"');
+    await js('bondProbe.hold="inferred"');
+    await setMode('molecular');
+    await poll('bondProbe.entries.length===2');
+    await js(visible+'.click();bondProbe.replay(1)');
+    await waitRender();
+    assert.equal((await metrics()).bondCount,undefined,'hide let a late response repaint');
+    await js(visible+'.click()');
+    await poll(state('bondDouble')+' === "1"');
+
+    // Change mode again with a late old-profile packet; no older scope may
+    // apply even if this document still has the same atom coordinates.
+    await js('bondProbe.hold="inferred"');
+    await setMode('coordination');
+    await poll('bondProbe.entries.length===3');
+    await setMode('molecular');
+    assert.equal(await js(`(()=>{bondProbe.replay(2);return ${state('bondCount')};})()`),undefined,
+      'superseded inference profile painted synchronously');
+    await poll(state('bondDouble')+' === "1"');
+
+    await js(infer+'.click();bondProbe.hold="file"');
+    await choose(fixture('ethene.sdf'));
+    await poll('bondProbe.entries.length===4');
+    assert.equal(await js(infer+'.checked'),false,'inference preference did not survive import');
+    assert.equal(await js(mode+'.disabled'),true);
+    const crossed=await js(`(()=>{const p=bondProbe;p.replay(1,{seq:p.entries[3].seq});return ${state('bondCount')};})()`);
+    assert.equal(crossed,undefined,'old document painted after colliding sequence number');
+    await js('bondProbe.replay(3)');
+    await poll(state('bondSource')+' === "file" && '+state('bondCount')+' === "5" && '+state('bondDouble')+' === "1"');
+    const verifyPixels = process.env.ATOM3D_BOND_PIXELS==='1';
+    const shown=verifyPixels ? await image() : null;
+    await setMode('coordination'); // attempted event from a disabled inference control
+    assert.equal((await metrics()).bondDouble,'1','mode change cleared a file double bond');
+    await js(visible+'.click()');
+    await poll('!'+state('bondCount')+' && '+state('bondSource')+' === "file"');
+    if(verifyPixels) assert.notEqual(await image(),shown,'hide all did not hide file bond pixels');
+    await js(visible+'.click()');
+    await poll(state('bondDouble')+' === "1"');
+    if(verifyPixels) assert.equal(await image(),shown,'restored file topology drew different pixels');
+
+    await choose(fixture('no-explicit-bonds.sdf'));
+    await poll(state('bondExplicit')+' === "true" && '+state('bondCount')+' === "0"');
+    await js(`${canvas}.dispatchEvent(new WheelEvent('wheel',{deltaY:-120}));${visible}.click();${visible}.click()`);
+    await poll(state('bondCount')+' === "0" && '+state('bondExplicit')+' === "true"');
+    assert.equal((await metrics()).bondInstanceBytes,'0');
+    assert.match(await js(status),/文件原始键/);
+
+    await choose(fixture('bonds-two-frames.xyz'),'#trajectory-file');
+    await poll(state('trajectoryFrame')+' === "0" && '+state('trajectoryState')+' === "ready"');
+    await js('bondProbe.hold="trajectory";'+infer+'.click()');
+    await poll('bondProbe.entries.length===5');
+    await js(`(()=>{bondProbe.hold='trajectory';const e=document.querySelector('#trajectory-slider');
+      e.value='1';e.dispatchEvent(new Event('input'));})()`);
+    await poll('bondProbe.entries.length===6');
+    const oldFrame=await js(`(()=>{const p=bondProbe;p.replay(4,{view:p.entries[5].view});
+      return ${state('trajectoryState')}==='loading' && !${state('bondCount')};})()`);
+    assert.equal(oldFrame,true,'old frame inference painted over a pending seek');
+    await js('bondProbe.replay(5)');
+    await poll(state('trajectoryFrame')+' === "1" && '+state('bondCount')+' === "0"');
+
+    // Project a nonempty explicit graph out of view; no edges in the current
+    // render packet are not the same thing as no topology in the file.
+    const projection=await js(`(async()=>{
+      bondProbe.restore();
+      const file=new File([await (await fetch('./samples/ethene.sdf')).text()],'m.sdf');
+      const w=new Worker('./xyz-worker.js',{type:'module'});
+      return new Promise((ok,bad)=>{
+        const timer=setTimeout(()=>{w.terminate();bad(Error('projection timeout'));},10000);
+        w.onmessage=({data:d})=>{
+          if(d.kind==='error'){clearTimeout(timer);w.terminate();bad(Error(d.error));}
+          if(d.kind==='progress'&&d.done)w.postMessage({kind:'view',seq:1,bonds:true,bondMode:2,
+            params:new Float64Array([50,50,50,1,0,0,0,1,.1,.1])});
+          if(d.kind==='snapshot'){clearTimeout(timer);w.terminate();
+            ok({explicit:d.bondExplicit,pairs:d.bonds.length,orders:d.bondOrders.length});}
+        };
+        w.postMessage({kind:'molfile',file});
+      });
+    })()`);
+    assert.deepEqual(projection,{explicit:true,pairs:2,orders:0});
+    // Restore defaults for independent legacy test blocks later in this runner.
+    await choose(fixture("exact-one.xyz"));
+    await poll(state('importState')+' === "complete" && '+state('bondSource')+' === "inferable"');
+    await js(`(()=>{if(!${infer}.checked)${infer}.click();if(${visible}.checked)${visible}.click();})()`);
+    await setMode('auto');
+    console.log('Bond feature: independent inference and visibility, exact file double restored, zero declared/projected edges authoritative, and old policy/document/frame replies rejected.');
+  }
+
   if (process.env.ATOM3D_SAMPLES === '1') {
     const stage = async label => {
       await js('(()=>{const box=document.querySelector("#sample-select"); const option=[...box.options].find(o=>o.textContent.includes('+JSON.stringify(label)+'));if(!option)throw Error("sample not listed");box.value=option.value;box.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#sample-open").click();})()');

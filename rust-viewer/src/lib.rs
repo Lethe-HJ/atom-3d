@@ -1,4 +1,6 @@
 pub mod bond_order;
+#[cfg(any(target_arch = "wasm32", test))]
+mod bond_policy;
 pub mod bonds;
 pub mod chgcar;
 pub mod density_mesh;
