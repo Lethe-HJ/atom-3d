@@ -79,6 +79,8 @@ struct Extension {
     id_column: Option<usize>,
     formal_charge_column: Option<usize>,
     formal_charges: Vec<i8>,
+    oxidation_column: Option<usize>,
+    oxidation_signs: Vec<i8>,
     ids: Vec<i64>,
     seen_ids: HashSet<i64>,
     cursor: u64,
@@ -102,6 +104,12 @@ impl Extension {
             }
             self.formal_charge_column = Some(charge.offset);
         }
+        if let Some(oxidation) = header.property("oxidation_state") {
+            if oxidation.kind != PropertyKind::Integer || oxidation.width != 1 {
+                return Err("氧化态须使用 oxidation_state:I:1。".into());
+            }
+            self.oxidation_column = Some(oxidation.offset);
+        }
         self.header = Some(header);
         Ok(())
     }
@@ -113,6 +121,7 @@ impl Extension {
         let mut symbol = None;
         let mut explicit_id = None;
         let mut formal_charge = None;
+        let mut oxidation_sign = None;
         for property in header.properties() {
             for column in property.columns() {
                 let token = tokens.next().ok_or("原子行缺少列。")?;
@@ -130,6 +139,9 @@ impl Extension {
                         let value: i64 = token.parse().map_err(|_| invalid())?;
                         if Some(column) == self.id_column {
                             explicit_id = Some(value);
+                        }
+                        if Some(column) == self.oxidation_column {
+                            oxidation_sign = Some(value.signum() as i8);
                         }
                         if Some(column) == self.formal_charge_column {
                             formal_charge =
@@ -172,6 +184,9 @@ impl Extension {
         let end = self.cursor + text.len() as u64;
         if end > u64::from(u32::MAX) {
             return Err("ExtXYZ 源文件偏移超限。".into());
+        }
+        if let Some(sign) = oxidation_sign {
+            self.oxidation_signs.push(sign);
         }
         if let Some(charge) = formal_charge {
             self.formal_charges.push(charge);
@@ -216,6 +231,14 @@ impl XyzStream {
         extended
             .formal_charge_column
             .map(|_| extended.formal_charges.as_slice())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn oxidation_signs(&self) -> Option<&[i8]> {
+        let extended = self.extended.as_ref()?;
+        extended
+            .oxidation_column
+            .map(|_| extended.oxidation_signs.as_slice())
     }
 
     pub fn source_row_range(&self, row: u32) -> Option<[u32; 2]> {

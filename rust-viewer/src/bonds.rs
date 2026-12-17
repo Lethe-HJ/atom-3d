@@ -177,8 +177,33 @@ pub fn infer_bonds_with_charges(
     limits: BondLimits,
     mode: BondMode,
 ) -> BondResult {
+    infer_contacts(atoms, charges, None, limits, mode)
+}
+
+/// Crystal contact visualization with optional explicitly supplied oxidation
+/// signs. For the marked ionic geometry, keep opposite sign and unknown/neutral
+/// pairs, but reject known equal nonzero signs. This is a display heuristic,
+/// not a general exclusion of same-sign interactions or proof of a bond.
+/// Only pass these values for structures with a meaningful ionic model.
+pub fn infer_crystal_bonds(
+    atoms: &[BondAtom],
+    oxidation_signs: Option<&[i8]>,
+    limits: BondLimits,
+) -> BondResult {
+    infer_contacts(atoms, None, oxidation_signs, limits, BondMode::Coordination)
+}
+
+fn infer_contacts(
+    atoms: &[BondAtom],
+    charges: Option<&[i8]>,
+    oxidation_signs: Option<&[i8]>,
+    limits: BondLimits,
+    mode: BondMode,
+) -> BondResult {
     let molecular = mode == BondMode::Molecular;
-    if molecular && charges.is_some_and(|values| values.len() != atoms.len()) {
+    if (molecular && charges.is_some_and(|values| values.len() != atoms.len()))
+        || oxidation_signs.is_some_and(|values| values.len() != atoms.len())
+    {
         return BondResult {
             truncated: true,
             ..BondResult::default()
@@ -262,6 +287,14 @@ pub fn infer_bonds_with_charges(
                         }
                         result.candidate_pairs += 1;
                         let previous = &linked[index as usize];
+                        index = previous.previous;
+                        if let Some(signs) = oxidation_signs {
+                            let a = signs[previous.atom_index as usize].signum();
+                            let b = signs[i].signum();
+                            if a != 0 && a == b {
+                                continue;
+                            }
+                        }
                         let d2 = atom
                             .point
                             .distance_squared(atoms[previous.atom_index as usize].point);
@@ -292,7 +325,6 @@ pub fn infer_bonds_with_charges(
                                 result.pairs.push(pair);
                             }
                         }
-                        index = previous.previous;
                     }
                 }
             }
@@ -633,6 +665,29 @@ mod tests {
             assert!(result.pairs.len() <= limits.max_bonds);
             assert!(result.candidate_pairs <= limits.max_candidate_pairs);
         }
+    }
+
+    #[test]
+    fn crystal_filters_known_equal_oxidation_signs_without_guessing_unknowns() {
+        let atoms = [
+            atom("Li", 0.0, 0.0, 0.0),
+            atom("Fe", 1.6, 0.0, 0.0),
+            atom("O", 0.0, 1.6, 0.0),
+            atom("P", 0.0, 0.0, 1.6),
+        ];
+        let limits = BondLimits::default();
+        let signs = [1, 2, -2, 0];
+        let mut known = infer_crystal_bonds(&atoms, Some(&signs), limits);
+        known.pairs.sort_unstable();
+        assert!(!known.pairs.contains(&[0, 1])); // Li/Fe same nonzero sign
+        assert!(known.pairs.contains(&[0, 2])); // Li/O opposite signs
+        assert!(known.pairs.contains(&[1, 2])); // Fe/O opposite signs
+        assert!(known.pairs.contains(&[0, 3])); // P sign unknown
+        let geometry = infer_bonds(&atoms, limits);
+        assert!(geometry.pairs.contains(&[0, 1]));
+        assert_eq!(geometry, infer_crystal_bonds(&atoms, None, limits));
+        assert_eq!(known.candidate_pairs, geometry.candidate_pairs);
+        assert!(infer_crystal_bonds(&atoms, Some(&[]), limits).truncated);
     }
 
     #[test]

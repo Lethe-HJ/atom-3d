@@ -61,6 +61,7 @@ pub struct Structure {
     positions: Vec<DVec3>,
     elements: Vec<Element>,
     pub cell: Option<[DVec3; 3]>,
+    oxidation_states: Option<Vec<Option<f64>>>,
 }
 
 impl Structure {
@@ -71,6 +72,7 @@ impl Structure {
             positions,
             elements,
             cell: None,
+            oxidation_states: None,
         }
     }
 
@@ -82,6 +84,9 @@ impl Structure {
     }
     pub fn positions(&self) -> &[DVec3] {
         &self.positions
+    }
+    pub fn oxidation_states(&self) -> Option<&[Option<f64>]> {
+        self.oxidation_states.as_deref()
     }
     pub fn elements(&self) -> &[Element] {
         &self.elements
@@ -134,6 +139,7 @@ pub fn parse_xyz(text: &str) -> Result<Structure, ParseError> {
         positions: Vec::with_capacity(count),
         elements: Vec::with_capacity(count),
         cell: None,
+        oxidation_states: None,
     };
     for i in 0..count {
         let line_no = i + 3;
@@ -182,6 +188,7 @@ struct SiteJson {
 struct SpeciesJson {
     element: String,
     occu: f64,
+    oxidation_state: Option<f64>,
 }
 
 pub fn parse_crystal_json(text: &str) -> Result<Structure, ParseError> {
@@ -200,6 +207,7 @@ pub fn parse_crystal_json(text: &str) -> Result<Structure, ParseError> {
         positions: Vec::with_capacity(data.sites.len()),
         elements: Vec::with_capacity(data.sites.len()),
         cell: Some(basis),
+        oxidation_states: Some(Vec::with_capacity(data.sites.len())),
     };
     for (i, site) in data.sites.into_iter().enumerate() {
         let [species] = site.species.as_slice() else {
@@ -208,6 +216,11 @@ pub fn parse_crystal_json(text: &str) -> Result<Structure, ParseError> {
         if (species.occu - 1.0).abs() > 1.0e-8 {
             return Err(error(format!("位点 {} 为部分占据，R0 不支持。", i + 1)));
         }
+        structure
+            .oxidation_states
+            .as_mut()
+            .expect("JSON states")
+            .push(species.oxidation_state.filter(|v| v.is_finite()));
         structure.elements.push(
             Element::parse(&species.element)
                 .ok_or_else(|| error(format!("位点 {} 的元素符号无效。", i + 1)))?,
@@ -215,6 +228,13 @@ pub fn parse_crystal_json(text: &str) -> Result<Structure, ParseError> {
         structure
             .positions
             .push(position(site.xyz).ok_or_else(|| error(format!("位点 {} 的坐标无效。", i + 1)))?);
+    }
+    if structure
+        .oxidation_states
+        .as_ref()
+        .is_some_and(|v| v.iter().all(Option::is_none))
+    {
+        structure.oxidation_states = None;
     }
     Ok(structure)
 }
@@ -245,6 +265,7 @@ pub fn decode_worker_atoms(bytes: &[u8]) -> Result<Structure, ParseError> {
         positions: Vec::with_capacity(count),
         elements: Vec::with_capacity(count),
         cell: None,
+        oxidation_states: None,
     };
     for row in bytes.chunks_exact(RECORD_BYTES) {
         let values = std::array::from_fn(|i| {

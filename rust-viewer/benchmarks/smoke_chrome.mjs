@@ -520,6 +520,30 @@ try {
     })`);
     assert(fixedGraph.ids.includes(5) && !fixedGraph.links.includes(5), 'visible weaker contact was promoted after culling');
     assert.equal(fixedGraph.links.length, 4);
+    const crystalProbe = await js(`new Promise((resolve,reject)=>{
+      const worker = new Worker('./xyz-worker.js',{type:'module'});
+      worker.onmessage = ({data})=>{
+        if(data.kind==='error') { worker.terminate(); reject(new Error(data.error)); }
+        if(data.kind==='progress' && data.done)
+          worker.postMessage({kind:'view',seq:1,bonds:true,bondMode:2,params:new Float64Array([0,0,0,.1,0,0,0,1,3,3])});
+        if(data.kind==='snapshot'){
+          const rows=new DataView(data.bytes.buffer,data.bytes.byteOffset,data.bytes.byteLength);
+          const ids=[];
+          for(let at=0;at<rows.byteLength;at+=29)ids.push(rows.getUint32(at,true));
+          const links=[];
+          for(let at=2;at<data.bonds.length;at+=2)links.push([ids[data.bonds[at]],ids[data.bonds[at+1]]]);
+          worker.terminate(); resolve(links);
+        }
+      };
+      worker.postMessage({kind:'crystal'});
+    })`);
+    // The canonical LiFePO4 source orders cation sites first, then O sites.
+    assert(crystalProbe.length > 10);
+    assert(crystalProbe.every(([a,b]) => (a < 12) !== (b < 12)), 'known like-sign crystal contacts survived');
+    const oxide = join(root, 'signed-crystal.extxyz');
+    await writeFile(oxide,'3\nLattice="7 0 0 0 7 0 0 0 7" pbc="T T T" Properties=species:S:1:pos:R:3:oxidation_state:I:1\nP 0 0 0 5\nLi 2.5 0 0 1\nO 0 -1.5 0 -2\n');
+    await choose(oxide);
+    await poll(state('importState') + ' === "complete" && ' + state('bondProfile') + ' === "2" && ' + state('bondCount') + ' === "1"');
     const ammonium = join(root, 'ammonium.extxyz');
     const nGeometry = ['0.60 0.60 0.60','-0.60 -0.60 0.60','-0.60 0.60 -0.60','0.60 -0.60 -0.60'];
     await writeFile(ammonium,'5\nProperties=species:S:1:pos:R:3:formal_charge:I:1\nN 0 0 0 1\n' +

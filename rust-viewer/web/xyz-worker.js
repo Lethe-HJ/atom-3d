@@ -163,7 +163,7 @@ self.onmessage = ({ data }) => {
         bondCache ??= new BondSnapshot();
         message.bondMode = data.bondMode;
         message.bonds = streamingSource ? bondCache.infer_stream(bytes, scene, 0, data.bondMode)
-          : bondCache.infer(bytes, false, data.bondMode);
+          : bondCache.infer_crystal(bytes, scene, data.bondMode);
         message.bondMs = performance.now() - begin;
         transfers.push(message.bonds.buffer);
       }

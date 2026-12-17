@@ -1,5 +1,7 @@
 use crate::{
-    bonds::{infer_bonds_with_charges, BondAtom, BondLimits, BondMode, BondResult},
+    bonds::{
+        infer_bonds_with_charges, infer_crystal_bonds, BondAtom, BondLimits, BondMode, BondResult,
+    },
     periodic::PeriodicView,
     periodic_preview,
     stream_scene::{LodRequest, StreamScene},
@@ -182,6 +184,7 @@ impl StreamingXyz {
 pub struct PeriodicCrystal {
     source: Structure,
     repeats: [u32; 3],
+    oxidation_signs: Option<Vec<i8>>,
 }
 
 const MAX_PERIODIC_ATOMS: u64 = 20_000_000;
@@ -200,7 +203,21 @@ impl PeriodicCrystal {
         if !periodic_preview::full_bounds(&model).is_some_and(|b| b.iter().all(|x| x.is_finite())) {
             return Err(JsValue::from_str("周期结构范围无效。"));
         }
-        Ok(Self { source, repeats })
+        let oxidation_signs = source.oxidation_states().map(|states| {
+            states
+                .iter()
+                .map(|v| match v {
+                    Some(v) if *v > 0.0 => 1,
+                    Some(v) if *v < 0.0 => -1,
+                    _ => 0,
+                })
+                .collect()
+        });
+        Ok(Self {
+            source,
+            repeats,
+            oxidation_signs,
+        })
     }
 
     pub fn source_count(&self) -> u32 {
@@ -379,7 +396,25 @@ impl BondSnapshot {
 
     /// Used by the virtual-periodic Worker path. Input has no explicit charges.
     pub fn infer(&mut self, bytes: &[u8], has_ids: bool, id: u8) -> Result<Box<[u32]>, JsValue> {
-        self.visible(bytes, has_ids, id, None)
+        self.visible(bytes, has_ids, id, None, None)
+    }
+
+    pub fn infer_crystal(
+        &mut self,
+        bytes: &[u8],
+        scene: &PeriodicCrystal,
+        id: u8,
+    ) -> Result<Box<[u32]>, JsValue> {
+        self.visible(
+            bytes,
+            false,
+            id,
+            None,
+            scene
+                .oxidation_signs
+                .as_deref()
+                .map(|signs| (signs, Some(scene.source.len()))),
+        )
     }
 
     pub fn infer_stream(
@@ -394,7 +429,13 @@ impl BondSnapshot {
         let formal = scene.parser.formal_charges();
         if id != 1 || count > SNAPSHOT_BUDGET {
             self.full = None;
-            return self.visible(bytes, has_ids, id, formal);
+            return self.visible(
+                bytes,
+                has_ids,
+                id,
+                formal,
+                scene.parser.oxidation_signs().map(|s| (s, None)),
+            );
         }
         if self.full.as_ref().map(|(cached, _)| *cached) != Some(frame) {
             let atoms = scene.scene.bond_atoms();
@@ -428,6 +469,7 @@ impl BondSnapshot {
         has_ids: bool,
         id: u8,
         formal: Option<&[i8]>,
+        oxidation: Option<(&[i8], Option<usize>)>,
     ) -> Result<Box<[u32]>, JsValue> {
         let mode = bond_mode(id)?;
         let mut charges = Vec::new();
@@ -440,7 +482,12 @@ impl BondSnapshot {
                 let element = Element::from_index(row[28])
                     .filter(|_| point.is_finite())
                     .ok_or("成键元素或坐标无效。")?;
-                if let Some(formal) = formal {
+                if id == 2 {
+                    if let Some((signs, repeated)) = oxidation {
+                        let canonical = repeated.map_or(bond_row_id(row), |n| bond_row_id(row) % n);
+                        charges.push(*signs.get(canonical).ok_or("氧化态缺少对应位点。")?);
+                    }
+                } else if let Some(formal) = formal {
                     charges.push(
                         *formal
                             .get(bond_row_id(row))
@@ -462,12 +509,16 @@ impl BondSnapshot {
         {
             return Ok(self.packet.clone().into_boxed_slice());
         }
-        let result = infer_bonds_with_charges(
-            &atoms,
-            formal.map(|_| charges.as_slice()),
-            BOND_LIMITS,
-            mode,
-        );
+        let result = if id == 2 {
+            infer_crystal_bonds(&atoms, oxidation.map(|_| charges.as_slice()), BOND_LIMITS)
+        } else {
+            infer_bonds_with_charges(
+                &atoms,
+                formal.map(|_| charges.as_slice()),
+                BOND_LIMITS,
+                mode,
+            )
+        };
         self.atoms = atoms;
         self.charges = charges;
         self.mode = id;

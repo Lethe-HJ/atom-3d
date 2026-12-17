@@ -41,3 +41,13 @@ after building. The test covers carbon with five competing contacts, explicit
 N⁺ versus neutral N, water, switching profile, preserving stronger contacts
 off-screen, stale snapshots, and a 24,576-atom stress fixture. Native tests
 also cover PF₅, SF₆ and five-fold Fe contacts.
+
+For ionically annotated structures, crystal mode now excludes two sites
+with the same known nonzero oxidation sign. The built-in LiFePO₄ has
+explicit oxidation states; ExtXYZ can provide `oxidation_state:I:1`.
+Unknown/zero states fall back to distance, and oxidation state is not
+molecular formal charge. This is motivated by
+[pymatgen CrystalNN's optional cation/anion filter](https://pymatgen.org/pymatgen.core.html#pymatgen.core.local_env.CrystalNN),
+not a full CrystalNN implementation. The browser also checks that the
+built-in sample does not report Li–P or Fe–P contacts and that a signed
+oxide submitted as a local ExtXYZ file applies that same rule.
