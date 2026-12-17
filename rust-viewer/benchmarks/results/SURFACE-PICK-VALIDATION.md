@@ -57,9 +57,9 @@ and matched the scientific file coordinates.
 
 All eight real-silicon screenshots had identical canvas interiors. Seven PNG
 files were byte-identical; the last differed by at most three channel levels
-in three pixels confined to the rounded exterior canvas border. Both angular
-images at full opacity and hidden states were exercised, and zero alpha matched
-hidden. The 35,756-triangle real-Si Worker index took 9.3 ms cold in this run
+in three pixels confined to the rounded exterior canvas border. The eight images
+cover six angles at 58% opacity, the full-opacity view, and the hidden view.
+Zero alpha matched hidden. The 35,756-triangle real-Si Worker index took 9.3 ms cold in this run
 (6.6 ms after changing threshold); 22 hits out of 32 matched a scalar triangle
 oracle, with the other 10 correctly missing.
 
