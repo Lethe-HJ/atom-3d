@@ -22,11 +22,14 @@ const serverCode = 'from http.server import ThreadingHTTPServer,SimpleHTTPReques
   's=ThreadingHTTPServer(("127.0.0.1",0),SimpleHTTPRequestHandler)\n' +
   'print(s.server_port,flush=True)\ns.serve_forever()';
 const remoteUrl = process.env.ATOM3D_TEST_URL;
+const dist = process.env.ATOM3D_TEST_DIST
+  ? resolve(process.env.ATOM3D_TEST_DIST)
+  : fileURLToPath(new URL('../dist/', import.meta.url));
 const native = process.env.ATOM3D_NATIVE_CHROME === '1';
 // Automation must never activate a test window on the user's desktop.
 const surfaceMode = native ? 'native-headless' : 'swiftshader-headless';
 const server = remoteUrl ? null : spawn('python3', ['-u', '-c', serverCode],
-  { cwd: fileURLToPath(new URL('../dist/', import.meta.url)), stdio: ['ignore', 'pipe', 'ignore'] });
+  { cwd: dist, stdio: ['ignore', 'pipe', 'ignore'] });
 const baselineOutput = process.env.ATOM3D_BASELINE_RESULT;
 if (baselineOutput) {
   assert(native && process.platform === 'darwin', 'Baseline requires native Chrome on macOS.');
@@ -625,7 +628,7 @@ try {
     const infer='document.querySelector("#bond-inference")';
     const mode='document.querySelector("#bond-mode")';
     const status='document.querySelector("#bond-status").textContent';
-    const fixture=name=>fileURLToPath(new URL('../dist/samples/'+name,import.meta.url));
+    const fixture=name=>join(dist,'samples',name);
     const setMode = v=>js(`(()=>{const e=${mode};e.value='${v}';e.dispatchEvent(new Event('change'));})()`);
     const waitRender=()=>js('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))');
     const image=async()=>{
@@ -1477,9 +1480,72 @@ try {
     assert.ok(!(await metrics()).densityState,'density state leaked into new structure');
   }
 
+  if (process.env.ATOM3D_COMPOSITION === '1') {
+    const omitInference = process.env.ATOM3D_OMIT_BOND_INFERENCE === '1';
+    const omitDensity = process.env.ATOM3D_OMIT_CHARGE_DENSITY === '1';
+    const fixture = name => join(dist, 'samples', name);
+    assert.deepEqual(await js(`(async()=>{
+      const m=await import('./pkg/atom3d.js');
+      const e=id=>!!document.getElementById(id);
+      return [typeof m.BondSnapshot==='function', typeof m.DensityVolume==='function',
+        e('bond-inference'),e('bond-mode'),e('density-panel'),e('density-file'),e('density-pick-mode')];
+    })()`),[!omitInference,!omitDensity,!omitInference,!omitInference,!omitDensity,!omitDensity,!omitDensity]);
+    if (omitDensity) {
+      assert(!services.some(url=>url.endsWith('/density-worker.js')),'omitted provider constructed its Worker');
+      assert.equal(await js(`fetch('./density-worker.js').then(r=>r.status)`),404);
+    }
+    const show='document.querySelector("#bonds")';
+    await choose(fixture('ethene.sdf'));
+    await poll(state('bondSource')+' === "file" && '+state('bondDouble')+' === "1"');
+    assert.equal((await metrics()).bondExplicit,'true');
+    await js(show+'.click()');
+    await poll('!'+state('bondCount')+' && '+state('bondSource')+' === "file"');
+    await js(show+'.click()');
+    await poll(state('bondDouble')+' === "1"');
+    await choose(fixture('benzene.sdf'));
+    await poll(state('bondExplicit')+' === "true" && '+state('bondAromatic')+' === "6"');
+    await choose(fixture('no-explicit-bonds.sdf'));
+    await poll(state('bondExplicit')+' === "true" && '+state('bondCount')+' === "0"');
+    assert.equal((await metrics()).bondInstanceBytes,'0');
+
+    if (omitInference) {
+      await js(`(()=>{
+        const Original=window.Worker, calls=[];
+        window.compositionProbe={calls, restore(){window.Worker=Original;}};
+        window.Worker=class extends Original{
+          postMessage(packet,...rest){
+            if(packet?.kind==='view')calls.push(packet.bonds);
+            return super.postMessage(packet,...rest);
+          }
+        };
+      })()`);
+    }
+    await choose(fixture('ethene.xyz'));
+    await poll(state('importState')+' === "complete" && '+state('importFirstPreviewMs'));
+    if (omitInference) {
+      assert.equal((await metrics()).bondSource,'none');
+      assert.equal(await js(show+'.disabled && !'+show+'.checked'),true);
+      await js(show+'.dispatchEvent(new Event("change"))');
+      await choose(fixture('bonds-two-frames.xyz'),'#trajectory-file');
+      await poll(state('trajectoryState')+' === "ready" && '+state('trajectoryFrame')+' === "0"');
+      await js(`(()=>{const e=document.querySelector("#trajectory-slider");e.value="1";e.dispatchEvent(new Event("input"));})()`);
+      await poll(state('trajectoryState')+' === "ready" && '+state('trajectoryFrame')+' === "1"');
+      const packets=await js('compositionProbe.restore(); compositionProbe.calls');
+      assert(packets.length >= 3 && packets.every(v=>v===false),'omitted inference requested Worker computation');
+      assert.equal((await metrics()).bondCount,undefined);
+    } else {
+      await js(`if (!${show}.checked) ${show}.click()`);
+      await poll(state('bondExplicit')+' === "false" && '+state('bondDouble')+' === "1"');
+    }
+    if (await js(show+'.checked')) await js(show+'.click()');
+    await choose(single);
+    await poll(state('importState')+' === "complete" && '+state('importDeclared')+' === "1" && '+state('importFirstPreviewMs'));
+    console.log(JSON.stringify({composition:{omitInference,omitDensity,explicitOrdersAndEmpty:true}}));
+  }
+
   if (process.env.ATOM3D_FEATURE_REGISTRY === '1') {
     assert.ok(process.env.ATOM3D_DENSITY_FILE, 'Registry test requires a real CHGCAR fixture');
-    const fixture=name=>fileURLToPath(new URL('../dist/samples/'+name,import.meta.url));
+    const fixture=name=>join(dist,'samples',name);
     const show='document.querySelector("#bonds")';
     const infer='document.querySelector("#bond-inference")';
     const pick='document.querySelector("#density-pick-mode")';

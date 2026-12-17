@@ -1,6 +1,7 @@
 import {SnapshotCache} from './snapshot-cache.js';
 import {fetchSample} from './sample-fetch.js';
-import init, { BondSnapshot, ExplicitMolecule, PeriodicCrystal, StreamingXyz } from './pkg/atom3d.js';
+import init, * as capabilities from './pkg/atom3d.js';
+const { BondSnapshot, ExplicitMolecule, PeriodicCrystal, StreamingXyz } = capabilities;
 
 const FIRST_BYTES = 64 * 1024;
 const INITIAL_BYTES = 512 * 1024;
@@ -187,7 +188,7 @@ self.onmessage = ({ data }) => {
         }
         Object.assign(message,{bonds:pairs,bondOrders:orders,bondExplicit:true});
         transfers.push(pairs.buffer, orders.buffer);
-      } else if (data.bonds === true) {
+      } else if (data.bonds === true && typeof BondSnapshot === 'function') {
         const begin = performance.now();
         bondCache ??= new BondSnapshot();
         message.bondMode = data.bondMode;

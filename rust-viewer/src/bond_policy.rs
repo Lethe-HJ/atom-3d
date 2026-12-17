@@ -30,23 +30,23 @@ pub(crate) struct BondPolicy {
     topology: Topology,
     pub visible: bool,
     pub infer: bool,
+    inference_available: bool,
     pub mode: u8,
     revision: u32,
 }
 
-impl Default for BondPolicy {
-    fn default() -> Self {
+impl BondPolicy {
+    pub(crate) const fn new(inference_available: bool) -> Self {
         Self {
             topology: Topology::Unknown,
             visible: false,
-            infer: true,
+            infer: inference_available,
+            inference_available,
             mode: 0,
             revision: 0,
         }
     }
-}
 
-impl BondPolicy {
     pub(crate) fn scope(&self, document: u32) -> ReplyScope {
         ReplyScope {
             document,
@@ -64,6 +64,9 @@ impl BondPolicy {
 
     pub(crate) fn begin(&mut self) {
         self.topology = Topology::Unknown;
+        if !self.inference_available {
+            self.visible = false;
+        }
         self.changed();
     }
 
@@ -86,7 +89,7 @@ impl BondPolicy {
     }
 
     pub(crate) fn show(&mut self, visible: bool) -> bool {
-        if self.topology == Topology::Unavailable || self.visible == visible {
+        if !self.can_show() || self.visible == visible {
             return false;
         }
         self.visible = visible;
@@ -95,7 +98,7 @@ impl BondPolicy {
     }
 
     pub(crate) fn inference(&mut self, infer: bool) -> bool {
-        if self.topology != Topology::Unknown || self.infer == infer {
+        if !self.can_configure_inference() || self.infer == infer {
             return false;
         }
         self.infer = infer;
@@ -104,7 +107,7 @@ impl BondPolicy {
     }
 
     pub(crate) fn mode(&mut self, mode: u8) -> bool {
-        if self.topology != Topology::Unknown || self.mode == mode || mode > 2 {
+        if !self.can_configure_inference() || self.mode == mode || mode > 2 {
             return false;
         }
         self.mode = mode;
@@ -118,13 +121,21 @@ impl BondPolicy {
         }
         match self.topology {
             Topology::File => BondRequest::File,
-            Topology::Unknown if self.infer => BondRequest::Inferred(resolved),
+            Topology::Unknown if self.can_infer() => BondRequest::Inferred(resolved),
             _ => BondRequest::None,
         }
     }
 
+    pub(crate) fn can_configure_inference(&self) -> bool {
+        self.inference_available && self.topology == Topology::Unknown
+    }
+
+    pub(crate) fn can_show(&self) -> bool {
+        self.topology == Topology::File || self.can_configure_inference()
+    }
+
     pub(crate) fn can_infer(&self) -> bool {
-        self.topology == Topology::Unknown && self.infer
+        self.can_configure_inference() && self.infer
     }
 }
 
@@ -133,8 +144,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn without_inference_file_topology_is_still_available() {
+        let mut p = BondPolicy::new(false);
+        assert!(!p.can_show());
+        assert!(!p.show(true));
+        assert!(!p.inference(true));
+        assert!(!p.mode(2));
+        assert_eq!(p.request(true, 2), BondRequest::None);
+        p.set_file();
+        assert!(p.can_show());
+        assert_eq!(p.request(true, 2), BondRequest::File);
+        assert!(p.show(false));
+        assert!(p.show(true));
+        assert_eq!(p.request(true, 2), BondRequest::File);
+        p.begin();
+        assert!(!p.can_show());
+        assert_eq!(p.request(true, 2), BondRequest::None);
+    }
+
+    #[test]
     fn explicit_topology_is_authoritative_and_not_inference_policy() {
-        let mut p = BondPolicy::default();
+        let mut p = BondPolicy::new(true);
         assert!(p.inference(false));
         assert!(p.set_file());
         let scope = p.scope(5);
@@ -158,7 +188,7 @@ mod tests {
 
     #[test]
     fn scopes_reject_old_document_and_each_inference_change() {
-        let mut p = BondPolicy::default();
+        let mut p = BondPolicy::new(true);
         p.show(true);
         assert_eq!(p.request(false, 1), BondRequest::None);
         assert_eq!(p.request(true, 1), BondRequest::Inferred(1));

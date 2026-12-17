@@ -1,24 +1,35 @@
-//! Bond feature owns the applied slot edges and controls. App coordinates
-//! atom snapshot submission; the Worker remains authoritative for file orders.
+//! Built-in topology presentation is always available. Optional inference
+//! contributes only its controls and computations, not the GPU bond graph.
 use super::*;
 use crate::bond_policy::{BondPolicy, BondRequest, Topology};
 
 pub(super) struct BondFeature {
     pub(super) policy: BondPolicy,
-    pub(super) show: HtmlInputElement,
-    pub(super) infer: HtmlInputElement,
-    pub(super) mode: Element,
+    show: HtmlInputElement,
+    #[cfg(feature = "bond-inference")]
+    inference: InferenceControls,
     pub(super) status: Element,
     pairs: Vec<([u32; 2], u8)>,
 }
 
+#[cfg(feature = "bond-inference")]
+struct InferenceControls {
+    enable: HtmlInputElement,
+    mode: Element,
+}
+
+const INFERENCE_AVAILABLE: bool = cfg!(feature = "bond-inference");
+
 impl BondFeature {
     pub(super) fn new(doc: &Document) -> Result<Self, JsValue> {
         Ok(Self {
-            policy: BondPolicy::default(),
+            policy: BondPolicy::new(INFERENCE_AVAILABLE),
             show: required(doc, "bonds")?,
-            infer: required(doc, "bond-inference")?,
-            mode: required(doc, "bond-mode")?,
+            #[cfg(feature = "bond-inference")]
+            inference: InferenceControls {
+                enable: required(doc, "bond-inference")?,
+                mode: required(doc, "bond-mode")?,
+            },
             status: required(doc, "bond-status")?,
             pairs: Vec::new(),
         })
@@ -27,18 +38,24 @@ impl BondFeature {
     pub(super) fn sync(&self, canvas: &HtmlCanvasElement) {
         let source = self.policy.topology();
         self.show.set_checked(self.policy.visible);
-        self.show.set_disabled(source == Topology::Unavailable);
-        self.infer.set_checked(self.policy.infer);
-        self.infer.set_disabled(source != Topology::Unknown);
-        if self.policy.can_infer() {
-            let _ = self.mode.remove_attribute("disabled");
-        } else {
-            let _ = self.mode.set_attribute("disabled", "");
+        self.show.set_disabled(!self.policy.can_show());
+        #[cfg(feature = "bond-inference")]
+        {
+            self.inference.enable.set_checked(self.policy.infer);
+            self.inference
+                .enable
+                .set_disabled(!self.policy.can_configure_inference());
+            if self.policy.can_infer() {
+                let _ = self.inference.mode.remove_attribute("disabled");
+            } else {
+                let _ = self.inference.mode.set_attribute("disabled", "");
+            }
         }
         let _ = canvas.set_attribute(
             "data-bond-source",
             match source {
-                Topology::Unknown => "inferable",
+                Topology::Unknown if INFERENCE_AVAILABLE => "inferable",
+                Topology::Unknown => "none",
                 Topology::File => "file",
                 Topology::Unavailable => "unavailable",
             },
@@ -67,6 +84,7 @@ impl BondFeature {
                 Topology::Unavailable => "电荷密度视图不显示原子键。",
                 Topology::File if !self.policy.visible => "已隐藏文件自带键；未修改文件拓扑。",
                 Topology::File => "从当前视图读取文件自带键。",
+                Topology::Unknown if !INFERENCE_AVAILABLE => "当前版本只显示文件自带键。",
                 Topology::Unknown if !self.policy.infer => "已关闭成键推断；不影响文件自带键。",
                 Topology::Unknown if self.policy.visible => "推断键将在结构就绪后计算。",
                 Topology::Unknown => "距离推断，不代表键级。",
@@ -213,36 +231,52 @@ pub(super) fn lifecycle(app: &mut App, event: DocumentEvent) {
     }
 }
 
-pub(super) fn bind(state: &State, _: &Document) -> Result<(), JsValue> {
-    let (show, infer, mode) = {
+pub(super) fn bind_builtin(state: &State) -> Result<(), JsValue> {
+    let input = {
         let app = state.borrow();
         app.bond_feature.sync(&app.canvas);
-        let b = &app.bond_feature;
-        (b.show.clone(), b.infer.clone(), b.mode.clone())
+        if !INFERENCE_AVAILABLE {
+            app.bond_feature
+                .status
+                .set_text_content(Some("当前版本只显示文件自带键。"));
+        }
+        app.bond_feature.show.clone()
     };
-    for (input, visibility) in [(show, true), (infer, false)] {
-        let s = state.clone();
-        let control = input.clone();
-        listen(&control, "change", move |_: Event| {
-            let mut app = s.borrow_mut();
-            let policy = &mut app.bond_feature.policy;
-            let changed = if visibility {
-                policy.show(input.checked())
-            } else {
-                policy.inference(input.checked())
-            };
-            if !changed {
-                return;
-            }
-            app.bond_policy_changed();
-            let builtin = app.wants_builtin_bonds() && app.import.is_none();
-            drop(app);
-            if builtin {
-                launch_crystal(&s);
-            }
-            schedule(&s);
-        })?;
+    let s = state.clone();
+    let control = input.clone();
+    listen(&control, "change", move |_: Event| {
+        let mut app = s.borrow_mut();
+        if app.bond_feature.policy.show(input.checked()) {
+            refresh_policy(app, &s);
+        }
+    })
+}
+
+fn refresh_policy(mut app: std::cell::RefMut<'_, App>, state: &State) {
+    app.bond_policy_changed();
+    let builtin = app.wants_builtin_bonds() && app.import.is_none();
+    drop(app);
+    if builtin {
+        launch_crystal(state);
     }
+    schedule(state);
+}
+
+#[cfg(feature = "bond-inference")]
+pub(super) fn bind_inference(state: &State, _: &Document) -> Result<(), JsValue> {
+    let (enable, mode) = {
+        let app = state.borrow();
+        let controls = &app.bond_feature.inference;
+        (controls.enable.clone(), controls.mode.clone())
+    };
+    let s = state.clone();
+    let input = enable.clone();
+    listen(&enable, "change", move |_: Event| {
+        let mut app = s.borrow_mut();
+        if app.bond_feature.policy.inference(input.checked()) {
+            refresh_policy(app, &s);
+        }
+    })?;
     let input = mode.clone();
     let s = state.clone();
     listen(&mode, "change", move |_: Event| {

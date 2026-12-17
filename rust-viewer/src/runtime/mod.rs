@@ -10,6 +10,7 @@ pub(crate) use worker::WorkerEndpoint;
 pub(crate) enum WorkerProgram {
     Structure,
     Trajectory,
+    #[cfg(feature = "charge-density")]
     Density,
 }
 
@@ -18,6 +19,7 @@ impl WorkerProgram {
         match self {
             Self::Structure => "./xyz-worker.js",
             Self::Trajectory => "./trajectory-worker.js",
+            #[cfg(feature = "charge-density")]
             Self::Density => "./density-worker.js",
         }
     }
@@ -33,6 +35,7 @@ mod tests {
         for program in [
             WorkerProgram::Structure,
             WorkerProgram::Trajectory,
+            #[cfg(feature = "charge-density")]
             WorkerProgram::Density,
         ] {
             let file = program.url().strip_prefix("./").unwrap();

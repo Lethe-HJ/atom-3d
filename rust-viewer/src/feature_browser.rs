@@ -1,7 +1,9 @@
 //! Composition root for extension registration.
 //! The registry is not consulted during rendering or Worker snapshot handling.
 use super::*;
-use crate::feature_registry::{DocumentEvent, Feature, FeatureId, FeatureRegistry};
+#[cfg(any(feature = "bond-inference", feature = "charge-density"))]
+use crate::feature_registry::FeatureId;
+use crate::feature_registry::{DocumentEvent, Feature, FeatureRegistry};
 
 type Bind = fn(&State, &Document) -> Result<(), JsValue>;
 type Lifecycle = fn(&mut App, DocumentEvent);
@@ -9,12 +11,16 @@ type Pick = fn(&mut App, &web_sys::DomRect, Vec2) -> bool;
 type BrowserFeature = Feature<Bind, Lifecycle, Pick>;
 
 const FEATURES: &[BrowserFeature] = &[
+    #[cfg(feature = "bond-inference")]
     Feature {
         id: FeatureId::Bonds,
-        bind: bond_browser::bind,
-        lifecycle: bond_browser::lifecycle,
+        bind: bond_browser::bind_inference,
+        // Inference has no independent document resources. The core presenter
+        // resets shared draw slots, and the structure Worker owns its cache.
+        lifecycle: |_, _| {},
         pick: None,
     },
+    #[cfg(feature = "charge-density")]
     Feature {
         id: FeatureId::Density,
         bind: density_browser::bind,
@@ -25,10 +31,12 @@ const FEATURES: &[BrowserFeature] = &[
 const REGISTRY: FeatureRegistry<Bind, Lifecycle, Pick> = FeatureRegistry::new(FEATURES);
 
 pub(super) fn bind(state: &State, document: &Document) -> Result<(), JsValue> {
+    bond_browser::bind_builtin(state)?;
     REGISTRY.bind(|bind| bind(state, document))
 }
 
 pub(super) fn document(app: &mut App, event: DocumentEvent) {
+    bond_browser::lifecycle(app, event);
     REGISTRY.lifecycle(event, |lifecycle, event| lifecycle(app, event));
 }
 

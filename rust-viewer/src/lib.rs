@@ -4,7 +4,7 @@ mod bond_policy;
 pub mod bonds;
 pub mod chgcar;
 pub mod density_mesh;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "charge-density"))]
 mod density_wire;
 #[cfg(any(target_arch = "wasm32", test))]
 mod editor;
@@ -44,9 +44,9 @@ mod render_mesh;
 #[cfg(any(target_arch = "wasm32", test))]
 mod picking;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "charge-density"), test))]
 mod density_request;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "charge-density"), test))]
 mod feature_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]

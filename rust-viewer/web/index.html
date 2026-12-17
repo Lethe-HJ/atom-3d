@@ -42,6 +42,7 @@
         <a id="sample-download" hidden>下载文件</a>
         <a href="./samples/ATTRIBUTION.md">来源与许可</a>
       </fieldset>
+      <!-- feature:charge-density -->
       <details id="density-panel" open>
         <summary>电荷密度 · CHGCAR</summary>
         <div class="density-body">
@@ -69,6 +70,7 @@
           <p id="density-status" class="fine" role="status">打开 CHGCAR 或加载样本。文件只在浏览器中处理。</p>
         </div>
       </details>
+      <!-- end-feature:charge-density -->
       <details id="editor">
         <summary>编辑与导出（单帧 XYZ / ExtXYZ）</summary>
         <p class="fine" id="edit-status" role="status">支持已完整加载、最多 10 万原子的单帧基础 XYZ；部分本地 ExtXYZ 支持保真编辑。</p>
@@ -100,12 +102,14 @@
         </fieldset>
       </details>
       <label><input id="bonds" type="checkbox" disabled> 显示原子键</label>
+      <!-- feature:bond-inference -->
       <label><input id="bond-inference" type="checkbox" checked disabled> 推断没有自带键的结构</label>
       <label>推断模式 <select id="bond-mode" disabled>
         <option value="auto">自动</option>
         <option value="molecular">分子 · 按价态约束</option>
         <option value="coordination">晶体 · 按距离显示配位</option>
       </select></label>
+      <!-- end-feature:bond-inference -->
       <p class="fine" id="bond-status" role="status">距离推断，不代表键级。</p>
       <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
       <p class="fine">本地分块读取单帧 XYZ / ExtXYZ，不上传文件。大结构按视口采样。内置晶体可虚拟复制；点选显示源原子编号、晶胞偏移和 Å 坐标。</p>

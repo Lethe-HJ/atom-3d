@@ -1,7 +1,8 @@
+#[cfg(feature = "bond-inference")]
+use crate::bonds::{
+    infer_bonds_with_charges, infer_crystal_bonds, BondAtom, BondLimits, BondMode, BondResult,
+};
 use crate::{
-    bonds::{
-        infer_bonds_with_charges, infer_crystal_bonds, BondAtom, BondLimits, BondMode, BondResult,
-    },
     editor::{
         patch_extended_row, xyz_chunk, EditHistory, EditPosition, EditTarget, EDIT_LIMIT,
         EXPORT_ROWS,
@@ -398,6 +399,7 @@ impl StreamingXyz {
 pub struct PeriodicCrystal {
     source: Structure,
     repeats: [u32; 3],
+    #[cfg(feature = "bond-inference")]
     oxidation_signs: Option<Vec<i8>>,
 }
 
@@ -417,6 +419,7 @@ impl PeriodicCrystal {
         if !periodic_preview::full_bounds(&model).is_some_and(|b| b.iter().all(|x| x.is_finite())) {
             return Err(JsValue::from_str("周期结构范围无效。"));
         }
+        #[cfg(feature = "bond-inference")]
         let oxidation_signs = source.oxidation_states().map(|states| {
             states
                 .iter()
@@ -430,6 +433,7 @@ impl PeriodicCrystal {
         Ok(Self {
             source,
             repeats,
+            #[cfg(feature = "bond-inference")]
             oxidation_signs,
         })
     }
@@ -560,6 +564,7 @@ pub(crate) fn decode_snapshot(bytes: &[u8], has_ids: bool) -> Result<ViewSnapsho
 
 /// Cached in the Worker. For a bounded-size molecular frame, infer against
 /// all its atoms once and project its fixed graph into each visible snapshot.
+#[cfg(feature = "bond-inference")]
 #[wasm_bindgen]
 pub struct BondSnapshot {
     atoms: Vec<BondAtom>,
@@ -569,12 +574,14 @@ pub struct BondSnapshot {
     full: Option<(u32, BondResult, Vec<u8>)>,
 }
 
+#[cfg(feature = "bond-inference")]
 const BOND_LIMITS: BondLimits = BondLimits {
     max_atoms: SNAPSHOT_BUDGET,
     max_candidate_pairs: 1_500_000,
     max_bonds: 49_152,
 };
 
+#[cfg(feature = "bond-inference")]
 fn bond_mode(id: u8) -> Result<BondMode, JsValue> {
     match id {
         1 => Ok(BondMode::Molecular),
@@ -595,6 +602,7 @@ fn bond_row_id(row: &[u8]) -> usize {
     u32::from_le_bytes(row[..4].try_into().unwrap()) as usize
 }
 
+#[cfg(feature = "bond-inference")]
 #[wasm_bindgen]
 impl BondSnapshot {
     #[wasm_bindgen(constructor)]
@@ -709,6 +717,7 @@ impl BondSnapshot {
     }
 }
 
+#[cfg(feature = "bond-inference")]
 impl BondSnapshot {
     fn visible(
         &mut self,

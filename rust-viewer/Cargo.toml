@@ -8,6 +8,11 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["bond-inference", "charge-density"]
+bond-inference = []
+charge-density = []
+
 [dependencies]
 glam = "0.29"
 serde = { version = "1", features = ["derive"] }

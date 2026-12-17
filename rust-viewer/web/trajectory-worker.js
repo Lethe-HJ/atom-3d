@@ -1,7 +1,8 @@
 import {SnapshotCache} from './snapshot-cache.js';
 import {fetchSample} from './sample-fetch.js';
 // Browser I/O and request glue; frame indexing, parsing and sampling stay in WASM.
-import init, { BondSnapshot, StreamingXyz, TrajectoryIndexer } from './pkg/atom3d.js';
+import init, * as capabilities from './pkg/atom3d.js';
+const { BondSnapshot, StreamingXyz, TrajectoryIndexer } = capabilities;
 
 // One compact copy during the already-required sequential scan. On macOS,
 // many small seeks through Blob slices can be costlier than the decoder.
@@ -125,7 +126,7 @@ function select(message) {
     kind: 'snapshot', bondDocument:message.bondDocument,bondRevision:message.bondRevision, generation: message.generation, view: message.view, frame: displayed.frame, row, bytes, fileId: message.fileId, reused:snapshotCache.reused, sent:snapshotCache.sent,
   };
   const transfers = [bytes.buffer];
-  if (message.bonds === true) {
+  if (message.bonds === true && typeof BondSnapshot === 'function') {
     const begin = performance.now();
     bondCache ??= new BondSnapshot();
     reply.bondMode = message.bondMode;

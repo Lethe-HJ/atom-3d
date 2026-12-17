@@ -11,7 +11,6 @@ use web_sys::{
 };
 
 use crate::{
-    feature_mesh::FeatureMeshHost,
     feature_registry::DocumentEvent,
     fps_browser::FpsHud,
     gpu::Gpu,
@@ -26,8 +25,12 @@ use crate::{
 
 type State = Rc<RefCell<App>>;
 
+#[cfg(feature = "charge-density")]
+use crate::feature_mesh::FeatureMeshHost;
+#[cfg(feature = "charge-density")]
 #[path = "density_browser.rs"]
 mod density_browser;
+#[cfg(feature = "charge-density")]
 use density_browser::DensityPanel;
 #[path = "bond_browser.rs"]
 mod bond_browser;
@@ -366,7 +369,9 @@ struct App {
     frame_label: Element,
     bond_feature: BondFeature,
     editor: EditorControls,
+    #[cfg(feature = "charge-density")]
     density: DensityPanel,
+    #[cfg(feature = "charge-density")]
     feature_mesh: FeatureMeshHost,
 }
 
@@ -778,6 +783,7 @@ impl App {
 
     fn camera_changed(&mut self) {
         self.cancel_atom_move();
+        #[cfg(feature = "charge-density")]
         self.density.invalidate_pick();
         if let Some(load) = &mut self.progressive {
             load.dirty = true;
@@ -946,6 +952,7 @@ impl App {
                         self.radius,
                     )
                 });
+                #[cfg(feature = "charge-density")]
                 self.density
                     .submitted(self.feature_mesh.visible_revision(), &rect);
                 self.fps_hud.submitted();
@@ -1943,7 +1950,9 @@ pub async fn start() -> Result<(), JsValue> {
         frame_label: required::<Element>(&document, "trajectory-label")?,
         bond_feature: BondFeature::new(&document)?,
         editor: EditorControls::new(&document)?,
+        #[cfg(feature = "charge-density")]
         density: DensityPanel::new(&document)?,
+        #[cfg(feature = "charge-density")]
         feature_mesh: FeatureMeshHost::default(),
     }));
     {
