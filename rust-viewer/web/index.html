@@ -8,47 +8,116 @@
   <title>atom-3d | Rust 结构工作台</title>
 </head>
 <body>
-  <header>
-    <div><span class="mark">atom-3d</span><span class="tag">Rust · WebGPU</span></div>
-    <nav aria-label="结构操作">
-      <label class="open">打开 XYZ / MOL / SDF <input id="file" type="file" accept=".xyz,.extxyz,.mol,.sdf" disabled></label>
-      <label class="open">打开轨迹 <input id="trajectory-file" type="file" accept=".xyz,.extxyz" disabled></label>
-      <button id="demo" disabled>LiFePO₄ 样本</button>
-      <button id="repeat-8" disabled>LiFePO₄ · 8³</button>
-      <button id="repeat-71" disabled>LiFePO₄ · 71³</button>
-      <button id="reset" disabled>重置 / 适应完整范围</button>
-      <label class="fps-toggle"><input id="fps-switch" type="checkbox" aria-controls="fps-hud" disabled> 显示 FPS</label>
+  <header class="appbar">
+    <div class="identity">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3 28 9.5v13L16 29 4 22.5v-13L16 3Z M4 9.5 16 16l12-6.5M16 16v13"/>
+        <circle cx="16" cy="16" r="2.5"/>
+      </svg>
+      <div><strong>atom<span>·</span>3d</strong><small>结构工作台</small></div>
+    </div>
+    <nav class="app-actions" aria-label="文件与样本">
+      <label class="file-action button solid">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h7l2 2h8v4M3 7v12h16l3-8H6l-3 8"/></svg>
+        打开结构<input id="file" type="file" accept=".xyz,.extxyz,.mol,.sdf" aria-label="打开结构（XYZ、ExtXYZ、MOL、SDF）" disabled>
+      </label>
+      <button class="menu-button" popovertarget="open-menu" aria-label="其他打开方式" title="其他打开方式">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div id="open-menu" class="flyout" popover>
+        <h2>打开文件</h2>
+        <p class="fine">在你的浏览器中处理，不会上传。</p>
+        <label class="file-action button">打开多帧轨迹<input id="trajectory-file" type="file" accept=".xyz,.extxyz" aria-label="打开多帧轨迹（XYZ、ExtXYZ）" disabled></label>
+        <p class="fine">单帧：XYZ、ExtXYZ、MOL、SDF<br>多帧：XYZ、ExtXYZ</p>
+      </div>
+      <button popovertarget="sample-menu">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zm1 4v11h14V9m-9 4h4"/></svg>
+        样本库
+      </button>
+      <div id="sample-menu" class="flyout" popover>
+        <div class="flyout-head"><h2>样本库</h2><button popovertarget="sample-menu" popovertargetaction="hide" aria-label="关闭样本库">×</button></div>
+        <p class="fine">选好之后再加载或下载，选择本身不会下载文件。</p>
+        <label class="field" for="sample-select">已测试结构</label>
+        <select id="sample-select" disabled><option value="">选择结构文件…</option></select>
+        <div class="button-row">
+          <button id="sample-open" popovertarget="sample-menu" popovertargetaction="hide" type="button" class="solid" disabled>加载样本</button>
+          <a id="sample-download" class="button" hidden>下载文件</a>
+        </div>
+        <h3>内置晶体 · 无需下载</h3>
+        <div class="sample-presets">
+          <button id="demo" popovertarget="sample-menu" popovertargetaction="hide" disabled>LiFePO₄ <small>单胞</small></button>
+          <button id="repeat-8" popovertarget="sample-menu" popovertargetaction="hide" disabled>8³ <small>复制</small></button>
+          <button id="repeat-71" popovertarget="sample-menu" popovertargetaction="hide" disabled>71³ <small>千万级</small></button>
+        </div>
+        <a class="fine" href="./samples/ATTRIBUTION.md">来源与许可 ↗</a>
+      </div>
     </nav>
+    <div class="app-meta"><span class="local-only">本地处理</span><span class="engine-tag">WebGPU</span></div>
   </header>
-  <main>
-    <section aria-label="三维视图">
+  <main class="workbench">
+    <section class="viewport" aria-label="三维视图">
       <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消移动或取消选中。"></canvas>
+      <div class="drop-hint" aria-hidden="true"><strong>松开以打开结构</strong><span>XYZ · ExtXYZ · MOL · SDF</span></div>
+      <div class="view-badge" aria-hidden="true"><i></i> 三维视图</div>
+      <div class="viewport-tools" aria-label="视图操作">
+        <button id="reset" type="button" disabled title="重置 / 适应完整范围" aria-label="适应完整结构">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4m0 8v4h-4m-8 0H4v-4m8-7v6m-3-3h6"/></svg><span>适应全景</span>
+        </button>
+        <button popovertarget="view-help" title="视图操作说明" aria-label="视图操作说明">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 9a2.6 2.6 0 1 1 4.4 1.9c-1.3 1-1.9 1.4-1.9 2.6m0 2.7v.1"/><circle cx="12" cy="12" r="9"/></svg><span>操作指南</span>
+        </button>
+      </div>
+      <div id="view-help" class="flyout help-sheet" popover>
+        <h2>视图操作</h2>
+        <dl class="gesture-guide">
+          <dt>旋转</dt><dd>拖动 / 方向键</dd>
+          <dt>平移</dt><dd><kbd>Shift</kbd> + 拖动</dd>
+          <dt>缩放</dt><dd>滚轮 / <kbd>+</kbd> <kbd>−</kbd></dd>
+          <dt>查看坐标</dt><dd>点选原子</dd>
+          <dt>取消选择或移动</dt><dd><kbd>Esc</kbd>（画布聚焦时）</dd>
+        </dl>
+      </div>
       <output id="fps-hud" aria-live="off" hidden title="每秒提交给浏览器的绘制帧数。静止时按需绘制，读数会降到 0；不代表显示器刷新率。"></output>
-      <p class="hint">拖动旋转 · Shift + 拖动平移 · 滚轮缩放 · 点击原子查看坐标</p>
-    </section>
-    <aside aria-label="结构信息">
-      <h1 id="structure">结构查看器</h1>
-      <p id="selection" aria-live="polite">未选中原子</p>
-      <div id="timeline" hidden>
+      <div id="timeline" class="timeline" hidden>
         <button id="trajectory-play" type="button" disabled>播放</button>
-        <label>跳帧 <input id="trajectory-slider" type="range" min="0" max="0" value="0" disabled></label>
+        <label class="seek">跳帧 <input id="trajectory-slider" type="range" min="0" max="0" value="0" disabled></label>
         <p id="trajectory-label" aria-live="polite"></p>
       </div>
-      <fieldset>
-        <legend>测试结构</legend>
-        <label for="sample-select">从站点选择样本</label>
-        <select id="sample-select" disabled><option value="">请选择</option></select>
-        <button id="sample-open" type="button" disabled>加载样本</button>
-        <a id="sample-download" hidden>下载文件</a>
-        <a href="./samples/ATTRIBUTION.md">来源与许可</a>
-      </fieldset>
+      <p class="hint" aria-hidden="true">拖动旋转 <span></span> Shift + 拖动平移 <span></span> 滚轮缩放 <span class="drop-caption">· 也可拖入结构文件</span></p>
+    </section>
+    <aside class="inspector" aria-label="结构检查器">
+      <details id="inspector" open>
+        <summary class="inspector-heading">检查器<span>INSPECTOR</span></summary>
+        <div class="inspector-content">
+          <div class="scene-summary">
+            <p class="eyebrow">当前结构</p>
+            <h1 id="structure">结构查看器</h1>
+            <div class="selection-card">
+              <p class="eyebrow">选中原子</p>
+              <p id="selection" aria-live="polite">未选中原子</p>
+            </div>
+          </div>
+          <details class="inspector-card" id="display-panel" open>
+            <summary>显示 <span>VIEW</span></summary>
+            <div class="card-body">
+      <label class="control-row"><input id="bonds" type="checkbox" disabled> 显示原子键</label>
+      <!-- feature:bond-inference -->
+      <label class="control-row"><input id="bond-inference" type="checkbox" checked disabled> 推断没有自带键的结构</label>
+      <label class="control-row">推断模式 <select id="bond-mode" disabled>
+        <option value="auto">自动</option>
+        <option value="molecular">分子 · 按价态约束</option>
+        <option value="coordination">晶体 · 按距离显示配位</option>
+      </select></label>
+      <!-- end-feature:bond-inference -->
+      <p class="fine" id="bond-status" role="status">距离推断，不代表键级。</p>
+              <label class="control-row"><input id="fps-switch" type="checkbox" aria-controls="fps-hud" disabled> 显示 FPS</label>
+            </div>
+          </details>
       <!-- feature:charge-density -->
-      <details id="density-panel" open>
-        <summary>电荷密度 · CHGCAR</summary>
+      <details id="density-panel" class="inspector-card">
+        <summary>电荷密度 <span>CHGCAR</span></summary>
         <div class="density-body">
-          <label class="density-file">打开本地 CHGCAR
-            <input id="density-file" type="file" disabled>
-          </label>
+          <label class="file-action button">打开 CHGCAR<input id="density-file" type="file" aria-label="打开本地 CHGCAR" disabled></label>
           <div class="density-sample">
             <button id="density-sample" type="button" disabled>加载硅样本</button>
             <a href="/atom-3d/sample-data/v1/CHGCAR-pyrho-Si.vasp" download>下载样本</a>
@@ -71,8 +140,9 @@
         </div>
       </details>
       <!-- end-feature:charge-density -->
-      <details id="editor">
-        <summary>编辑与导出（单帧 XYZ / ExtXYZ）</summary>
+      <details id="editor" class="inspector-card">
+        <summary>编辑与导出 <span>XYZ</span></summary>
+        <div class="card-body">
         <p class="fine" id="edit-status" role="status">支持已完整加载、最多 10 万原子的单帧基础 XYZ；部分本地 ExtXYZ 支持保真编辑。</p>
         <fieldset id="edit-controls" disabled>
           <legend>修改结构</legend>
@@ -82,39 +152,38 @@
             <strong>选中原子</strong>
             <label>元素 <input id="edit-element" type="text" maxlength="2" autocomplete="off"></label>
             <label>X Y Z（Å） <input id="edit-position" type="text" autocomplete="off" placeholder="例如 1.25 0 -2"></label>
-            <button id="edit-apply" type="button" disabled>应用到选中原子</button>
-            <button id="edit-add" type="button">按上方元素和坐标添加</button>
-            <button id="edit-delete" type="button" disabled>删除选中原子</button>
+            <div class="button-row">
+              <button id="edit-apply" type="button" disabled>应用</button>
+              <button id="edit-add" type="button">添加</button>
+              <button id="edit-delete" class="danger" type="button" disabled>删除</button>
+            </div>
           </div>
-          <div class="edit-group" id="edit-batch-group">
-            <strong>按元素批量</strong>
+          <details class="edit-group batch" id="edit-batch-group">
+            <summary>按元素批量编辑</summary>
+            <div class="batch-body">
             <label>匹配元素 <input id="edit-match" type="text" maxlength="2" autocomplete="off"></label>
             <label>替换为（可空） <input id="edit-replace" type="text" maxlength="2" autocomplete="off"></label>
             <label>ΔX ΔY ΔZ（Å） <input id="edit-offset" type="text" value="0 0 0" autocomplete="off"></label>
             <button id="edit-batch" type="button">应用到全部匹配原子</button>
-            <button id="edit-batch-delete" type="button">删除全部匹配原子</button>
-          </div>
+            <button id="edit-batch-delete" class="danger" type="button">删除全部匹配原子</button>
+            </div>
+          </details>
           <div class="edit-actions">
             <button id="edit-undo" type="button" disabled>撤销</button>
             <button id="edit-redo" type="button" disabled>重做</button>
-            <button id="edit-export" type="button">导出 XYZ</button>
+            <button id="edit-export" class="solid" type="button">导出 XYZ</button>
           </div>
         </fieldset>
+        </div>
       </details>
-      <label><input id="bonds" type="checkbox" disabled> 显示原子键</label>
-      <!-- feature:bond-inference -->
-      <label><input id="bond-inference" type="checkbox" checked disabled> 推断没有自带键的结构</label>
-      <label>推断模式 <select id="bond-mode" disabled>
-        <option value="auto">自动</option>
-        <option value="molecular">分子 · 按价态约束</option>
-        <option value="coordination">晶体 · 按距离显示配位</option>
-      </select></label>
-      <!-- end-feature:bond-inference -->
-      <p class="fine" id="bond-status" role="status">距离推断，不代表键级。</p>
-      <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
-      <p class="fine">本地分块读取单帧 XYZ / ExtXYZ，不上传文件。大结构按视口采样。内置晶体可虚拟复制；点选显示源原子编号、晶胞偏移和 Å 坐标。</p>
+        </div>
+      </details>
     </aside>
   </main>
+  <footer class="statusbar">
+    <span class="status-light" aria-hidden="true"></span><p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
+    <span class="system-label">Rust / WASM · LOCAL</span>
+  </footer>
   <script type="module">
     try {
       const { default: init, start } = await import('./pkg/atom3d.js');

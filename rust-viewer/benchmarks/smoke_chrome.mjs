@@ -1,5 +1,7 @@
 // Isolated Chrome/WebGPU smoke with real file picker input via DevTools.
 // Usage: node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell [10M.xyz]
+// ATOM3D_WORKBENCH_UI=1 checks real workbench controls; ATOM3D_UI_MOBILE=1 uses a narrow viewport.
+// Optional ATOM3D_UI_SCREENSHOTS is an existing local directory; SwiftShader may present a blank canvas in CDP captures.
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
@@ -204,6 +206,114 @@ try {
   await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
   if (probeSource) await js(probeSource);
   assert.match(await js('document.querySelector("#structure").textContent'), /28/);
+  if (process.env.ATOM3D_WORKBENCH_UI === '1') {
+    const screenshotDir = process.env.ATOM3D_UI_SCREENSHOTS;
+    const screenshot = async name => {
+      if (!screenshotDir) return;
+      await sleep(650); // Allow resize, WebGPU submit and compositing before capture.
+      const { data } = await send('Page.captureScreenshot', { format: 'png' });
+      await writeFile(join(screenshotDir, name + '.png'), Buffer.from(data, 'base64'));
+    };
+    const click = async selector => {
+      const rect = await js(`(() => {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        const {x,y,width,height} = node.getBoundingClientRect();
+        const target = document.elementFromPoint(x + width / 2, y + height / 2);
+        if (!width || !height || !target || !node.contains(target)) throw Error('not clickable: ' + node.outerHTML);
+        return {x:x+width/2,y:y+height/2};
+      })()`);
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...rect });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...rect });
+    };
+    const mobile = process.env.ATOM3D_UI_MOBILE === '1';
+    const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+    await send('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: false });
+    await poll(`innerWidth === ${viewport.width} && ${canvas}.width > 300`);
+    const widths = await js('({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth})');
+    assert.equal(widths.scroll, widths.client, 'horizontal overflow: ' + JSON.stringify(widths));
+    if (!mobile) {
+      assert((await js(canvas + '.getBoundingClientRect().width / innerWidth')) > .75);
+      assert((await js(canvas + '.getBoundingClientRect().height / innerHeight')) > .8);
+    }
+    await screenshot(mobile ? 'mobile' : 'desktop');
+
+    await click('button[popovertarget="sample-menu"]:not([popovertargetaction])');
+    await poll('document.querySelector("#sample-menu").matches(":popover-open")');
+    const count = await js('document.querySelector("#sample-select").options.length - 1');
+    assert(count >= 21, 'test structure catalog disappeared');
+    assert.equal(await js('document.querySelector("#sample-open").disabled'), true);
+    const fetchesBeforeChoice = services.length;
+    await js(`(() => {
+      const s = document.querySelector('#sample-select');
+      s.selectedIndex = 1;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await poll('!document.querySelector("#sample-download").hidden && !document.querySelector("#sample-open").disabled');
+    assert.equal(services.length, fetchesBeforeChoice, 'choosing an entry must not start a download');
+    await screenshot(mobile ? 'mobile-samples' : 'desktop-samples');
+    await click('#demo');
+    await poll('!document.querySelector("#sample-menu").matches(":popover-open")');
+    await click('button[popovertarget="open-menu"]');
+    await poll('document.querySelector("#open-menu").matches(":popover-open")');
+    assert.equal(await js('document.querySelector("#trajectory-file").disabled'), false);
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await poll('!document.querySelector("#open-menu").matches(":popover-open")');
+    await click('#reset');
+
+    if (!mobile) {
+      const start = await js(canvas + '.getBoundingClientRect().width');
+      await click('.inspector-heading');
+      await poll('!document.querySelector("#inspector").open');
+      assert((await js(canvas + '.getBoundingClientRect().width')) > start + 175);
+      await click('.inspector-heading');
+      await poll('document.querySelector("#inspector").open');
+      await click('#fps-switch');
+      await poll('!document.querySelector("#fps-hud").hidden');
+      await click('#fps-switch');
+      await poll('document.querySelector("#fps-hud").hidden');
+      assert.equal(await js('document.querySelector("#editor").open'), false);
+      await click('#editor summary');
+      await poll('document.querySelector("#editor").open');
+      assert.equal(await js('document.documentElement.scrollHeight === innerHeight'), true, 'the desktop inspector should scroll independently');
+
+    }
+
+    const drop = async (files, expectPreview = true) => {
+      const result = await js(`(() => {
+        const canvas = document.querySelector('#scene'), dataTransfer = new DataTransfer();
+        for (const name of ${JSON.stringify(files)}) {
+          dataTransfer.items.add(new File(['1\\nWorkbench drop\\nC 0 0 0\\n'], name));
+        }
+        const cancels = type => !canvas.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+        const dragAccepted = cancels('dragover');
+        const hover = canvas.hasAttribute('data-file-hover');
+        const dropAccepted = cancels('drop');
+        const cleared = !canvas.hasAttribute('data-file-hover');
+        return [dragAccepted, hover, dropAccepted, cleared];
+      })()`);
+      assert.deepEqual(result, expectPreview ? [true,true,true,true] : [false,false,false,true]);
+    };
+    await drop(['structure.cif']);
+    await poll('document.querySelector("#status").textContent.includes("这里接受")');
+    await drop(['first.xyz', 'second.xyz']);
+    await poll('document.querySelector("#status").textContent.includes("一次拖入一个")');
+    await drop(['workbench.xyz']);
+    await poll(state('importState') + ' === "complete" && ' + state('importParsed') + ' === "1"');
+    assert.match(await js('document.querySelector("#structure").textContent'), /workbench\.xyz/);
+    if (!mobile && screenshotDir) {
+      await screenshot('desktop-editor');
+    }
+    if (screenshotDir && process.env.ATOM3D_DENSITY_FILE) {
+      await choose(resolve(process.env.ATOM3D_DENSITY_FILE), '#density-file');
+      await poll(state('densityState') + ' === "ready"');
+      await js('document.querySelector("#density-panel").open = true; document.querySelector("#editor").open = false');
+      await screenshot('desktop-density');
+    }
+    assert(services.every(x => x.startsWith(origin + '/')), 'unexpected off-origin request');
+    assert.equal(unexpected.length, 0, unexpected.join('\n'));
+    console.log(JSON.stringify({ workbenchUi: 'passed', viewport, samples: count }));
+  }
   const adapterInfo = "(async()=>{const a=await navigator.gpu.requestAdapter();return a&&{vendor:a.info.vendor,architecture:a.info.architecture,description:a.info.description,device:a.info.device,fallback:a.info.isFallbackAdapter}})()";
   let adapter;
   for (let i = 0; i < 10 && !adapter; i++) {
@@ -1891,6 +2001,10 @@ try {
     console.log(JSON.stringify({fpsHud:{active:measured,idle:0,hiddenAfterToggle:true}}));
   }
 
+  if (!(await js('document.querySelector("#structure").textContent.includes("exact-one")'))) {
+    await choose(single);
+    await poll(state('importState') + ' === "complete" && document.querySelector("#structure").textContent.includes("exact-one")');
+  }
   const truncated = join(root, 'bad.xyz');
   await writeFile(truncated, '4\ntruncated\nH 0 0 0\n');
   await choose(truncated);

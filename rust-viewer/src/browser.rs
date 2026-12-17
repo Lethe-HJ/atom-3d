@@ -6,8 +6,8 @@ use std::{
 };
 use wasm_bindgen::{prelude::*, JsCast};
 use web_sys::{
-    Blob, Document, Element, Event, HtmlAnchorElement, HtmlCanvasElement, HtmlInputElement,
-    KeyboardEvent, PointerEvent, ResizeObserver, Url, WheelEvent, Window,
+    Blob, Document, DragEvent, Element, Event, File, HtmlAnchorElement, HtmlCanvasElement,
+    HtmlInputElement, KeyboardEvent, PointerEvent, ResizeObserver, Url, WheelEvent, Window,
 };
 
 use crate::{
@@ -1639,6 +1639,30 @@ fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValu
     Ok(())
 }
 
+fn open_structure(state: &State, file: File) {
+    if !(0.0 < file.size() && file.size() <= MAX_FILE_BYTES) {
+        state
+            .borrow()
+            .set_status("结构文件必须非空且不超过 2 GiB。");
+        return;
+    }
+    let name = file.name().to_ascii_lowercase();
+    let extended = name.ends_with(".extxyz");
+    let molfile = name.ends_with(".sdf") || name.ends_with(".mol");
+    let request = Object::new();
+    if set_field(&request, "extended", extended.into()).is_ok()
+        && set_field(
+            &request,
+            "kind",
+            if molfile { "molfile" } else { "open" }.into(),
+        )
+        .is_ok()
+        && set_field(&request, "file", file.clone().into()).is_ok()
+    {
+        start_worker(state, &request, file.name(), None);
+    }
+}
+
 fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
     let listener = input.clone();
     let state = state.clone();
@@ -1647,26 +1671,59 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
             return;
         };
         listener.set_value("");
-        if !(0.0 < file.size() && file.size() <= MAX_FILE_BYTES) {
-            state
-                .borrow()
-                .set_status("支持非空、至多 2 GiB 的本地单帧 XYZ 文件。");
+        open_structure(&state, file);
+    })
+}
+
+fn bind_viewport_drop(state: &State, canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
+    let hover = canvas.clone();
+    listen(canvas, "dragover", move |event: DragEvent| {
+        if let Some(data) = event.data_transfer() {
+            if data
+                .types()
+                .iter()
+                .any(|kind| kind.as_string().as_deref() == Some("Files"))
+            {
+                event.prevent_default();
+                data.set_drop_effect("copy");
+                if !hover.has_attribute("data-file-hover") {
+                    let _ = hover.set_attribute("data-file-hover", "");
+                }
+            }
+        }
+    })?;
+    let hover = canvas.clone();
+    listen(canvas, "dragleave", move |_: DragEvent| {
+        let _ = hover.remove_attribute("data-file-hover");
+    })?;
+    let hover = canvas.clone();
+    let state = state.clone();
+    listen(canvas, "drop", move |event: DragEvent| {
+        let _ = hover.remove_attribute("data-file-hover");
+        let Some(files) = event.data_transfer().and_then(|data| data.files()) else {
+            return;
+        };
+        if files.length() == 0 {
             return;
         }
-        let request = Object::new();
+        event.prevent_default();
+        if files.length() != 1 {
+            state.borrow().set_status("请一次拖入一个结构文件。");
+            return;
+        }
+        let Some(file) = files.get(0) else {
+            return;
+        };
         let name = file.name().to_ascii_lowercase();
-        let extended = name.ends_with(".extxyz");
-        let molfile = name.ends_with(".sdf") || name.ends_with(".mol");
-        if Reflect::set(&request, &"extended".into(), &extended.into()).is_ok()
-            && set_field(
-                &request,
-                "kind",
-                if molfile { "molfile" } else { "open" }.into(),
-            )
-            .is_ok()
-            && Reflect::set(&request, &"file".into(), &file).is_ok()
+        if [".xyz", ".extxyz", ".mol", ".sdf"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
         {
-            start_worker(&state, &request, file.name(), None);
+            open_structure(&state, file);
+        } else {
+            state
+                .borrow()
+                .set_status("这里接受单帧 XYZ、ExtXYZ、MOL 或 SDF；轨迹请使用顶部打开菜单。");
         }
     })
 }
@@ -2010,6 +2067,7 @@ pub async fn start() -> Result<(), JsValue> {
     })?;
     feature_browser::bind(&state, &document)?;
     bind_file(&state, input.clone())?;
+    bind_viewport_drop(&state, &canvas)?;
     bind_samples(&state, &document)?;
     bind_trajectory(
         &state,
