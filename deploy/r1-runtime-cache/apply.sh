@@ -45,7 +45,9 @@ PY
 # Validate off-path in a throwaway read-only container of the same image.
 # No ports or network; reuse the mounted site and certs without writing to them.
 image=$(docker inspect --format '{{.Image}}' "$container")
-docker run --rm --pull never --read-only --network none --volumes-from "$container:ro" \
+container_user=$(docker inspect --format '{{.Config.User}}' "$container")
+test -n "$container_user"
+docker run --rm --pull never --read-only --network none --user "$container_user" --volumes-from "$container:ro" \
   --tmpfs /tmp:rw,nosuid,noexec,size=24m,mode=1777 \
   --mount "type=bind,source=$work/new,destination=$candidate,readonly" \
   --entrypoint /usr/sbin/nginx "$image" -t -c "$candidate"
