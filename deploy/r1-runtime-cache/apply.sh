@@ -7,7 +7,7 @@ slug=${3:?immutable version slug}
 case "$slug" in ''|*[!a-zA-Z0-9-]*) exit 2;; esac
 umask 077
 work=$(mktemp -d)
-candidate=/etc/nginx/.atom3d-nginx-verify-$$.conf
+candidate=/etc/nginx/atom3d-nginx-preflight.conf
 backup="$cfg.before-cache-$slug"
 modified=0
 cleanup() {
@@ -17,7 +17,6 @@ cleanup() {
     cat "$backup" > "$cfg"
     docker exec "$container" nginx -s reload || true
   fi
-  docker exec "$container" rm -f "$candidate" >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$code"
 }
@@ -43,8 +42,13 @@ block=route+'''
 '''
 Path(dst).write_text(s.replace(anchor,block+anchor,1))
 PY
-docker cp "$work/new" "$container:$candidate"
-docker exec "$container" nginx -t -c "$candidate"
+# Validate off-path in a throwaway read-only container of the same image.
+# No ports or network; reuse the mounted site and certs without writing to them.
+image=$(docker inspect --format '{{.Image}}' "$container")
+docker run --rm --pull never --read-only --network none --volumes-from "$container:ro" \
+  --tmpfs /tmp:rw,nosuid,noexec,size=24m,mode=1777 \
+  --mount "type=bind,source=$work/new,destination=$candidate,readonly" \
+  --entrypoint /usr/sbin/nginx "$image" -t -c "$candidate"
 cmp -s "$cfg" "$work/original"
 test ! -e "$backup"
 cp -p "$cfg" "$backup"
