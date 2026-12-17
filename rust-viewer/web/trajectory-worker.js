@@ -1,5 +1,5 @@
 // Browser I/O and request glue; frame indexing, parsing and sampling stay in WASM.
-import init, { StreamingXyz, TrajectoryIndexer } from './pkg/atom3d.js';
+import init, { BondSnapshot, StreamingXyz, TrajectoryIndexer } from './pkg/atom3d.js';
 
 // One compact copy during the already-required sequential scan. On macOS,
 // many small seeks through Blob slices can be costlier than the decoder.
@@ -16,6 +16,7 @@ const yieldTasks = () => new Promise(resolve => setTimeout(resolve, 0));
 
 let source, index, extended, pending, active, displayed, sourceBytes, stopped = false;
 let indexedBytes = 0;
+let bondCache;
 let cacheAtoms = 0, cacheBytes = 0;
 let newest = 0;
 const cache = new Map();
@@ -113,7 +114,15 @@ function select(message) {
   const reply = {
     kind: 'snapshot', generation: message.generation, view: message.view, frame: displayed.frame, row, bytes, fileId: message.fileId,
   };
-  postMessage(reply, [bytes.buffer]);
+  const transfers = [bytes.buffer];
+  if (message.bonds === true) {
+    const begin = performance.now();
+    bondCache ??= new BondSnapshot();
+    reply.bonds = bondCache.infer(bytes, displayed.scene.has_ids());
+    reply.bondMs = performance.now() - begin;
+    transfers.push(reply.bonds.buffer);
+  }
+  postMessage(reply, transfers);
 }
 
 async function pump() {

@@ -1,5 +1,5 @@
 use glam::{DVec3, Vec2};
-use js_sys::{Float64Array, Object, Reflect, Uint8Array};
+use js_sys::{Float64Array, Object, Reflect, Uint32Array, Uint8Array};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -226,6 +226,9 @@ struct App {
     slider: HtmlInputElement,
     play: Element,
     frame_label: Element,
+    bonds_enabled: bool,
+    bond_status: Element,
+    bond_pairs: Vec<[u32; 2]>,
 }
 
 impl App {
@@ -296,7 +299,98 @@ impl App {
         let _ = self.canvas.set_attribute(key, &format!("{ms:.3}"));
     }
 
+    fn clear_bonds(&mut self) {
+        self.bond_pairs.clear();
+        self.gpu.set_bonds(&[]);
+        for key in [
+            "data-bond-count",
+            "data-bond-candidates",
+            "data-bond-truncated",
+            "data-bond-ms",
+        ] {
+            let _ = self.canvas.remove_attribute(key);
+        }
+        self.bond_status
+            .set_text_content(Some(if self.bonds_enabled {
+                "推断键将在结构就绪后计算。"
+            } else {
+                "距离推断，不代表键级。"
+            }));
+    }
+
+    fn upload_bonds(&mut self) {
+        let endpoints: Vec<_> = self
+            .bond_pairs
+            .iter()
+            .filter_map(|&[a, b]| {
+                Some([
+                    *self.display.points.get(a as usize)?,
+                    *self.display.points.get(b as usize)?,
+                ])
+            })
+            .collect();
+        self.gpu.set_bonds(&endpoints);
+    }
+
+    fn accept_bonds(&mut self, message: &JsValue) -> Result<(), String> {
+        let raw = Reflect::get(message, &"bonds".into())
+            .ok()
+            .and_then(|v| v.dyn_into::<Uint32Array>().ok());
+        let Some(raw) = raw.filter(|_| self.bonds_enabled) else {
+            self.clear_bonds();
+            return Ok(());
+        };
+        if !(2..=98_306).contains(&raw.length()) || raw.length() % 2 != 0 {
+            return Err("Worker 成键缓冲大小无效。".into());
+        }
+        let packed = raw.to_vec();
+        let [candidates, truncated, pairs @ ..] = &packed[..] else {
+            unreachable!()
+        };
+        if *truncated > 1
+            || pairs
+                .chunks_exact(2)
+                .any(|pair| pair[0] >= pair[1] || pair[1] as usize >= self.display.points.len())
+        {
+            return Err("Worker 成键端点无效。".into());
+        }
+        self.bond_pairs = pairs.chunks_exact(2).map(|v| [v[0], v[1]]).collect();
+        self.upload_bonds();
+        let count = self.bond_pairs.len();
+        let suffix = if *truncated != 0 {
+            "（达到计算上限）"
+        } else {
+            ""
+        };
+        let limited = self
+            .progressive
+            .as_ref()
+            .is_some_and(|p| p.declared as usize > self.display.points.len());
+        let scope = if limited {
+            "当前绘制的原子之间"
+        } else {
+            "当前结构"
+        };
+        self.bond_status.set_text_content(Some(&format!(
+            "{scope}推断 {count} 条键{suffix}。不自动补周期映像。"
+        )));
+        let _ = self
+            .canvas
+            .set_attribute("data-bond-count", &count.to_string());
+        let _ = self
+            .canvas
+            .set_attribute("data-bond-candidates", &candidates.to_string());
+        let _ = self
+            .canvas
+            .set_attribute("data-bond-truncated", &truncated.to_string());
+        if let Some(ms) = nonnegative(message, "bondMs") {
+            self.metric("data-bond-ms", ms);
+        }
+        Ok(())
+    }
+
     fn replace_model(&mut self, name: &str, structure: Structure) {
+        self.clear_bonds();
         let display = DisplayModel::new(&structure);
         self.gpu.set_model(&structure, &display);
         let cell = if structure.cell.is_some() {
@@ -364,6 +458,7 @@ impl App {
     }
 
     fn begin_import(&mut self, filename: String, periodic: Option<ReplicaGrid>) {
+        self.clear_bonds();
         self.backup = Some(Backup {
             structure: self.structure.clone(),
             display: self.display.clone(),
@@ -404,6 +499,7 @@ impl App {
     }
 
     fn abandon_partial(&mut self) {
+        self.clear_bonds();
         self.progressive = None;
         self.trajectory = None;
         self.sync_timeline();
@@ -447,6 +543,7 @@ impl App {
                 }
             }
         }
+        self.upload_bonds();
         self.camera_changed();
     }
 
@@ -542,6 +639,7 @@ impl App {
         load.sequence = load.sequence.wrapping_add(1);
         Reflect::set(&request, &"kind".into(), &"view".into())?;
         Reflect::set(&request, &"params".into(), &params)?;
+        set_field(&request, "bonds", (self.bonds_enabled && load.done).into())?;
         if let Some(t) = &self.trajectory {
             set_field(&request, "generation", t.generation.into())?;
             set_field(&request, "view", load.sequence.into())?;
@@ -762,6 +860,8 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 ("kind", "snapshot".into()),
                 ("seq", view.into()),
                 ("bytes", get("bytes")),
+                ("bonds", get("bonds")),
+                ("bondMs", get("bondMs")),
             ] {
                 set_field(&snapshot, k, value).map_err(|_| invalid())?;
             }
@@ -947,6 +1047,10 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             }
             if let Some(ms) = nonnegative(message, "sampleMs") {
                 app.metric("data-import-sample-ms", ms);
+            }
+            if let Err(error) = app.accept_bonds(message) {
+                app.clear_bonds();
+                app.bond_status.set_text_content(Some(&error));
             }
             app.inform_progress();
             Ok(())
@@ -1161,6 +1265,34 @@ fn bind_trajectory(
     Ok(())
 }
 
+fn launch_crystal(state: &State) {
+    let request = Object::new();
+    if set_field(&request, "kind", "crystal".into()).is_ok() {
+        start_worker(state, &request, "LiFePO₄".into(), None);
+    }
+}
+
+fn bind_bonds(state: &State, control: HtmlInputElement) -> Result<(), JsValue> {
+    let s = state.clone();
+    let input = control.clone();
+    listen(&control, "change", move |_: Event| {
+        let mut app = s.borrow_mut();
+        app.bonds_enabled = input.checked();
+        if !app.bonds_enabled {
+            app.clear_bonds();
+        }
+        let use_builtin = app.bonds_enabled && app.import.is_none();
+        app.camera_changed();
+        drop(app);
+        if use_builtin {
+            launch_crystal(&s);
+        }
+        schedule(&s);
+    })?;
+    control.set_disabled(false);
+    Ok(())
+}
+
 fn bind_periodic(state: &State, button: &Element, repeat: u32) -> Result<(), JsValue> {
     let s = state.clone();
     listen(button, "click", move |_: Event| {
@@ -1234,6 +1366,9 @@ pub async fn start() -> Result<(), JsValue> {
         slider: slider.clone(),
         play: play.clone(),
         frame_label: required::<Element>(&document, "trajectory-label")?,
+        bonds_enabled: false,
+        bond_status: required::<Element>(&document, "bond-status")?,
+        bond_pairs: Vec::new(),
     }));
     {
         let mut app = state.borrow_mut();
@@ -1252,6 +1387,7 @@ pub async fn start() -> Result<(), JsValue> {
     }
 
     bind_file(&state, input.clone())?;
+    bind_bonds(&state, required::<HtmlInputElement>(&document, "bonds")?)?;
     bind_trajectory(
         &state,
         required::<HtmlInputElement>(&document, "trajectory-file")?,
@@ -1271,6 +1407,10 @@ pub async fn start() -> Result<(), JsValue> {
     })?;
     let s = state.clone();
     listen(&demo, "click", move |_: Event| {
+        if s.borrow().bonds_enabled {
+            launch_crystal(&s);
+            return;
+        }
         let mut app = s.borrow_mut();
         cancel_import(&mut app);
         app.abandon_partial();

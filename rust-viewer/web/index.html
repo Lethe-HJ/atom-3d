@@ -9,7 +9,7 @@
 </head>
 <body>
   <header>
-    <div><span class="mark">atom-3d</span><span class="tag">M1 · WebGPU</span></div>
+    <div><span class="mark">atom-3d</span><span class="tag">M3 · WebGPU</span></div>
     <nav aria-label="结构操作">
       <label class="open">打开 XYZ / ExtXYZ <input id="file" type="file" accept=".xyz,.extxyz" disabled></label>
       <label class="open">打开轨迹 <input id="trajectory-file" type="file" accept=".xyz,.extxyz" disabled></label>
@@ -32,6 +32,8 @@
         <label>跳帧 <input id="trajectory-slider" type="range" min="0" max="0" value="0" disabled></label>
         <p id="trajectory-label" aria-live="polite"></p>
       </div>
+      <label><input id="bonds" type="checkbox" disabled> 显示推断键</label>
+      <p class="fine" id="bond-status" role="status">距离推断，不代表键级。</p>
       <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
       <p class="fine">本地分块读取单帧 XYZ / ExtXYZ，不上传文件。大结构按视口采样。内置晶体可虚拟复制；点选显示源原子编号、晶胞偏移和 Å 坐标。</p>
     </aside>

@@ -206,6 +206,15 @@ impl PeriodicCrystal {
         self.source.len() as u32
     }
 
+    pub fn lattice(&self) -> Box<[f64]> {
+        self.model()
+            .cell()
+            .basis()
+            .into_iter()
+            .flat_map(|v| v.to_array())
+            .collect()
+    }
+
     pub fn declared(&self) -> u32 {
         self.model().atom_count() as u32
     }
@@ -315,4 +324,70 @@ pub(crate) fn decode_snapshot(bytes: &[u8], has_ids: bool) -> Result<ViewSnapsho
         rows,
         explicit_ids,
     })
+}
+
+/// Staged entirely inside the Worker. Recent geometry is reused when camera
+/// motion leaves the visible sample unchanged. This cache is bounded by LOD.
+#[wasm_bindgen]
+pub struct BondSnapshot {
+    atoms: Vec<crate::bonds::BondAtom>,
+    packet: Vec<u32>,
+}
+
+#[wasm_bindgen]
+impl BondSnapshot {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            atoms: Vec::new(),
+            packet: Vec::new(),
+        }
+    }
+
+    pub fn infer(&mut self, bytes: &[u8], has_ids: bool) -> Result<Box<[u32]>, JsValue> {
+        use crate::bonds::{infer_bonds, BondAtom, BondLimits};
+        let width = record_size(has_ids);
+        if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
+            return Err(JsValue::from_str("成键坐标缓冲无效。"));
+        }
+        let atoms = bytes
+            .chunks_exact(width)
+            .map(|row| {
+                let point = DVec3::from_array(std::array::from_fn(|i| {
+                    let at = 4 + i * 8;
+                    f64::from_le_bytes(row[at..at + 8].try_into().unwrap())
+                }));
+                let element = Element::from_index(row[28])
+                    .filter(|_| point.is_finite())
+                    .ok_or("成键元素或坐标无效。")?;
+                Ok(BondAtom { point, element })
+            })
+            .collect::<Result<Vec<_>, &str>>()
+            .map_err(JsValue::from_str)?;
+        if !self.packet.is_empty()
+            && atoms.len() == self.atoms.len()
+            && atoms
+                .iter()
+                .zip(&self.atoms)
+                .all(|(a, b)| a.point == b.point && a.element == b.element)
+        {
+            return Ok(self.packet.clone().into_boxed_slice());
+        }
+        let result = infer_bonds(
+            &atoms,
+            BondLimits {
+                max_atoms: SNAPSHOT_BUDGET,
+                max_candidate_pairs: 1_500_000,
+                max_bonds: 49_152,
+            },
+        );
+        self.atoms = atoms;
+        self.packet.clear();
+        self.packet.push(result.candidate_pairs);
+        self.packet.push(u32::from(result.truncated));
+        for edge in result.pairs {
+            self.packet.extend(edge);
+        }
+        Ok(self.packet.clone().into_boxed_slice())
+    }
 }

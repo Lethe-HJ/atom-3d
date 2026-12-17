@@ -1,4 +1,5 @@
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -29,6 +30,10 @@ struct Instance {
 const ATOM_LAYOUT: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
 const CELL_LAYOUT: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+const BOND_LAYOUT: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+// 24 bytes per pair, at most 1.5 MiB live data (2 MiB rounded allocation).
+const MAX_DRAW_BONDS: usize = 65_536;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
 pub struct Gpu {
@@ -39,8 +44,13 @@ pub struct Gpu {
     depth: wgpu::TextureView,
     atoms: wgpu::RenderPipeline,
     cell: wgpu::RenderPipeline,
+    bonds: wgpu::RenderPipeline,
     atom_vertices: Option<wgpu::Buffer>,
     cell_vertices: Option<wgpu::Buffer>,
+    bond_vertices: Option<wgpu::Buffer>,
+    bond_count: u32,
+    bond_capacity: u64,
+    bond_staging: Vec<[[f32; 3]; 2]>,
     atom_count: u32,
     atom_capacity: u64,
     cell_count: u32,
@@ -129,7 +139,7 @@ impl Gpu {
         });
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("atoms and crystal cell"),
+            label: Some("atoms, bonds and crystal cell"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
         });
         let create_pipeline =
@@ -187,6 +197,17 @@ impl Gpu {
             }],
             wgpu::PrimitiveTopology::LineList,
         );
+        let bonds = create_pipeline(
+            "bond impostors",
+            "bonds_vs",
+            "bonds_fs",
+            &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<[[f32; 3]; 2]>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &BOND_LAYOUT,
+            }],
+            wgpu::PrimitiveTopology::TriangleList,
+        );
         if let Some(error) = device.pop_error_scope().await {
             return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
         }
@@ -198,8 +219,13 @@ impl Gpu {
             depth,
             atoms,
             cell,
+            bonds,
             atom_vertices: None,
             cell_vertices: None,
+            bond_vertices: None,
+            bond_count: 0,
+            bond_capacity: 0,
+            bond_staging: Vec::new(),
             atom_count: 0,
             atom_capacity: 0,
             cell_count: 0,
@@ -280,6 +306,39 @@ impl Gpu {
         self.cell_vertices = upload("cell lines", bytemuck::cast_slice(&coords));
     }
 
+    /// Replace the visible bonds with worker-selected endpoint pairs in the
+    /// same normalized coordinates as atoms. An empty slice clears the layer
+    /// without allocating or touching the reusable GPU buffer.
+    pub fn set_bonds(&mut self, endpoints: &[[Vec3; 2]]) {
+        self.bond_count = 0;
+        if self.is_lost() || endpoints.is_empty() {
+            return;
+        }
+        self.bond_staging.clear();
+        self.bond_staging
+            .extend(endpoints.iter().take(MAX_DRAW_BONDS).filter_map(|&[a, b]| {
+                (a.is_finite() && b.is_finite() && a != b).then(|| [a.to_array(), b.to_array()])
+            }));
+        self.bond_count = self.bond_staging.len() as u32;
+        let bytes: &[u8] = bytemuck::cast_slice(&self.bond_staging);
+        if bytes.is_empty() {
+            return;
+        }
+        let size = bytes.len() as u64;
+        if size > self.bond_capacity {
+            self.bond_capacity = size.next_power_of_two();
+            self.bond_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("bounded bond endpoint preview"),
+                size: self.bond_capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(vertices) = &self.bond_vertices {
+            self.queue.write_buffer(vertices, 0, bytes);
+        }
+    }
+
     pub fn draw(
         &mut self,
         view: &View,
@@ -352,6 +411,11 @@ impl Gpu {
                 pass.set_pipeline(&self.cell);
                 pass.set_vertex_buffer(0, lines.slice(..));
                 pass.draw(0..self.cell_count, 0..1);
+            }
+            if let Some(bonds) = self.bond_vertices.as_ref().filter(|_| self.bond_count != 0) {
+                pass.set_pipeline(&self.bonds);
+                pass.set_vertex_buffer(0, bonds.slice(..));
+                pass.draw(0..6, 0..self.bond_count);
             }
             if let Some(atoms) = self.atom_vertices.as_ref().filter(|_| self.atom_count != 0) {
                 pass.set_pipeline(&self.atoms);

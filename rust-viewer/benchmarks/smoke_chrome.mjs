@@ -475,6 +475,44 @@ try {
     console.log('Trajectory UI: real local file picker, play, back seek and safe no-ID selection verified.');
   }
 
+  if (process.env.ATOM3D_BONDS === '1') {
+    const enabled = 'document.querySelector("#bonds")';
+    await poll('!' + enabled + '.disabled');
+    await js(enabled + '.click()');
+    await js('document.querySelector("#demo").click()');
+    await poll(state('bondCount') + ' > 0');
+    assert.match(await js('document.querySelector("#structure").textContent'), /LiFePO/);
+    const water = join(root, 'water-bonds.xyz');
+    await writeFile(water, '4\nwater plus an isolated hydrogen\nO 0 0 0\nH 0.9572 0 0\nH -0.239 0.927 0\nH 15 15 15\n');
+    await choose(water);
+    await poll(state('importState') + ' === "complete" && ' + state('bondCount') + ' === "2"');
+    assert.equal((await metrics()).bondTruncated, '0');
+    const moved = join(root, 'bonds-two-frames.xyz');
+    await writeFile(moved, '2\nfirst\nC 0 0 0\nC 1.45 0 0\n2\nsecond\nC 0 0 0\nC 8 0 0\n');
+    await choose(moved, '#trajectory-file');
+    await poll(state('trajectoryFrame') + ' === "0" && ' + state('bondCount') + ' === "1" && !document.querySelector("#trajectory-slider").disabled');
+    await js('(()=>{const s=document.querySelector("#trajectory-slider");s.value=1;s.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await poll(state('trajectoryFrame') + ' === "1" && ' + state('bondCount') + ' === "0"');
+    const rows = [];
+    for(let k=0;k<24;k++)for(let j=0;j<32;j++)for(let i=0;i<32;i++)
+      rows.push('C '+(i*1.45).toFixed(2)+' '+j*5+' '+k*5);
+    const carbon = join(root,'carbon-grid.xyz');
+    await writeFile(carbon, '24576\nspaced carbon chains\n'+rows.join('\n')+'\n');
+    await choose(carbon);
+    await poll(state('importState') + ' === "complete" && ' + state('bondCount'));
+    await js('document.querySelector("#reset").click()');
+    await poll(state('bondCount') + ' === "23808"');
+    const bondMetrics = await metrics();
+    assert.equal(bondMetrics.bondTruncated,'0');
+    assert(+bondMetrics.bondCandidates < 12*24576);
+    console.log(JSON.stringify({ workerBonds: {atoms:24576,edges:+bondMetrics.bondCount,candidates:+bondMetrics.bondCandidates,timeMs:+bondMetrics.bondMs, adapter:adapter.vendor}}));
+    await js(enabled+'.click()');
+    await poll('!' + state('bondCount'));
+    await sleep(200);
+    assert.equal((await metrics()).bondCount, undefined, 'stale packet reenabled bonds');
+    console.log('Bonds: built-in, exact water, trajectory switch, 24,576 points, toggle off verified.');
+  }
+
   const single = join(root, 'exact-one.xyz');
   await writeFile(single, '1\r\nsmoke\r\nAu 2.5 -3.125 1.25');
   await choose(single);

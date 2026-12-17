@@ -1,3 +1,4 @@
+pub mod bonds;
 pub mod extxyz;
 pub mod periodic;
 pub mod periodic_preview;

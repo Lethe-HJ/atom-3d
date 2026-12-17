@@ -1,4 +1,4 @@
-import init, { PeriodicCrystal, StreamingXyz } from './pkg/atom3d.js';
+import init, { BondSnapshot, PeriodicCrystal, StreamingXyz } from './pkg/atom3d.js';
 
 const FIRST_BYTES = 64 * 1024;
 const INITIAL_BYTES = 512 * 1024;
@@ -10,6 +10,8 @@ const PARSE_SLOW_MS = 25;
 const yieldToMessages = () => new Promise(resolve => setTimeout(resolve, 0));
 
 let scene;
+let bondCache;
+let extendedSource = false;
 let retainedSource;
 let streamReader;
 let started = false;
@@ -33,6 +35,8 @@ function fail(error) {
   scene?.free();
   scene = undefined;
   retainedSource = undefined;
+  bondCache?.free();
+  bondCache = undefined;
   self.postMessage({ kind: 'error', error: String(error) });
   self.close();
 }
@@ -40,6 +44,7 @@ function fail(error) {
 async function ingest(file, extended) {
   await init();
   scene = new StreamingXyz(extended);
+  extendedSource = extended;
   if (extended) retainedSource = file;
   let read = 0;
   let chunkBytes = INITIAL_BYTES;
@@ -151,7 +156,16 @@ self.onmessage = ({ data }) => {
       const start = performance.now();
       const bytes = scene.snapshot(data.params);
       timings.sampleMs += performance.now() - start;
-      self.postMessage({ kind: 'snapshot', seq: data.seq, bytes, sampleMs: timings.sampleMs }, [bytes.buffer]);
+      const message = { kind: 'snapshot', seq: data.seq, bytes, sampleMs: timings.sampleMs };
+      const transfers = [bytes.buffer];
+      if (data.bonds === true) {
+        const begin = performance.now();
+        bondCache ??= new BondSnapshot();
+        message.bonds = bondCache.infer(bytes, extendedSource && scene.has_ids());
+        message.bondMs = performance.now() - begin;
+        transfers.push(message.bonds.buffer);
+      }
+      self.postMessage(message, transfers);
     } catch (error) {
       fail(error);
     }
@@ -170,14 +184,17 @@ self.onmessage = ({ data }) => {
   if (data.kind === 'open') {
     started = true;
     ingest(data.file, data.extended === true).catch(fail);
-  } else if (data.kind === 'periodic') {
+  } else if (data.kind === 'periodic' || data.kind === 'crystal') {
     started = true;
     (async () => {
       await init();
-      scene = new PeriodicCrystal(data.repeat);
+      scene = new PeriodicCrystal(data.kind === 'crystal' ? 1 : data.repeat);
       self.postMessage({
         kind: 'progress', done: true, parsed: scene.source_count(),
         declared: scene.declared(), bounds: scene.bounds(),
+        metadata: data.kind === 'crystal'
+          ? {lattice: scene.lattice(), pbc: new Uint8Array(), hasIds: false}
+          : undefined,
       });
     })().catch(fail);
   }
