@@ -34,3 +34,6 @@ mod frame_rate;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod runtime;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod render_mesh;

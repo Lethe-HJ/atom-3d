@@ -6,6 +6,7 @@ use std::sync::{
 use web_sys::HtmlCanvasElement;
 
 use crate::{
+    render_mesh::{MeshGeometry, MeshHandle, MeshSlot},
     structure::Structure,
     view::{DisplayModel, View},
 };
@@ -39,20 +40,35 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
 const SAMPLE_COUNTS: [u32; 2] = [1, 4];
 // Bound the temporary MSAA color/depth allocation to roughly 256 MiB at 4K.
-const MAX_DENSITY_MSAA_PIXELS: u64 = 8_388_608;
+const MAX_SHELL_MSAA_PIXELS: u64 = 8_388_608;
 
-const DENSITY_LAYOUT: [wgpu::VertexAttribute; 2] =
+const MESH_LAYOUT: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
 
+#[derive(Default)]
+struct GpuMesh {
+    vertices: Option<wgpu::Buffer>,
+    indices: Option<wgpu::Buffer>,
+    count: u32,
+    staging: Vec<[[f32; 3]; 2]>,
+    opacity: f32,
+}
+
+impl GpuMesh {
+    fn set_opacity(&mut self, opacity: f32) {
+        self.opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+}
+
 pub struct Gpu {
-    density_pipeline: [wgpu::RenderPipeline; 2],
-    density_depth_pipeline: [wgpu::RenderPipeline; 2],
-    density_msaa: Option<(wgpu::TextureView, wgpu::TextureView)>,
-    density_vertices: Option<wgpu::Buffer>,
-    density_indices: Option<wgpu::Buffer>,
-    density_count: u32,
-    density_staging: Vec<[[f32; 3]; 2]>,
-    density_opacity: f32,
+    shell_pipeline: [wgpu::RenderPipeline; 2],
+    shell_depth_pipeline: [wgpu::RenderPipeline; 2],
+    shell_msaa: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    shell: MeshSlot<GpuMesh>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -268,25 +284,25 @@ impl Gpu {
                 samples,
             )
         });
-        let density_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("density surface shader"),
+        let shell_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("nearest shell shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("density.wgsl").into()),
         });
-        let make_density_pipeline = |prepass, sample_count| {
+        let make_shell_pipeline = |prepass, sample_count| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if prepass {
-                    "density nearest depth"
+                    "shell nearest depth"
                 } else {
-                    "density isosurface color"
+                    "shell color"
                 }),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &density_shader,
+                    module: &shell_shader,
                     entry_point: Some("density_vs"),
                     buffers: &[wgpu::VertexBufferLayout {
                         array_stride: 24,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &DENSITY_LAYOUT,
+                        attributes: &MESH_LAYOUT,
                     }],
                     compilation_options: Default::default(),
                 },
@@ -307,7 +323,7 @@ impl Gpu {
                     ..Default::default()
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &density_shader,
+                    module: &shell_shader,
                     entry_point: Some(if prepass {
                         "density_depth_fs"
                     } else {
@@ -328,21 +344,16 @@ impl Gpu {
                 cache: None,
             })
         };
-        let density_pipeline = SAMPLE_COUNTS.map(|samples| make_density_pipeline(false, samples));
-        let density_depth_pipeline =
-            SAMPLE_COUNTS.map(|samples| make_density_pipeline(true, samples));
+        let shell_pipeline = SAMPLE_COUNTS.map(|samples| make_shell_pipeline(false, samples));
+        let shell_depth_pipeline = SAMPLE_COUNTS.map(|samples| make_shell_pipeline(true, samples));
         if let Some(error) = device.pop_error_scope().await {
             return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
         }
         Ok(Self {
-            density_pipeline,
-            density_depth_pipeline,
-            density_msaa: None,
-            density_vertices: None,
-            density_indices: None,
-            density_count: 0,
-            density_staging: Vec::new(),
-            density_opacity: 0.0,
+            shell_pipeline,
+            shell_depth_pipeline,
+            shell_msaa: None,
+            shell: MeshSlot::default(),
             surface,
             device,
             queue,
@@ -386,7 +397,7 @@ impl Gpu {
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
         self.depth = depth_target(&self.device, width, height, 1);
-        self.density_msaa = None;
+        self.shell_msaa = None;
     }
 
     pub fn is_lost(&self) -> bool {
@@ -514,52 +525,47 @@ impl Gpu {
         }
     }
 
-    pub fn clear_density_mesh(&mut self) {
-        self.density_vertices = None;
-        self.density_indices = None;
-        self.density_count = 0;
-        self.density_staging = Vec::new();
+    pub(crate) fn create_nearest_shell(&mut self) -> Option<MeshHandle> {
+        self.shell.insert(GpuMesh::default())
     }
 
-    pub fn set_density_opacity(&mut self, opacity: f32) {
-        self.density_opacity = if opacity.is_finite() {
-            opacity.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+    pub(crate) fn remove_mesh(&mut self, handle: MeshHandle) {
+        self.shell.remove(handle);
     }
 
-    /// Reuse staging and GPU allocations as the isovalue changes.
-    pub fn set_density_mesh(
+    pub(crate) fn set_mesh_opacity(&mut self, handle: MeshHandle, opacity: f32) {
+        if let Some(mesh) = self.shell.get_mut(handle) {
+            mesh.set_opacity(opacity);
+        }
+    }
+
+    /// Update a registered shell, reusing staging and GPU allocations.
+    pub(crate) fn update_mesh(
         &mut self,
-        positions: &[[f32; 3]],
-        normals: &[[f32; 3]],
-        indices: &[u32],
+        handle: MeshHandle,
+        geometry: MeshGeometry<'_>,
         opacity: f32,
     ) -> bool {
-        self.density_count = 0;
-        self.set_density_opacity(opacity);
+        let lost = self.is_lost();
+        let Some(mesh) = self.shell.get_mut(handle) else {
+            return false;
+        };
+        mesh.count = 0;
+        mesh.set_opacity(opacity);
+        let MeshGeometry {
+            positions,
+            normals,
+            indices,
+        } = geometry;
         if indices.is_empty() {
             return true;
         }
         let cap = self.device.limits().max_buffer_size.min(128 * 1024 * 1024);
-        if self.is_lost()
-            || positions.is_empty()
-            || positions.len() != normals.len()
-            || indices.len() % 3 != 0
-            || positions.len() as u64 * 24 > cap
-            || indices.len() as u64 * 4 > cap
-            || indices.iter().any(|&i| i as usize >= positions.len())
-            || positions
-                .iter()
-                .chain(normals)
-                .flatten()
-                .any(|x| !x.is_finite())
-        {
+        if lost || !geometry.fits(cap) {
             return false;
         }
-        self.density_staging.clear();
-        self.density_staging.extend(
+        mesh.staging.clear();
+        mesh.staging.extend(
             positions
                 .iter()
                 .copied()
@@ -577,21 +583,21 @@ impl Gpu {
                 }));
             }
             self.queue
-                .write_buffer(buffer.as_ref().expect("density buffer"), 0, bytes);
+                .write_buffer(buffer.as_ref().expect("mesh buffer"), 0, bytes);
         };
         upload(
-            &mut self.density_vertices,
-            "density vertices",
+            &mut mesh.vertices,
+            "mesh vertices",
             wgpu::BufferUsages::VERTEX,
-            bytemuck::cast_slice(&self.density_staging),
+            bytemuck::cast_slice(&mesh.staging),
         );
         upload(
-            &mut self.density_indices,
-            "density indices",
+            &mut mesh.indices,
+            "mesh indices",
             wgpu::BufferUsages::INDEX,
             bytemuck::cast_slice(indices),
         );
-        self.density_count = indices.len() as u32;
+        mesh.count = indices.len() as u32;
         true
     }
 
@@ -617,24 +623,26 @@ impl Gpu {
         };
         let (view, projection) =
             view.matrices(self.config.width as f32 / self.config.height as f32);
+        let shell = self.shell.active();
+        let opacity = shell.map_or(0., |mesh| mesh.opacity);
         self.queue.write_buffer(
             &self.camera,
             0,
             bytemuck::bytes_of(&Camera {
                 view: view.to_cols_array_2d(),
                 projection: projection.to_cols_array_2d(),
-                params: [radius, self.density_opacity, 0.0, 0.0],
+                params: [radius, opacity, 0.0, 0.0],
                 selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
             }),
         );
         let color = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let draw_density = self.density_opacity > 0.0 && self.density_count > 0;
+        let draw_mesh = shell.filter(|mesh| mesh.opacity > 0.0 && mesh.count > 0);
         let [w, h] = [self.config.width, self.config.height];
-        let aa = draw_density && u64::from(w) * u64::from(h) <= MAX_DENSITY_MSAA_PIXELS;
+        let aa = draw_mesh.is_some() && u64::from(w) * u64::from(h) <= MAX_SHELL_MSAA_PIXELS;
         if aa {
-            self.density_msaa.get_or_insert_with(|| {
+            self.shell_msaa.get_or_insert_with(|| {
                 (
                     texture_target(
                         &self.device,
@@ -642,16 +650,16 @@ impl Gpu {
                         h,
                         SAMPLE_COUNTS[1],
                         self.config.format,
-                        "density MSAA color",
+                        "shell MSAA color",
                     ),
                     depth_target(&self.device, w, h, SAMPLE_COUNTS[1]),
                 )
             });
         } else {
-            self.density_msaa = None;
+            self.shell_msaa = None;
         }
         let mode = usize::from(aa);
-        let (pass_color, pass_depth, resolve) = match &self.density_msaa {
+        let (pass_color, pass_depth, resolve) = match &self.shell_msaa {
             Some((c, d)) => (c, d, Some(&color)),
             None => (&color, &self.depth, None),
         };
@@ -712,21 +720,16 @@ impl Gpu {
                 pass.set_vertex_buffer(0, atoms.slice(..));
                 pass.draw(0..6, 0..self.atom_count);
             }
-            if draw_density {
-                if let (Some(vertices), Some(indices)) =
-                    (&self.density_vertices, &self.density_indices)
-                {
+            if let Some(mesh) = draw_mesh {
+                if let (Some(vertices), Some(indices)) = (&mesh.vertices, &mesh.indices) {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     // Blend only the nearest visible shell against the atom scene.
                     // Without this, transparent back-facing triangles accumulate in
                     // mesh order and show through at grazing angles.
-                    for pipeline in [
-                        &self.density_depth_pipeline[mode],
-                        &self.density_pipeline[mode],
-                    ] {
+                    for pipeline in [&self.shell_depth_pipeline[mode], &self.shell_pipeline[mode]] {
                         pass.set_pipeline(pipeline);
-                        pass.draw_indexed(0..self.density_count, 0, 0..1);
+                        pass.draw_indexed(0..mesh.count, 0, 0..1);
                     }
                 }
             }

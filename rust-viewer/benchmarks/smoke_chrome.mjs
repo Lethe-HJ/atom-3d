@@ -24,8 +24,7 @@ const serverCode = 'from http.server import ThreadingHTTPServer,SimpleHTTPReques
 const remoteUrl = process.env.ATOM3D_TEST_URL;
 const native = process.env.ATOM3D_NATIVE_CHROME === '1';
 // Automation must never activate a test window on the user's desktop.
-const headed = native && process.env.ATOM3D_MANUAL_FOREGROUND === '1';
-if (process.env.ATOM3D_HEADED === '1' && !headed) throw Error('Use headless automation; foreground is manual-only.');
+const surfaceMode = native ? 'native-headless' : 'swiftshader-headless';
 const server = remoteUrl ? null : spawn('python3', ['-u', '-c', serverCode],
   { cwd: fileURLToPath(new URL('../dist/', import.meta.url)), stdio: ['ignore', 'pipe', 'ignore'] });
 const baselineOutput = process.env.ATOM3D_BASELINE_RESULT;
@@ -43,7 +42,7 @@ try {
   const url = remoteUrl || ('http://127.0.0.1:' + String(port).trim() + '/');
   const origin = new URL(url).origin;
   const flags = [
-    ...(!headed ? [native ? '--headless=new' : '--headless'] : []),
+    native ? '--headless=new' : '--headless',
     ...(!native ? ['--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--force-device-scale-factor=1']),
     '--no-first-run', '--remote-debugging-port=0',
     native ? '--window-size=1920,1080' : '--window-size=1280,800',
@@ -113,10 +112,6 @@ try {
   const metrics = () => js('({...'+ canvas + '.dataset})');
 
   await send('Page.enable');
-  if (headed) {
-    await send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:1,mobile:false});
-    await poll('document.visibilityState === "visible" && document.hasFocus()');
-  }
   await send('Runtime.enable');
   await send('Network.enable');
   const beginRss = () => { if (baselineOutput) stopRss = startRssSampler(chrome.pid); };
@@ -214,7 +209,7 @@ try {
   }
   assert(adapter, 'No WebGPU adapter available');
   if (native) assert.equal(adapter.fallback, false, 'selected a fallback adapter');
-  console.log(JSON.stringify({ adapter, mode: headed ? 'foreground candidate' : 'headless' }));
+  console.log(JSON.stringify({ adapter, surfaceMode }));
 
   if (realTrajectory) {
     beginRss();
@@ -1163,13 +1158,12 @@ try {
       assert.deepEqual(m.canvas,[1920,1080]);
       assert.equal(m.dpr,1);
       assert.equal(m.visibility,'visible');
-      if (headed) assert.equal(m.focused,true,'foreground Chrome lost focus');
       assert.equal(m.rawIntervalsMs.length,180);
     }
     await writeFile(resolve(baselineOutput),JSON.stringify({
       schema:1,source:process.env.ATOM3D_SOURCE_SHA,artifact:process.env.ATOM3D_ARTIFACT_SHA,
       fixture:process.env.ATOM3D_FIXTURE_SHA,environment:macEnvironment(),chrome:await send('Browser.getVersion'),
-      timestamp:new Date().toISOString(),surfaceMode:headed ? 'manual-foreground' : 'native-headless',adapter,full,cadence,periodic,bondScale,trajectoryBenchmark,densityTimings,densityVisual,processRss,
+      timestamp:new Date().toISOString(),surfaceMode,adapter,full,cadence,periodic,bondScale,trajectoryBenchmark,densityTimings,densityVisual,processRss,
       methodology:'rAF not presentation; process-tree RSS sums shared pages and is sampled, not exact high water; fresh browser profile, filesystem cache uncontrolled',
     },null,2)+'\n',{flag:'wx'});
   }

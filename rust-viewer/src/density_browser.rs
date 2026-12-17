@@ -1,6 +1,9 @@
 //! Density UI and request lifecycle. The Worker owns the scientific grid.
 use super::*;
-use crate::structure::Element as ChemicalElement;
+use crate::{
+    render_mesh::{MeshGeometry, MeshHandle},
+    structure::Element as ChemicalElement,
+};
 use js_sys::Float32Array;
 
 const FILE_LIMIT: f64 = 128. * 1024. * 1024.;
@@ -22,6 +25,7 @@ struct DensityMeta {
 
 pub(super) struct DensityPanel {
     job: Option<DensityJob>,
+    mesh: Option<MeshHandle>,
     controls: Element,
     status: Element,
     info: Element,
@@ -36,6 +40,7 @@ impl DensityPanel {
     pub(super) fn new(doc: &Document) -> Result<Self, JsValue> {
         Ok(Self {
             job: None,
+            mesh: None,
             controls: required(doc, "density-controls")?,
             status: required(doc, "density-status")?,
             info: required(doc, "density-info")?,
@@ -59,9 +64,15 @@ impl DensityPanel {
         }
     }
 
+    fn remove_mesh(app: &mut App) {
+        if let Some(mesh) = app.density.mesh.take() {
+            app.gpu.remove_mesh(mesh);
+        }
+    }
+
     pub(super) fn clear(app: &mut App) {
         if app.density.job.take().is_some() || app.canvas.has_attribute("data-density-state") {
-            app.gpu.clear_density_mesh();
+            DensityPanel::remove_mesh(app);
             app.bond_control.set_disabled(false);
             let p = &app.density;
             let _ = p.controls.set_attribute("disabled", "");
@@ -288,7 +299,7 @@ fn message(app: &mut App, m: JsValue) -> Result<(), String> {
                 return request_surface(app).map_err(|_| bad());
             }
             if kind == "surface-error" {
-                app.gpu.clear_density_mesh();
+                DensityPanel::remove_mesh(app);
                 for attr in ["triangles", "vertices", "iso", "ms", "upload-ms"] {
                     let _ = app.canvas.remove_attribute(&format!("data-density-{attr}"));
                 }
@@ -324,11 +335,21 @@ fn message(app: &mut App, m: JsValue) -> Result<(), String> {
             let mesh_pos = bytemuck::cast_slice::<f32, [f32; 3]>(&positions);
             let mesh_norm = bytemuck::cast_slice::<f32, [f32; 3]>(&normals);
             let upload_start = app.now();
-            if !app
-                .gpu
-                .set_density_mesh(mesh_pos, mesh_norm, &indices, app.density.opacity())
-            {
-                app.gpu.clear_density_mesh();
+            if app.density.mesh.is_none() {
+                app.density.mesh = app.gpu.create_nearest_shell();
+            }
+            if !app.density.mesh.is_some_and(|handle| {
+                app.gpu.update_mesh(
+                    handle,
+                    MeshGeometry {
+                        positions: mesh_pos,
+                        normals: mesh_norm,
+                        indices: &indices,
+                    },
+                    app.density.opacity(),
+                )
+            }) {
+                DensityPanel::remove_mesh(app);
                 set_state(app, "mesh-error");
                 app.density.status("WebGPU 无法接收此等值面。");
                 return Ok(());
@@ -473,7 +494,9 @@ pub(super) fn bind(state: &State, doc: &Document) -> Result<(), JsValue> {
                 .set_attribute("data-density-visible", &p.visible.checked().to_string());
             p.opacity_label
                 .set_text_content(Some(&format!("{}%", p.opacity.value())));
-            app.gpu.set_density_opacity(alpha);
+            if let Some(mesh) = app.density.mesh {
+                app.gpu.set_mesh_opacity(mesh, alpha);
+            }
             drop(app);
             schedule(&s);
         })?;

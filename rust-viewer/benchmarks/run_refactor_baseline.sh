@@ -34,6 +34,7 @@ run() {
   tag=$1; shift
   printf '%s\n' "$tag"
   env ATOM3D_BASELINE_RESULT="$out/$tag.json" "$@" > "$out/$tag.log" 2>&1
+  node -e 'if (require(process.argv[1]).surfaceMode !== "native-headless") process.exit(1)' "$(cd "$out" && pwd)/$tag.json"
 }
 # Test the real large file first. Do not combine independent timing scenarios.
 n=1

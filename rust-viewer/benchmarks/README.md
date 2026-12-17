@@ -44,7 +44,7 @@ Check that:
 ## Large-file run
 
 On the M5 / 32 GB Mac using stable Chrome, open the **generated on-disk file via
-the viewer file chooser**. Use a foreground 1920×1080 physical-pixel canvas and
+the viewer file chooser**. Use a native-headless 1920×1080 physical-pixel canvas and
 a fixed camera path. Record selection → first rotatable preview, first valid
 exact pick and full import separately. Record the verified row count, P50/P95/max
 frame intervals, and memory/upload budgets. Browser animation intervals are a
@@ -65,10 +65,13 @@ substitute it for the file test.
 Run the isolated browser against a deployed build with `ATOM3D_TEST_URL` and its
 HTTPS URL; omit it to serve the local `dist`. Set `ATOM3D_NATIVE_CHROME=1` to use
 the native (non-fallback) adapter and measure a fixed camera turn at 1920×1080.
-Mac automation is headless and does not activate the user's workspace. A human
-who wants a separately tagged foreground session may explicitly set
-`ATOM3D_MANUAL_FOREGROUND=1` and manage focus themselves. Do not compare
-headless and foreground numbers as if they were the same environment.
+Mac automation is always headless and does not activate the user's workspace.
+Record any separately initiated manual observation apart from automated results.
+Before public A/B, check status and cache headers for the entry HTML, actual
+module Worker scripts and their WASM URL on both builds. Report first navigation
+separately from file selection in an already-loaded app. A fresh profile does
+not prevent a Worker from reusing or revalidating resources fetched earlier in
+the same navigation, and does not flush the OS file cache.
 The script reports rAF cadence, not GPU or physical display time.
 
 ~~~sh
