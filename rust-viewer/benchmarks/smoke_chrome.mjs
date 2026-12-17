@@ -487,6 +487,17 @@ try {
     await choose(water);
     await poll(state('importState') + ' === "complete" && ' + state('bondCount') + ' === "2"');
     assert.equal((await metrics()).bondTruncated, '0');
+    const unchangedBefore = await metrics();
+    await js(canvas+'.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}))');
+    await poll(state('snapshotReused')+' > '+(+unchangedBefore.snapshotReused || 0));
+    const unchangedAfter=await metrics();
+    assert.equal(unchangedAfter.snapshotPayloads,unchangedBefore.snapshotPayloads,'unchanged checkbox view re-uploaded data');
+    assert.equal(unchangedAfter.bondInstanceBytes,'16','two indexed bonds need 16 bytes');
+    await js(enabled+'.click()');
+    await poll('!'+state('bondCount'));
+    await js(enabled+'.click()');
+    await poll(state('bondCount')+' === "2"');
+
     const geometry = '1.00 0 0\n-1.00 0 0\n0 1.00 0\n0 -1.00 0\n0 0 1.20';
     const five = join(root, 'five-neighbors.xyz');
     await writeFile(five, '6\nover-coordinated test carbon\nC 0 0 0\n' + geometry.split('\n').map(p=>'H '+p).join('\n')+'\n');
@@ -733,6 +744,25 @@ try {
         ';const step=t=>{if(last && n>=30)ds.push(t-last);last=t;c.dispatchEvent(new KeyboardEvent("keydown",{key:n%120<60?"ArrowRight":"ArrowLeft",bubbles:true}));if(++n<210){requestAnimationFrame(step)}else{ds.sort((a,b)=>a-b);resolve({frames:ds.length,p50:ds[Math.floor(ds.length/2)],p95:ds[Math.ceil(ds.length*.95)-1],max:ds.at(-1),canvas:[c.width,c.height],dpr:devicePixelRatio,visibility:document.visibilityState})}};requestAnimationFrame(step)})');
     }
 
+  }
+  if (fullFile && process.env.ATOM3D_BOND_SCALE === '1') {
+    const before=await metrics();
+    assert.equal(before.importState,'complete');
+    await js('document.querySelector("#bond-mode").value="coordination";document.querySelector("#bond-mode").dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#bonds").click()');
+    await poll(state('bondCount') + ' !== undefined && ' + state('bondInstanceBytes'));
+    const first=await metrics();
+    await js('new Promise(resolve=>{let n=0;const c='+canvas+';const step=()=>{c.dispatchEvent(new KeyboardEvent("keydown",{key:n%120<60?"ArrowRight":"ArrowLeft",bubbles:true}));if(++n<120)requestAnimationFrame(step);else resolve(true)};requestAnimationFrame(step)})');
+    await sleep(100);
+    const after=await metrics();
+    const count=+after.bondCount, bytes=+after.bondInstanceBytes;
+    assert.equal(bytes,count*8);
+    assert(count<=49152 && +after.importDrawn<=24576);
+    console.log(JSON.stringify({bondScale:{actualRows:Number(expectedRows),sample:+after.importDrawn,
+        coldBonds:+first.bondCount,coldChecks:+first.bondCandidates,coldWorkerMs:+first.bondMs,
+        lastBonds:count,lastChecks:+after.bondCandidates,lastWorkerMs:+after.bondMs,
+        instanceBytes:bytes,viewPackets:+after.snapshotPayloads,reused:+after.snapshotReused,
+        truncated:after.bondTruncated==='1'}}));
+    await js('document.querySelector("#bonds").click()');
   }
   await js('document.querySelector("#demo").click()');
   await poll('document.querySelector("#structure").textContent.includes("LiFePO")');

@@ -1,3 +1,4 @@
+import {SnapshotCache} from './snapshot-cache.js';
 import {fetchSample} from './sample-fetch.js';
 // Browser I/O and request glue; frame indexing, parsing and sampling stay in WASM.
 import init, { BondSnapshot, StreamingXyz, TrajectoryIndexer } from './pkg/atom3d.js';
@@ -18,6 +19,7 @@ const yieldTasks = () => new Promise(resolve => setTimeout(resolve, 0));
 let source, index, extended, pending, active, displayed, sourceBytes, stopped = false;
 let indexedBytes = 0;
 let bondCache;
+const snapshotCache=new SnapshotCache();
 let cacheAtoms = 0, cacheBytes = 0;
 let newest = 0;
 const cache = new Map();
@@ -112,8 +114,14 @@ function select(message) {
     row = displayed.lookup.row;
   }
   const bytes = displayed.scene.snapshot(message.params);
+  const key = String(message.generation)+':' + (typeof message.fileId==='string' ? message.fileId:'');
+  if (snapshotCache.avoids(bytes,message,message.view,key)) {
+    postMessage({kind:'unchanged',generation:message.generation,view:message.view,frame:displayed.frame,
+      reused:snapshotCache.reused,sent:snapshotCache.sent});
+    return;
+  }
   const reply = {
-    kind: 'snapshot', generation: message.generation, view: message.view, frame: displayed.frame, row, bytes, fileId: message.fileId,
+    kind: 'snapshot', generation: message.generation, view: message.view, frame: displayed.frame, row, bytes, fileId: message.fileId, reused:snapshotCache.reused, sent:snapshotCache.sent,
   };
   const transfers = [bytes.buffer];
   if (message.bonds === true) {

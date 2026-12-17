@@ -1,5 +1,4 @@
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -30,18 +29,12 @@ struct Instance {
 const ATOM_LAYOUT: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
 const CELL_LAYOUT: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct BondInstance {
-    first: [f32; 3],
-    second: [f32; 3],
-    order: u32,
-}
-
-const BOND_LAYOUT: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32];
-// 28 bytes per pair, at most 1.75 MiB live data (2 MiB rounded allocation).
-const MAX_DRAW_BONDS: usize = 65_536;
+// Two 32-bit slots per edge. B uses its high three bits for the order;
+// even the maximum WebGPU storage binding cannot contain 2^29 atom records.
+const INDEXED_BOND_LAYOUT: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Uint32x2];
+const BOND_INDEX_MASK: u32 = (1 << 29) - 1;
+const MAX_DRAW_INDEXED_BONDS: usize = 262_144;
+const ATOM_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
 pub struct Gpu {
@@ -52,13 +45,17 @@ pub struct Gpu {
     depth: wgpu::TextureView,
     atoms: wgpu::RenderPipeline,
     cell: wgpu::RenderPipeline,
-    bonds: wgpu::RenderPipeline,
+    indexed_bonds: wgpu::RenderPipeline,
+    atom_storage_layout: wgpu::BindGroupLayout,
+    atom_storage: Option<wgpu::BindGroup>,
+    atom_storage_slots: u32,
     atom_vertices: Option<wgpu::Buffer>,
     cell_vertices: Option<wgpu::Buffer>,
-    bond_vertices: Option<wgpu::Buffer>,
+    indexed_bond_vertices: Option<wgpu::Buffer>,
+    indexed_bond_capacity: u64,
+    indexed_bond_uploaded: Vec<[u32; 2]>,
+    indexed_bond_staging: Vec<[u32; 2]>,
     bond_count: u32,
-    bond_capacity: u64,
-    bond_staging: Vec<BondInstance>,
     bond_lane_count: u32,
     atom_count: u32,
     atom_capacity: u64,
@@ -146,44 +143,67 @@ impl Gpu {
             bind_group_layouts: &[&binding_layout],
             push_constant_ranges: &[],
         });
+        let atom_storage_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shared atom positions layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(ATOM_STRIDE),
+                    },
+                    count: None,
+                }],
+            });
+        let indexed_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("indexed bond layout"),
+            bind_group_layouts: &[&binding_layout, &atom_storage_layout],
+            push_constant_ranges: &[],
+        });
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("atoms, bonds and crystal cell"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
         });
-        let create_pipeline =
-            |label, vertex, fragment, buffers: &[wgpu::VertexBufferLayout<'_>], topology| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some(vertex),
-                        buffers,
-                        compilation_options: Default::default(),
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        topology,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: true,
-                        depth_compare: wgpu::CompareFunction::LessEqual,
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: wgpu::MultisampleState::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(fragment),
-                        compilation_options: Default::default(),
-                        targets: &[Some(config.format.into())],
-                    }),
-                    multiview: None,
-                    cache: None,
-                })
-            };
+        let create_pipeline = |label,
+                               vertex,
+                               fragment,
+                               buffers: &[wgpu::VertexBufferLayout<'_>],
+                               topology,
+                               active_layout: &wgpu::PipelineLayout| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(active_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    buffers,
+                    compilation_options: Default::default(),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(config.format.into())],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
         let atoms = create_pipeline(
             "atoms",
             "atoms_vs",
@@ -194,6 +214,7 @@ impl Gpu {
                 attributes: &ATOM_LAYOUT,
             }],
             wgpu::PrimitiveTopology::TriangleList,
+            &layout,
         );
         let cell = create_pipeline(
             "cell",
@@ -205,17 +226,19 @@ impl Gpu {
                 attributes: &CELL_LAYOUT,
             }],
             wgpu::PrimitiveTopology::LineList,
+            &layout,
         );
-        let bonds = create_pipeline(
-            "bond impostors",
-            "bonds_vs",
+        let indexed_bonds = create_pipeline(
+            "indexed bond impostors",
+            "indexed_bonds_vs",
             "bonds_fs",
             &[wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<BondInstance>() as u64,
+                array_stride: std::mem::size_of::<[u32; 2]>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &BOND_LAYOUT,
+                attributes: &INDEXED_BOND_LAYOUT,
             }],
             wgpu::PrimitiveTopology::TriangleList,
+            &indexed_layout,
         );
         if let Some(error) = device.pop_error_scope().await {
             return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
@@ -228,13 +251,17 @@ impl Gpu {
             depth,
             atoms,
             cell,
-            bonds,
+            indexed_bonds,
+            atom_storage_layout,
+            atom_storage: None,
+            atom_storage_slots: 0,
             atom_vertices: None,
             cell_vertices: None,
-            bond_vertices: None,
+            indexed_bond_vertices: None,
+            indexed_bond_capacity: 0,
+            indexed_bond_uploaded: Vec::new(),
+            indexed_bond_staging: Vec::new(),
             bond_count: 0,
-            bond_capacity: 0,
-            bond_staging: Vec::new(),
             bond_lane_count: 1,
             atom_count: 0,
             atom_capacity: 0,
@@ -267,6 +294,8 @@ impl Gpu {
     }
 
     pub fn set_model(&mut self, s: &Structure, display: &DisplayModel) {
+        // Snapshot-local bond slots must be revalidated before drawing a new model.
+        self.bond_count = 0;
         if self.is_lost() {
             return;
         }
@@ -303,11 +332,33 @@ impl Gpu {
             if size > self.atom_capacity {
                 self.atom_capacity = size.next_power_of_two();
                 self.atom_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("bounded atom preview"),
+                    label: Some("shared atom vertex and bond position buffer"),
                     size: self.atom_capacity,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
+                let vertices = self.atom_vertices.as_ref().unwrap();
+                let storage_bytes = self.atom_capacity.min(u64::from(
+                    self.device.limits().max_storage_buffer_binding_size,
+                ));
+                let storage_bytes = storage_bytes / ATOM_STRIDE * ATOM_STRIDE;
+                self.atom_storage_slots = (storage_bytes / ATOM_STRIDE) as u32;
+                self.atom_storage = std::num::NonZeroU64::new(storage_bytes).map(|size| {
+                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("shared atom positions"),
+                        layout: &self.atom_storage_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: vertices,
+                                offset: 0,
+                                size: Some(size),
+                            }),
+                        }],
+                    })
+                });
             }
             if let Some(vertices) = &self.atom_vertices {
                 self.queue.write_buffer(vertices, 0, atom_bytes);
@@ -316,56 +367,50 @@ impl Gpu {
         self.cell_vertices = upload("cell lines", bytemuck::cast_slice(&coords));
     }
 
-    /// Replace the visible bonds with worker-selected endpoint pairs in the
-    /// same normalized coordinates as atoms. An empty slice clears the layer
-    /// without allocating or touching the reusable GPU buffer.
-    pub fn set_bonds(&mut self, endpoints: &[[Vec3; 2]]) {
-        self.stage_bonds(endpoints.iter().copied().map(|pair| (pair, 1)));
-    }
-
-    /// Explicit bond orders: 1/2/3 = solid lanes; 4 = solid + dashed aromatic.
-    /// Unknown orders are not rendered as misleading single bonds.
-    pub fn set_ordered_bonds(&mut self, endpoints: &[([Vec3; 2], u8)]) {
-        self.stage_bonds(endpoints.iter().copied());
-    }
-
-    fn stage_bonds(&mut self, endpoints: impl Iterator<Item = ([Vec3; 2], u8)>) {
+    /// Endpoints are zero-based slots in the latest `set_model` snapshot.
+    /// Uploads only packed edges, reusing the atom position buffer in the shader.
+    pub fn set_indexed_bonds(&mut self, edges: &[([u32; 2], u8)]) {
         self.bond_count = 0;
         self.bond_lane_count = 1;
-        if self.is_lost() {
+        if self.is_lost() || self.atom_storage.is_none() || edges.is_empty() {
             return;
         }
-        self.bond_staging.clear();
-        for ([a, b], order) in endpoints.take(MAX_DRAW_BONDS) {
-            if !(1..=4).contains(&order) || !a.is_finite() || !b.is_finite() || a == b {
+        let slots = self
+            .atom_count
+            .min(self.atom_storage_slots)
+            .min(BOND_INDEX_MASK + 1);
+        self.indexed_bond_staging.clear();
+        for &([first, second], order) in edges.iter().take(MAX_DRAW_INDEXED_BONDS) {
+            if first >= slots || second >= slots || first == second || !(1..=4).contains(&order) {
                 continue;
             }
             self.bond_lane_count =
                 self.bond_lane_count
                     .max(if order == 4 { 2 } else { u32::from(order) });
-            self.bond_staging.push(BondInstance {
-                first: a.to_array(),
-                second: b.to_array(),
-                order: u32::from(order),
-            });
+            self.indexed_bond_staging
+                .push([first, second | (u32::from(order) << 29)]);
         }
-        self.bond_count = self.bond_staging.len() as u32;
-        let bytes: &[u8] = bytemuck::cast_slice(&self.bond_staging);
-        if bytes.is_empty() {
+        self.bond_count = self.indexed_bond_staging.len() as u32;
+        if self.bond_count == 0 || self.indexed_bond_staging == self.indexed_bond_uploaded {
             return;
         }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.indexed_bond_staging);
         let size = bytes.len() as u64;
-        if size > self.bond_capacity {
-            self.bond_capacity = size.next_power_of_two();
-            self.bond_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("bounded bond endpoint preview"),
-                size: self.bond_capacity,
+        if size > self.indexed_bond_capacity {
+            self.indexed_bond_capacity = size.next_power_of_two();
+            self.indexed_bond_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("compact indexed bond edges"),
+                size: self.indexed_bond_capacity,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
         }
-        if let Some(vertices) = &self.bond_vertices {
+        if let Some(vertices) = &self.indexed_bond_vertices {
             self.queue.write_buffer(vertices, 0, bytes);
+            std::mem::swap(
+                &mut self.indexed_bond_uploaded,
+                &mut self.indexed_bond_staging,
+            );
         }
     }
 
@@ -442,10 +487,15 @@ impl Gpu {
                 pass.set_vertex_buffer(0, lines.slice(..));
                 pass.draw(0..self.cell_count, 0..1);
             }
-            if let Some(bonds) = self.bond_vertices.as_ref().filter(|_| self.bond_count != 0) {
-                pass.set_pipeline(&self.bonds);
-                pass.set_vertex_buffer(0, bonds.slice(..));
-                pass.draw(0..6 * self.bond_lane_count, 0..self.bond_count);
+            if self.bond_count != 0 {
+                if let (Some(edges), Some(positions)) =
+                    (&self.indexed_bond_vertices, &self.atom_storage)
+                {
+                    pass.set_pipeline(&self.indexed_bonds);
+                    pass.set_bind_group(1, positions, &[]);
+                    pass.set_vertex_buffer(0, edges.slice(..));
+                    pass.draw(0..6 * self.bond_lane_count, 0..self.bond_count);
+                }
             }
             if let Some(atoms) = self.atom_vertices.as_ref().filter(|_| self.atom_count != 0) {
                 pass.set_pipeline(&self.atoms);

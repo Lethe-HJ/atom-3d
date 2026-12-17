@@ -70,12 +70,31 @@ struct BondSprite {
     @location(5) @interpolate(flat) dashed: u32,
 };
 
-@vertex fn bonds_vs(
+// Matches Rust's 16-byte Instance: position is shared with the atom vertex data.
+struct AtomStorage {
+    pos: vec3<f32>,
+    packed_color: u32,
+};
+@group(1) @binding(0) var<storage, read> bond_atoms: array<AtomStorage>;
+
+fn empty_bond() -> BondSprite {
+    return BondSprite(vec4(0.0, 0.0, 0.0, 1.0), 0.0, vec3(0.0), vec2(0.0), 0.0, 0.0, 0u);
+}
+
+@vertex fn indexed_bonds_vs(
     @builtin(vertex_index) vertex: u32,
-    @location(0) first: vec3<f32>,
-    @location(1) second: vec3<f32>,
-    @location(2) order: u32,
+    @location(0) edge: vec2<u32>,
 ) -> BondSprite {
+    let first = edge.x;
+    let second = edge.y & 0x1fffffffu;
+    let order = edge.y >> 29u;
+    if first >= arrayLength(&bond_atoms) || second >= arrayLength(&bond_atoms) {
+        return empty_bond();
+    }
+    return make_bond(vertex, bond_atoms[first].pos, bond_atoms[second].pos, order);
+}
+
+fn make_bond(vertex: u32, first: vec3<f32>, second: vec3<f32>, order: u32) -> BondSprite {
     let corners = array<vec2<f32>, 6>(
         vec2(0.0, -1.0), vec2(1.0, -1.0), vec2(0.0, 1.0),
         vec2(0.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
@@ -88,7 +107,7 @@ struct BondSprite {
     let length_squared = dot(axis, axis);
     // An unused lane or an exactly end-on bond emits a degenerate triangle.
     if lane >= lanes || length_squared < 1e-20 {
-        return BondSprite(vec4(0.0, 0.0, 0.0, 1.0), 0.0, vec3(0.0), vec2(0.0), 0.0, 0.0, 0u);
+        return empty_bond();
     }
     let perpendicular = vec2(-axis.y, axis.x) * inverseSqrt(length_squared);
     let corner = corners[vertex % 6u];

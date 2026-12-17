@@ -1,3 +1,4 @@
+import {SnapshotCache} from './snapshot-cache.js';
 import {fetchSample} from './sample-fetch.js';
 import init, { BondSnapshot, ExplicitMolecule, PeriodicCrystal, StreamingXyz } from './pkg/atom3d.js';
 
@@ -18,6 +19,7 @@ let retainedSource;
 let streamReader;
 let started = false;
 let failed = false;
+const snapshotCache = new SnapshotCache();
 const timings = { ioMs: 0, parseMs: 0, sampleMs: 0, readCalls: 0 };
 
 function releaseReadStream() {
@@ -158,7 +160,11 @@ self.onmessage = ({ data }) => {
       const start = performance.now();
       const bytes = scene.snapshot(data.params);
       timings.sampleMs += performance.now() - start;
-      const message = { kind: 'snapshot', seq: data.seq, bytes, sampleMs: timings.sampleMs };
+      if (snapshotCache.avoids(bytes,data,data.seq,"static")) {
+        self.postMessage({kind:'unchanged',seq:data.seq,reused:snapshotCache.reused,sent:snapshotCache.sent});
+        return;
+      }
+      const message = { kind: 'snapshot', seq: data.seq, bytes, sampleMs: timings.sampleMs, reused:snapshotCache.reused, sent:snapshotCache.sent };
       const transfers = [bytes.buffer];
       if (data.bonds === true && explicit) {
         const records=scene.explicit_orders(bytes);

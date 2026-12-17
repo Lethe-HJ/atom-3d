@@ -120,9 +120,9 @@ impl Heads {
     }
 
     fn dense_index(cell: Cell, lo: Cell, size: [usize; 3]) -> Option<usize> {
-        let x = (cell[0] - lo[0]) as usize;
-        let y = (cell[1] - lo[1]) as usize;
-        let z = (cell[2] - lo[2]) as usize;
+        let x = usize::try_from(cell[0] - lo[0]).ok()?;
+        let y = usize::try_from(cell[1] - lo[1]).ok()?;
+        let z = usize::try_from(cell[2] - lo[2]).ok()?;
         if x >= size[0] || y >= size[1] || z >= size[2] {
             return None;
         }
@@ -200,6 +200,21 @@ fn infer_contacts(
     limits: BondLimits,
     mode: BondMode,
 ) -> BondResult {
+    // Coordination display is often sampled from a much larger structure.
+    // In that case, amortize cell lookups over every atom in an occupied cell.
+    // Keep the row-ordered scan for smaller sets and molecular rankings.
+    let cell_pairs = mode == BondMode::Coordination && atoms.len().min(limits.max_atoms) >= 4_096;
+    infer_contacts_scan(atoms, charges, oxidation_signs, limits, mode, cell_pairs)
+}
+
+fn infer_contacts_scan(
+    atoms: &[BondAtom],
+    charges: Option<&[i8]>,
+    oxidation_signs: Option<&[i8]>,
+    limits: BondLimits,
+    mode: BondMode,
+    cell_pairs: bool,
+) -> BondResult {
     let molecular = mode == BondMode::Molecular;
     if (molecular && charges.is_some_and(|values| values.len() != atoms.len()))
         || oxidation_signs.is_some_and(|values| values.len() != atoms.len())
@@ -263,79 +278,59 @@ fn infer_contacts(
     if lo[0] == i64::MAX {
         return result;
     }
-    let mut heads = Heads::new(lo, hi, n);
-    let mut linked: Vec<LinkedAtom> = Vec::with_capacity(n);
-
+    let heads = Heads::new(lo, hi, n);
     let ranked_limit = MAX_RANKED_CONTACTS.min(limits.max_candidate_pairs as usize);
     let mut ranked = BinaryHeap::new();
-    'scan: for (i, (&atom, r)) in atoms.iter().zip(radii).enumerate() {
-        if !valid(atom.point, r) {
-            continue;
+    let mut visit = |i: u32, j: u32, radius_sum: f64| {
+        if result.candidate_pairs == limits.max_candidate_pairs {
+            result.truncated = true;
+            return false;
         }
-        let here = cell_of(atom.point);
-        let reach = DVec3::splat(TOLERANCE * (r + max_radius) + 0.001);
-        let lo = cell_of(atom.point - reach);
-        let hi = cell_of(atom.point + reach);
-        for x in lo[0].max(here[0] - 1)..=hi[0].min(here[0] + 1) {
-            for y in lo[1].max(here[1] - 1)..=hi[1].min(here[1] + 1) {
-                for z in lo[2].max(here[2] - 1)..=hi[2].min(here[2] + 1) {
-                    let mut index = heads.get([x, y, z]);
-                    while index != NONE {
-                        if result.candidate_pairs == limits.max_candidate_pairs {
-                            result.truncated = true;
-                            break 'scan;
-                        }
-                        result.candidate_pairs += 1;
-                        let previous = &linked[index as usize];
-                        index = previous.previous;
-                        if let Some(signs) = oxidation_signs {
-                            let a = signs[previous.atom_index as usize].signum();
-                            let b = signs[i].signum();
-                            if a != 0 && a == b {
-                                continue;
-                            }
-                        }
-                        let d2 = atom
-                            .point
-                            .distance_squared(atoms[previous.atom_index as usize].point);
-                        let radius_sum = r + previous.radius;
-                        let cutoff = TOLERANCE * radius_sum;
-                        if d2 >= MIN_DISTANCE * MIN_DISTANCE && d2 <= cutoff * cutoff {
-                            let pair = [previous.atom_index, i as u32];
-                            if molecular {
-                                let candidate = Contact {
-                                    normalized_d2: d2 / (radius_sum * radius_sum),
-                                    pair,
-                                };
-                                if ranked.len() < ranked_limit {
-                                    ranked.push(candidate);
-                                } else {
-                                    result.truncated = true;
-                                    if let Some(mut weakest) = ranked.peek_mut() {
-                                        if candidate < *weakest {
-                                            *weakest = candidate;
-                                        }
-                                    }
-                                }
-                            } else {
-                                if result.pairs.len() == limits.max_bonds {
-                                    result.truncated = true;
-                                    break 'scan;
-                                }
-                                result.pairs.push(pair);
-                            }
+        result.candidate_pairs += 1;
+        if let Some(signs) = oxidation_signs {
+            let a = signs[i as usize].signum();
+            let b = signs[j as usize].signum();
+            if a != 0 && a == b {
+                return true;
+            }
+        }
+        let d2 = atoms[i as usize]
+            .point
+            .distance_squared(atoms[j as usize].point);
+        let cutoff = TOLERANCE * radius_sum;
+        if d2 >= MIN_DISTANCE * MIN_DISTANCE && d2 <= cutoff * cutoff {
+            let pair = [i.min(j), i.max(j)];
+            if molecular {
+                let candidate = Contact {
+                    normalized_d2: d2 / (radius_sum * radius_sum),
+                    pair,
+                };
+                if ranked.len() < ranked_limit {
+                    ranked.push(candidate);
+                } else {
+                    result.truncated = true;
+                    if let Some(mut weakest) = ranked.peek_mut() {
+                        if candidate < *weakest {
+                            *weakest = candidate;
                         }
                     }
                 }
+            } else {
+                if result.pairs.len() == limits.max_bonds {
+                    result.truncated = true;
+                    return false;
+                }
+                result.pairs.push(pair);
             }
         }
-        let previous = heads.insert(here, linked.len() as u32);
-        linked.push(LinkedAtom {
-            atom_index: i as u32,
-            previous,
-            radius: r,
-        });
+        true
+    };
+    if cell_pairs {
+        scan_cell_pairs(atoms, &radii, heads, cell_of, valid, &mut visit);
+    } else {
+        scan_by_atom(atoms, &radii, max_radius, heads, cell_of, valid, &mut visit);
     }
+
     if molecular {
         for contact in ranked.into_sorted_vec() {
             let [a, b] = contact.pair.map(|index| index as usize);
@@ -352,6 +347,182 @@ fn infer_contacts(
         }
     }
     result
+}
+
+/// Legacy row-ordered scan, especially cheap for small jobs.
+fn scan_by_atom(
+    atoms: &[BondAtom],
+    radii: &[f64],
+    max_radius: f64,
+    mut heads: Heads,
+    cell_of: impl Fn(DVec3) -> Cell,
+    valid: impl Fn(DVec3, f64) -> bool,
+    visit: &mut impl FnMut(u32, u32, f64) -> bool,
+) {
+    let mut linked: Vec<LinkedAtom> = Vec::with_capacity(atoms.len());
+    for (i, (&atom, &r)) in atoms.iter().zip(radii).enumerate() {
+        if !valid(atom.point, r) {
+            continue;
+        }
+        let here = cell_of(atom.point);
+        let reach = DVec3::splat(TOLERANCE * (r + max_radius) + 0.001);
+        let lo = cell_of(atom.point - reach);
+        let hi = cell_of(atom.point + reach);
+        for x in lo[0].max(here[0] - 1)..=hi[0].min(here[0] + 1) {
+            for y in lo[1].max(here[1] - 1)..=hi[1].min(here[1] + 1) {
+                for z in lo[2].max(here[2] - 1)..=hi[2].min(here[2] + 1) {
+                    let mut index = heads.get([x, y, z]);
+                    while index != NONE {
+                        let previous = &linked[index as usize];
+                        index = previous.previous;
+                        if !visit(previous.atom_index, i as u32, r + previous.radius) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let previous = heads.insert(here, linked.len() as u32);
+        linked.push(LinkedAtom {
+            atom_index: i as u32,
+            previous,
+            radius: r,
+        });
+    }
+}
+
+struct OccupiedCell {
+    key: Cell,
+    lo: DVec3,
+    hi: DVec3,
+    max_radius: f64,
+    head: u32,
+}
+
+const FORWARD_NEIGHBORS: [[i64; 3]; 13] = [
+    [0, 0, 1],
+    [0, 1, -1],
+    [0, 1, 0],
+    [0, 1, 1],
+    [1, -1, -1],
+    [1, -1, 0],
+    [1, -1, 1],
+    [1, 0, -1],
+    [1, 0, 0],
+    [1, 0, 1],
+    [1, 1, -1],
+    [1, 1, 0],
+    [1, 1, 1],
+];
+
+/// Index occupied cells once, then visit each occupied cell and its 13
+/// forward neighbors. Tight per-cell bounds reject separated cells without
+/// checking atom pairs. Traversal has no dependency on map iteration order.
+fn scan_cell_pairs(
+    atoms: &[BondAtom],
+    radii: &[f64],
+    mut heads: Heads,
+    cell_of: impl Fn(DVec3) -> Cell,
+    valid: impl Fn(DVec3, f64) -> bool,
+    visit: &mut impl FnMut(u32, u32, f64) -> bool,
+) {
+    let mut cells: Vec<OccupiedCell> = Vec::new();
+    let mut linked: Vec<LinkedAtom> = Vec::with_capacity(atoms.len());
+    for (i, (&atom, &r)) in atoms.iter().zip(radii).enumerate() {
+        if !valid(atom.point, r) {
+            continue;
+        }
+        let key = cell_of(atom.point);
+        let entry = heads.get(key);
+        let entry = if entry == NONE {
+            let id = cells.len();
+            heads.insert(key, id as u32);
+            cells.push(OccupiedCell {
+                key,
+                lo: atom.point,
+                hi: atom.point,
+                max_radius: r,
+                head: NONE,
+            });
+            id
+        } else {
+            let id = entry as usize;
+            let cell = &mut cells[id];
+            cell.lo = cell.lo.min(atom.point);
+            cell.hi = cell.hi.max(atom.point);
+            cell.max_radius = cell.max_radius.max(r);
+            id
+        };
+        let previous = std::mem::replace(&mut cells[entry].head, linked.len() as u32);
+        linked.push(LinkedAtom {
+            atom_index: i as u32,
+            previous,
+            radius: r,
+        });
+    }
+
+    for cell in &cells {
+        // Within this cell, compare each atom only to atoms preceding it.
+        let mut a = cell.head;
+        while a != NONE {
+            let first = &linked[a as usize];
+            a = first.previous;
+            let mut b = a;
+            while b != NONE {
+                let second = &linked[b as usize];
+                b = second.previous;
+                if !visit(
+                    first.atom_index,
+                    second.atom_index,
+                    first.radius + second.radius,
+                ) {
+                    return;
+                }
+            }
+        }
+
+        for [x, y, z] in FORWARD_NEIGHBORS {
+            let [i, j, k] = cell.key;
+            let id = heads.get([i + x, j + y, k + z]);
+            if id == NONE {
+                continue;
+            }
+            let other = &cells[id as usize];
+            let gap = (other.lo - cell.hi)
+                .max(cell.lo - other.hi)
+                .max(DVec3::ZERO);
+            let reach = TOLERANCE * (cell.max_radius + other.max_radius);
+            if gap.length_squared() > reach * reach {
+                continue;
+            }
+            let mut a = cell.head;
+            while a != NONE {
+                let first = &linked[a as usize];
+                a = first.previous;
+                // Across cells, prune each atom against the neighbor AABB.
+                // This matters with mixed radii or a sampled structure with
+                // disconnected surface patches in the same spatial bin.
+                let point = atoms[first.atom_index as usize].point;
+                let gap = (other.lo - point).max(point - other.hi).max(DVec3::ZERO);
+                let reach = TOLERANCE * (first.radius + other.max_radius);
+                if gap.length_squared() > reach * reach {
+                    continue;
+                }
+                let mut b = other.head;
+                while b != NONE {
+                    let second = &linked[b as usize];
+                    b = second.previous;
+                    if !visit(
+                        first.atom_index,
+                        second.atom_index,
+                        first.radius + second.radius,
+                    ) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Common states only. Cap each neighbor as one because the viewer has no
@@ -737,6 +908,149 @@ mod tests {
             actual.pairs.sort_unstable();
             assert_eq!(actual.pairs, reference);
             assert!(!actual.truncated);
+        }
+    }
+
+    #[test]
+    fn occupied_cell_scan_matches_row_scan_with_ionic_flags_and_limits() {
+        let mut seed = 0x2a94b0_u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed) / f64::from(u32::MAX)
+        };
+        let atoms: Vec<_> = (0..8192)
+            .map(|i| {
+                atom(
+                    ["P", "Fe", "O", "Cs"][i % 4],
+                    9.9e11 + rnd() * 180.0,
+                    rnd() * 180.0,
+                    rnd() * 180.0,
+                )
+            })
+            .collect();
+        let ionic: Vec<_> = (0..atoms.len()).map(|i| [5, 2, -2, 0][i % 4]).collect();
+        let limits = BondLimits {
+            max_bonds: 500_000,
+            ..BondLimits::default()
+        };
+        let infer = |limits, cell_pairs| {
+            infer_contacts_scan(
+                &atoms,
+                None,
+                Some(&ionic),
+                limits,
+                BondMode::Coordination,
+                cell_pairs,
+            )
+        };
+        let mut baseline = infer(limits, false);
+        let mut cells = infer(limits, true);
+        baseline.pairs.sort_unstable();
+        cells.pairs.sort_unstable();
+        assert_eq!(baseline.pairs, cells.pairs);
+        assert!(!baseline.truncated && !cells.truncated);
+        assert!(cells.pairs.windows(2).all(|edges| edges[0] != edges[1]));
+        for limits in [
+            BondLimits {
+                max_candidate_pairs: 174,
+                ..limits
+            },
+            BondLimits {
+                max_bonds: 10,
+                ..limits
+            },
+        ] {
+            let result = infer(limits, true);
+            assert!(result.truncated);
+            assert!(result.candidate_pairs <= limits.max_candidate_pairs);
+            assert!(result.pairs.len() <= limits.max_bonds);
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit native release-mode comparison for engineering notes"]
+    fn occupied_cell_performance_comparison() {
+        use std::{hint::black_box, time::Instant};
+        let fcc = |step: f64, stride: usize| {
+            let mut sites = Vec::new();
+            for i in 0..96_u32 {
+                for j in 0..96_u32 {
+                    for k in 0..96_u32 {
+                        if (i + j + k) % 2 > 0 {
+                            continue;
+                        }
+                        sites.push(atom(
+                            "Au",
+                            f64::from(i) * step,
+                            f64::from(j) * step,
+                            f64::from(k) * step,
+                        ));
+                    }
+                }
+            }
+            // Interleave chunks to approximate nonspatial LOD sampling order.
+            sites
+                .into_iter()
+                .step_by(stride)
+                .take(24_576)
+                .collect::<Vec<_>>()
+        };
+        let sparse: Vec<_> = (0..24_576)
+            .map(|i| {
+                atom(
+                    "C",
+                    f64::from(i % 37) * 12.0,
+                    f64::from((i / 37) % 37) * 12.0,
+                    f64::from(i / 1369) * 12.0,
+                )
+            })
+            .collect();
+        let chain: Vec<_> = (0..24_576)
+            .map(|i| atom("C", f64::from(i) * 1.54, 0.0, 0.0))
+            .collect();
+        for (name, atoms) in [
+            ("sparse", sparse),
+            ("fcc", fcc(2.04, 1)),
+            ("fcc-lod", fcc(2.04, 17)),
+            ("chain", chain),
+        ] {
+            let limits = BondLimits {
+                max_bonds: 500_000,
+                max_candidate_pairs: 5_000_000,
+                ..BondLimits::default()
+            };
+            let run = |cells| {
+                infer_contacts_scan(&atoms, None, None, limits, BondMode::Coordination, cells)
+            };
+            let mut base = run(false);
+            let mut opt = run(true);
+            eprintln!(
+                "{name}: {} atoms, checks {} → {}, edges {}",
+                atoms.len(),
+                base.candidate_pairs,
+                opt.candidate_pairs,
+                base.pairs.len()
+            );
+            base.pairs.sort_unstable();
+            opt.pairs.sort_unstable();
+            assert_eq!(base.pairs, opt.pairs);
+            assert!(!base.truncated && !opt.truncated);
+            let mut times = [Vec::new(), Vec::new()];
+            for i in 0..24 {
+                for j in 0..2 {
+                    let index = (i + j) % 2;
+                    let start = Instant::now();
+                    black_box(run(index != 0));
+                    times[index].push(start.elapsed());
+                }
+            }
+            for t in &mut times {
+                t.sort_unstable();
+            }
+            eprintln!(
+                "{name}: median row vs cell = {:?} → {:?}",
+                times[0][12], times[1][12]
+            );
         }
     }
 

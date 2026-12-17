@@ -145,6 +145,7 @@ struct Progressive {
     frame: Option<Frame>,
     frame_epoch: u32,
     sequence: u32,
+    accepted_packet: Option<u32>,
     in_flight: Option<(u32, u32)>,
     dirty: bool,
     parsed: u32,
@@ -166,6 +167,7 @@ impl Progressive {
             frame: None,
             frame_epoch: 0,
             sequence: 0,
+            accepted_packet: None,
             in_flight: None,
             dirty: false,
             parsed: 0,
@@ -325,8 +327,11 @@ impl App {
     }
 
     fn clear_bonds(&mut self) {
+        if let Some(load) = &mut self.progressive {
+            load.accepted_packet = None;
+        }
         self.bond_pairs.clear();
-        self.gpu.set_bonds(&[]);
+        self.gpu.set_indexed_bonds(&[]);
         for key in [
             "data-bond-count",
             "data-bond-candidates",
@@ -337,6 +342,7 @@ impl App {
             "data-bond-triple",
             "data-bond-aromatic",
             "data-bond-explicit",
+            "data-bond-instance-bytes",
         ] {
             let _ = self.canvas.remove_attribute(key);
         }
@@ -349,20 +355,11 @@ impl App {
     }
 
     fn upload_bonds(&mut self) {
-        let endpoints: Vec<_> = self
-            .bond_pairs
-            .iter()
-            .filter_map(|&([a, b], order)| {
-                Some((
-                    [
-                        *self.display.points.get(a as usize)?,
-                        *self.display.points.get(b as usize)?,
-                    ],
-                    order,
-                ))
-            })
-            .collect();
-        self.gpu.set_ordered_bonds(&endpoints);
+        self.gpu.set_indexed_bonds(&self.bond_pairs);
+        let _ = self.canvas.set_attribute(
+            "data-bond-instance-bytes",
+            &(self.bond_pairs.len() * 8).to_string(),
+        );
     }
 
     fn accept_bonds(&mut self, message: &JsValue) -> Result<(), String> {
@@ -577,6 +574,8 @@ impl App {
             "data-import-declared",
             "data-import-state",
             "data-snapshot-sequence",
+            "data-snapshot-reused",
+            "data-snapshot-payloads",
         ] {
             let _ = self.canvas.remove_attribute(key);
         }
@@ -732,6 +731,9 @@ impl App {
         Reflect::set(&request, &"params".into(), &params)?;
         set_field(&request, "bonds", (self.bonds_enabled && load.done).into())?;
         set_field(&request, "bondMode", bond_mode.into())?;
+        if let Some(have) = load.accepted_packet {
+            set_field(&request, "have", have.into())?;
+        }
         if let Some(t) = &self.trajectory {
             set_field(&request, "generation", t.generation.into())?;
             set_field(&request, "view", load.sequence.into())?;
@@ -856,6 +858,38 @@ fn set_field(target: &Object, key: &str, value: JsValue) -> Result<(), JsValue> 
     }
 }
 
+fn snapshot_counts(app: &App, message: &JsValue) {
+    for (field, attr) in [
+        ("reused", "data-snapshot-reused"),
+        ("sent", "data-snapshot-payloads"),
+    ] {
+        if let Some(v) = number(message, field) {
+            let _ = app.canvas.set_attribute(attr, &v.to_string());
+        }
+    }
+}
+
+fn accept_unchanged(app: &mut App, message: &JsValue, seq_field: &str) {
+    let Some(load) = &mut app.progressive else {
+        return;
+    };
+    let Some((expected, epoch)) = load.in_flight else {
+        return;
+    };
+    if number(message, seq_field) != Some(expected) {
+        return;
+    }
+    load.in_flight = None;
+    if epoch != load.frame_epoch || load.accepted_packet.is_none() {
+        load.dirty = true;
+        return;
+    }
+    let _ = app
+        .canvas
+        .set_attribute("data-snapshot-sequence", &expected.to_string());
+    snapshot_counts(app, message);
+}
+
 fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
     let get = |k: &str| Reflect::get(message, &k.into()).unwrap_or(JsValue::UNDEFINED);
     let kind = get("kind").as_string();
@@ -893,6 +927,10 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
         return Err(invalid());
     }
     match kind.as_deref() {
+        Some("unchanged") => {
+            accept_unchanged(app, message, "view");
+            Ok(())
+        }
         Some("frame") => {
             let meta = Object::new();
             for k in ["lattice", "pbc", "hasIds"] {
@@ -912,6 +950,7 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             }
             if let Some(load) = &mut app.progressive {
                 load.parsed = 0;
+                load.accepted_packet = None;
                 load.extended_info = None;
                 load.frame_epoch = load.frame_epoch.wrapping_add(1);
                 load.in_flight = None;
@@ -955,6 +994,8 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 ("bonds", get("bonds")),
                 ("bondMs", get("bondMs")),
                 ("bondMode", get("bondMode")),
+                ("reused", get("reused")),
+                ("sent", get("sent")),
                 ("bondOrders", get("bondOrders")),
                 ("bondExplicit", get("bondExplicit")),
             ] {
@@ -990,6 +1031,10 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
         .ok()
         .and_then(|x| x.as_string());
     match kind.as_deref() {
+        Some("unchanged") => {
+            accept_unchanged(app, message, "seq");
+            Ok(())
+        }
         Some("error") => Err(Reflect::get(message, &"error".into())
             .ok()
             .and_then(|x| x.as_string())
@@ -1143,6 +1188,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.source_ids = Some(ids);
             app.explicit_ids = explicit_ids;
             app.periodic_identity = load.periodic.map(|grid| (grid, load.parsed));
+            load.accepted_packet = Some(seq);
             let _ = app
                 .canvas
                 .set_attribute("data-snapshot-sequence", &seq.to_string());
@@ -1157,6 +1203,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 app.clear_bonds();
                 app.bond_status.set_text_content(Some(&error));
             }
+            snapshot_counts(app, message);
             app.inform_progress();
             Ok(())
         }
