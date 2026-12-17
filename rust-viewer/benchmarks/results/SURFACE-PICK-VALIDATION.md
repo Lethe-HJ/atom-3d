@@ -34,3 +34,37 @@ running `benchmarks/smoke_chrome.mjs`. Add `ATOM3D_DENSITY_INDEX=1` with
 `ATOM3D_DENSITY_FILE` pointing at the pinned silicon sample for the Worker
 oracle check. Cloud execution used SwiftShader and is not a Mac performance
 measurement.
+
+## M5 / 32 GB, Chrome native headless and Apple Metal
+
+Five interleaved loopback runs per build used the same 11,222,395-atom Au file
+and the same runner. No visible window was opened or activated. These are
+same-session comparisons, not numbers to mix with the original baseline; rAF
+intervals are not physical screen presentation or GPU elapsed time.
+
+| Metric | BVH without UI | Isosurface mode added |
+|---|---:|---:|
+| First submitted preview median | 223.9 ms | 224.0 ms |
+| Complete import median | 874.9 ms | 864.0 ms |
+| First validated atom pick metric median | 925.1 ms | 901.5 ms |
+| Median per-run rAF P95 | 16.8 ms | 16.7 ms |
+
+Candidate preview values were 337.9, 224.0, 228.7, 217.7, 219.9 ms;
+baseline 223.3, 229.5, 227.2, 220.1, 223.9 ms. The slow candidate run is kept.
+The samples do not establish a speedup. A distinct 10,000,000-row fixture
+completed in 2040.8 ms (single run); selection resolved source row 4,940,263
+and matched the scientific file coordinates.
+
+All eight real-silicon screenshots had identical canvas interiors. Seven PNG
+files were byte-identical; the last differed by at most three channel levels
+in three pixels confined to the rounded exterior canvas border. Both angular
+images at full opacity and hidden states were exercised, and zero alpha matched
+hidden. The 35,756-triangle real-Si Worker index took 9.3 ms cold in this run
+(6.6 ms after changing threshold); 22 hits out of 32 matched a scalar triangle
+oracle, with the other 10 correctly missing.
+
+The [independent preview](https://81.71.84.163/atom-3d/versions/r3-surface-pick-77a3a7ad/)
+was served from GitHub artifact `0ba7a01a30874e63cbbe8dac2efa0a7a54202e69`.
+The Nginx route was checked on the VPS with immutable cache and asset hashes,
+and then the public HTTPS URL passed native-headless point selection and loading
+the static silicon sample. The default URL and production tag were not changed.
