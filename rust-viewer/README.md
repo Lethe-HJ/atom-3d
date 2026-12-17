@@ -25,13 +25,15 @@ The built-in LiFePO₄ crystal shows its 28 atoms and unit cell.
 ## Edit and export
 
 Open a plain single-frame XYZ (up to 100,000 atoms), then expand **编辑与导出**.
-Click an atom to change its element and absolute Å coordinates, or use the batch
-form to replace and/or translate all atoms matching one element. Each batch is
-one undo operation. Export downloads an edited XYZ from the browser and keeps the
+Click an atom to change its element and absolute Å coordinates or to delete it.
+Enter an element and coordinates to add an atom. The batch form replaces,
+translates, or deletes all atoms matching one element. Each batch is one undo
+operation, and deleting the final atom is rejected. Surviving IDs and atom order
+remain stable within this session; plain XYZ does not store those IDs. Export downloads an edited XYZ from the browser and keeps the
 source comment, row order, and f64 round-trip precision. The original file is
 not overwritten. ExtXYZ, MOL/SDF, periodic replicas, and trajectories remain
-read-only in this editor. Position edits rebuild the bounded spatial index in
-the Worker; the 10M viewer path stays read-only.
+read-only in this editor. Position edits and deletions rebuild the bounded spatial index in
+the Worker; appends reuse it; the 10M viewer path stays read-only.
 
 ## Streaming and precision
 

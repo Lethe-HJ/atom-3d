@@ -50,6 +50,8 @@
             <label>元素 <input id="edit-element" type="text" maxlength="2" autocomplete="off"></label>
             <label>X Y Z（Å） <input id="edit-position" type="text" autocomplete="off" placeholder="例如 1.25 0 -2"></label>
             <button id="edit-apply" type="button" disabled>应用到选中原子</button>
+            <button id="edit-add" type="button">按上方元素和坐标添加</button>
+            <button id="edit-delete" type="button" disabled>删除选中原子</button>
           </div>
           <div class="edit-group">
             <strong>按元素批量</strong>
@@ -57,6 +59,7 @@
             <label>替换为（可空） <input id="edit-replace" type="text" maxlength="2" autocomplete="off"></label>
             <label>ΔX ΔY ΔZ（Å） <input id="edit-offset" type="text" value="0 0 0" autocomplete="off"></label>
             <button id="edit-batch" type="button">应用到全部匹配原子</button>
+            <button id="edit-batch-delete" type="button">删除全部匹配原子</button>
           </div>
           <div class="edit-actions">
             <button id="edit-undo" type="button" disabled>撤销</button>

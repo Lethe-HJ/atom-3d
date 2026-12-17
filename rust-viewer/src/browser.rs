@@ -213,6 +213,7 @@ struct EditorControls {
     replacement: HtmlInputElement,
     offset: HtmlInputElement,
     apply: Element,
+    delete: Element,
     undo: Element,
     redo: Element,
     available: bool,
@@ -234,6 +235,7 @@ impl EditorControls {
             replacement: required(doc, "edit-replace")?,
             offset: required(doc, "edit-offset")?,
             apply: required(doc, "edit-apply")?,
+            delete: required(doc, "edit-delete")?,
             undo: required(doc, "edit-undo")?,
             redo: required(doc, "edit-redo")?,
             available: false,
@@ -257,8 +259,12 @@ impl EditorControls {
                 let _ = control.set_attribute("disabled", "");
             }
         }
-        toggle(&self.group, self.available && !self.pending);
-        toggle(&self.apply, selected && !self.refresh);
+        toggle(
+            &self.group,
+            self.available && !self.pending && !self.refresh,
+        );
+        toggle(&self.apply, selected);
+        toggle(&self.delete, selected);
         toggle(&self.undo, self.can_undo);
         toggle(&self.redo, self.can_redo);
     }
@@ -322,6 +328,10 @@ impl App {
     }
 
     fn may_replace_structure(&self) -> bool {
+        if self.editor.pending || self.editor.refresh {
+            self.editor.status("等待当前编辑完成后再切换结构。");
+            return false;
+        }
         !self.editor.dirty
             || self
                 .window
@@ -360,7 +370,7 @@ impl App {
             set_field(&request, "kind", "export-xyz".into())?;
         } else {
             let invalid = || JsValue::from_str("请输入三个有效坐标，以空格分隔。");
-            let row = if command == "row" {
+            let row = if matches!(command, "row" | "delete-row") {
                 self.selected_id
                     .filter(|_| self.selected.is_some() && !e.refresh)
                     .ok_or_else(|| JsValue::from_str("请先点选原子。"))?
@@ -368,7 +378,7 @@ impl App {
                 0
             };
             let coords = match command {
-                "row" => e.position.value(),
+                "row" | "add" => e.position.value(),
                 "element" => e.offset.value(),
                 _ => "0 0 0".into(),
             };
@@ -380,12 +390,12 @@ impl App {
             if values.len() != 3 || !values.iter().all(|val| val.is_finite()) {
                 return Err(invalid());
             }
-            let replace = if command == "row" {
+            let replace = if matches!(command, "row" | "add") {
                 e.element.value()
             } else {
                 e.replacement.value()
             };
-            if command == "row" && replace.trim().is_empty() {
+            if matches!(command, "row" | "add") && replace.trim().is_empty() {
                 return Err(JsValue::from_str("请输入元素符号。"));
             }
             set_field(&request, "kind", "edit".into())?;
@@ -1270,12 +1280,27 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                         if !bounds.iter().all(|n| n.is_finite()) {
                             return Err("无效的编辑后坐标范围。".into());
                         }
+                        let count = number(message, "count")
+                            .filter(|n| (1..=crate::editor::EDIT_LIMIT).contains(n))
+                            .ok_or("无效的编辑后原子数。")?;
                         let load = app.progressive.as_mut().ok_or("结构已关闭。")?;
                         load.bounds = Some(bounds);
+                        load.declared = count;
+                        load.parsed = count;
+                        let _ = app
+                            .canvas
+                            .set_attribute("data-import-parsed", &count.to_string());
+                        let _ = app
+                            .canvas
+                            .set_attribute("data-import-declared", &count.to_string());
                         load.in_flight = None;
                         load.dirty = true;
                         app.editor.dirty = true;
                         app.editor.refresh = true;
+                        // Suspend details and selection highlight while the displayed
+                        // slots still belong to the preceding revision.
+                        app.selected = None;
+                        app.details.set_text_content(Some("正在更新选中原子…"));
                         app.clear_bonds();
                         app.editor
                             .status(&format!("已更新 {changed} 个源原子；可导出 XYZ。"));
@@ -1449,6 +1474,19 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             if !ids.iter().all(|id| *id < load.declared) {
                 return Err("XYZ Worker 返回无效的原子编号。".into());
             }
+            let stable =
+                Reflect::get(message, &"stableIds".into()).map_err(|_| "无效的编辑原子编号。")?;
+            let ids = if stable.is_undefined() {
+                ids
+            } else {
+                let stable = stable
+                    .dyn_into::<Uint32Array>()
+                    .map_err(|_| "无效的编辑原子编号。")?;
+                if !load.editable_xyz || stable.length() as usize != ids.len() {
+                    return Err("无效的编辑原子编号。".into());
+                }
+                stable.to_vec()
+            };
             let display = load.frame.ok_or("XYZ 预览没有视图范围。")?.display(&sample);
             app.gpu.set_model(&sample, &display);
             app.selected = app
@@ -1950,6 +1988,9 @@ pub async fn start() -> Result<(), JsValue> {
 
     for (id, command) in [
         ("edit-apply", "row"),
+        ("edit-add", "add"),
+        ("edit-delete", "delete-row"),
+        ("edit-batch-delete", "delete-element"),
         ("edit-batch", "element"),
         ("edit-undo", "undo"),
         ("edit-redo", "redo"),
@@ -2071,7 +2112,10 @@ pub async fn start() -> Result<(), JsValue> {
         }
         let x = ((f64::from(event.client_x()) - rect.left()) * 2.0 / rect.width() - 1.0) as f32;
         let y = (1.0 - (f64::from(event.client_y()) - rect.top()) * 2.0 / rect.height()) as f32;
-        if app.editor.refresh || app.trajectory.as_ref().is_some_and(|t| t.loading) {
+        if app.editor.pending
+            || app.editor.refresh
+            || app.trajectory.as_ref().is_some_and(|t| t.loading)
+        {
             return;
         }
         let hit = app.view.pick_with_radius(

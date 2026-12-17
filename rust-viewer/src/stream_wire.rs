@@ -109,7 +109,7 @@ impl StreamingXyz {
     }
 
     pub fn parsed(&self) -> u32 {
-        self.parser.parsed()
+        self.scene.len()
     }
 
     pub fn declared(&self) -> u32 {
@@ -142,17 +142,28 @@ impl StreamingXyz {
             return Err(js_error("此结构不能在当前版本编辑。"));
         }
         let history = self.history.get_or_insert_with(Default::default);
+        let symbol =
+            |name: &str| Element::parse(name).ok_or_else(|| js_error("元素符号无效，区分大小写。"));
+        let coords = || -> Result<DVec3, JsValue> {
+            let xyz: [f64; 3] = values
+                .try_into()
+                .map_err(|_| js_error("请输入三个坐标。"))?;
+            Ok(DVec3::from_array(xyz))
+        };
         let changed = match command {
             "undo" => history.undo(&mut self.scene),
             "redo" => history.redo(&mut self.scene),
+            "add" => history
+                .add(&mut self.scene, symbol(replace)?, coords()?)
+                .map_err(js_error)?,
+            "delete-row" => history
+                .remove(&mut self.scene, EditTarget::Row(row))
+                .map_err(js_error)?,
+            "delete-element" => history
+                .remove(&mut self.scene, EditTarget::Element(symbol(filter)?))
+                .map_err(js_error)?,
             "row" | "element" => {
-                let xyz: [f64; 3] = values
-                    .try_into()
-                    .map_err(|_| js_error("请输入三个坐标。"))?;
-                let xyz = DVec3::from_array(xyz);
-                let symbol = |name: &str| {
-                    Element::parse(name).ok_or_else(|| js_error("元素符号无效，区分大小写。"))
-                };
+                let xyz = coords()?;
                 let element = if replace.is_empty() {
                     None
                 } else {
@@ -180,6 +191,22 @@ impl StreamingXyz {
             u32::from(history.can_undo()),
             u32::from(history.can_redo()),
         ]))
+    }
+
+    /// Extra editor IDs are not used by the dense bond computation and
+    /// exist only for bounded, structurally edited plain XYZ files.
+    pub fn stable_editor_ids(&self, snapshot: &[u8]) -> Result<Box<[u32]>, JsValue> {
+        let Some(ids) = self.history.as_ref().and_then(|h| h.stable_ids()) else {
+            return Ok(Box::new([]));
+        };
+        bond_rows(snapshot, false)?
+            .map(|row| {
+                ids.get(bond_row_id(row))
+                    .copied()
+                    .ok_or_else(|| js_error("无效的编辑原子编号。"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Vec::into_boxed_slice)
     }
 
     pub fn xyz_export_chunk(&self, from: u32) -> Result<Box<[u8]>, JsValue> {

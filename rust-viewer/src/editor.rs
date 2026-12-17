@@ -29,11 +29,38 @@ struct Change {
     after: LodAtom,
 }
 
+#[derive(Clone, Copy)]
+struct StableAtom {
+    id: u32,
+    point: DVec3,
+    element: Element,
+}
+
+enum Transaction {
+    Patch(Vec<Change>),
+    Insert(Vec<(u32, StableAtom)>),
+    Remove(Vec<(u32, StableAtom)>),
+}
+
+impl Transaction {
+    fn len(&self) -> usize {
+        match self {
+            Self::Patch(rows) => rows.len(),
+            Self::Insert(rows) | Self::Remove(rows) => rows.len(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct EditHistory {
-    past: VecDeque<Vec<Change>>,
-    future: Vec<Vec<Change>>,
+    past: VecDeque<Transaction>,
+    future: Vec<Transaction>,
     past_rows: usize,
+    // Dense scene slots stay consecutive for culling, bond lookup and export.
+    // Not allocated until the first insertion/deletion; IDs are ascending in
+    // file order and a previously allocated ID is never assigned again.
+    ids: Option<Vec<u32>>,
+    next_id: Option<u32>,
 }
 
 impl EditHistory {
@@ -45,6 +72,54 @@ impl EditHistory {
         !self.future.is_empty()
     }
 
+    pub fn stable_ids(&self) -> Option<&[u32]> {
+        self.ids.as_deref()
+    }
+
+    fn stable(&self, scene: &StreamScene, row: u32) -> StableAtom {
+        let atom = scene.atom(row);
+        StableAtom {
+            id: self.ids.as_ref().map_or(row, |ids| ids[row as usize]),
+            point: atom.point,
+            element: atom.element,
+        }
+    }
+
+    fn dense(&self, scene: &StreamScene, id: u32) -> Result<u32, &'static str> {
+        match &self.ids {
+            Some(ids) => ids.binary_search(&id).ok().map(|idx| idx as u32),
+            None => (id < scene.len()).then_some(id),
+        }
+        .ok_or("未选中有效原子，或该原子已被删除。")
+    }
+
+    fn set_new(&mut self, scene: &mut StreamScene, command: Transaction) -> usize {
+        let count = command.len();
+        if count != 0 {
+            self.write(scene, &command, true);
+            self.future.clear();
+            self.past_rows += count;
+            self.past.push_back(command);
+            while self.past_rows > HISTORY_ROWS || self.past.len() > HISTORY_COMMANDS {
+                self.past_rows -= self.past.pop_front().expect("history").len();
+            }
+        }
+        count
+    }
+
+    fn valid_size(scene: &StreamScene) -> Result<(), &'static str> {
+        (1..=EDIT_LIMIT)
+            .contains(&scene.len())
+            .then_some(())
+            .ok_or("目前只编辑不超过 10 万原子的单帧 XYZ。")
+    }
+
+    fn valid_point(point: DVec3) -> Result<(), &'static str> {
+        (point.is_finite() && point.abs().max_element() <= 1.0e12)
+            .then_some(())
+            .ok_or("坐标须为有限数字，且每轴绝对值不超过 10¹² Å；未修改任何原子。")
+    }
+
     pub fn apply(
         &mut self,
         scene: &mut StreamScene,
@@ -52,14 +127,13 @@ impl EditHistory {
         element: Option<Element>,
         position: EditPosition,
     ) -> Result<usize, &'static str> {
-        let len = scene.len();
-        if !(1..=EDIT_LIMIT).contains(&len) {
-            return Err("目前只编辑不超过 10 万原子的单帧 XYZ。");
-        }
+        Self::valid_size(scene)?;
         let positions = match target {
-            EditTarget::Row(row) if row < len => row..row + 1,
-            EditTarget::Row(_) => return Err("未选中有效源原子。"),
-            EditTarget::Element(_) => 0..len,
+            EditTarget::Row(id) => {
+                let row = self.dense(scene, id)?;
+                row..row + 1
+            }
+            EditTarget::Element(_) => 0..scene.len(),
         };
         let mut changes = Vec::new();
         for row in positions {
@@ -71,9 +145,7 @@ impl EditHistory {
                 EditPosition::Absolute(value) => value,
                 EditPosition::Offset(delta) => before.point + delta,
             };
-            if !point.is_finite() || point.abs().max_element() > 1.0e12 {
-                return Err("坐标须为有限数字，且每轴绝对值不超过 10¹² Å；未修改任何原子。");
-            }
+            Self::valid_point(point)?;
             let after = LodAtom {
                 point,
                 element: element.unwrap_or(before.element),
@@ -83,25 +155,59 @@ impl EditHistory {
                 changes.push(Change { row, before, after });
             }
         }
-        let count = changes.len();
-        if count == 0 {
-            return Ok(0);
+        Ok(self.set_new(scene, Transaction::Patch(changes)))
+    }
+
+    pub fn add(
+        &mut self,
+        scene: &mut StreamScene,
+        element: Element,
+        point: DVec3,
+    ) -> Result<usize, &'static str> {
+        Self::valid_size(scene)?;
+        Self::valid_point(point)?;
+        let row = scene.len();
+        if row >= EDIT_LIMIT {
+            return Err("已达到 10 万原子的编辑上限。");
         }
-        Self::write(scene, &changes, true);
-        self.future.clear();
-        self.past_rows += count;
-        self.past.push_back(changes);
-        while self.past_rows > HISTORY_ROWS || self.past.len() > HISTORY_COMMANDS {
-            self.past_rows -= self.past.pop_front().expect("history").len();
+        let id = self.next_id.unwrap_or(row);
+        self.next_id = Some(id.checked_add(1).ok_or("本次编辑的原子编号已用完。")?);
+        Ok(self.set_new(
+            scene,
+            Transaction::Insert(vec![(row, StableAtom { id, point, element })]),
+        ))
+    }
+
+    pub fn remove(
+        &mut self,
+        scene: &mut StreamScene,
+        target: EditTarget,
+    ) -> Result<usize, &'static str> {
+        Self::valid_size(scene)?;
+        let rows = match target {
+            EditTarget::Row(id) => {
+                let row = self.dense(scene, id)?;
+                vec![(row, self.stable(scene, row))]
+            }
+            EditTarget::Element(wanted) => (0..scene.len())
+                .filter(|&row| scene.atom(row).element == wanted)
+                .map(|row| (row, self.stable(scene, row)))
+                .collect::<Vec<_>>(),
+        };
+        if rows.len() == scene.len() as usize {
+            return Err("至少保留一个原子；未删除任何原子。");
         }
-        Ok(count)
+        if !rows.is_empty() {
+            self.next_id.get_or_insert(scene.len());
+        }
+        Ok(self.set_new(scene, Transaction::Remove(rows)))
     }
 
     pub fn undo(&mut self, scene: &mut StreamScene) -> usize {
         let Some(changes) = self.past.pop_back() else {
             return 0;
         };
-        Self::write(scene, &changes, false);
+        self.write(scene, &changes, false);
         let count = changes.len();
         self.future.push(changes);
         self.past_rows -= count;
@@ -112,27 +218,68 @@ impl EditHistory {
         let Some(changes) = self.future.pop() else {
             return 0;
         };
-        Self::write(scene, &changes, true);
+        self.write(scene, &changes, true);
         let count = changes.len();
         self.past.push_back(changes);
         self.past_rows += count;
         count
     }
 
-    fn write(scene: &mut StreamScene, changes: &[Change], forward: bool) {
-        let mut moved = false;
-        for change in changes {
-            moved |= change.before.point != change.after.point;
-            let atom = if forward { change.after } else { change.before };
-            debug_assert_eq!(atom.id, scene.atom(change.row).id);
-            scene.replace_row(change.row, atom.point, atom.element);
+    fn write(&mut self, scene: &mut StreamScene, transaction: &Transaction, forward: bool) {
+        let (rows, insert) = match transaction {
+            Transaction::Patch(changes) => {
+                let mut moved = false;
+                for change in changes {
+                    moved |= change.before.point != change.after.point;
+                    let atom = if forward { change.after } else { change.before };
+                    debug_assert_eq!(atom.id, scene.atom(change.row).id);
+                    scene.replace_row(change.row, atom.point, atom.element);
+                }
+                if moved {
+                    scene.rebuild_index();
+                }
+                return;
+            }
+            Transaction::Insert(rows) => (rows, forward),
+            Transaction::Remove(rows) => (rows, !forward),
+        };
+
+        if insert && rows.len() == 1 && rows[0].0 == scene.len() {
+            // The common append path does not copy or rebuild the existing tree.
+            let ids = self.ids.get_or_insert_with(|| (0..scene.len()).collect());
+            let (slot, atom) = rows[0];
+            scene.push(slot, atom.point, atom.element);
+            ids.push(atom.id);
+            return;
         }
-        // The fixed-size edit path rebuilds only for positions; element-only
-        // changes keep the existing spatial partition. Larger edits need an
-        // incrementally updatable index before increasing EDIT_LIMIT.
-        if moved {
-            scene.rebuild_index();
+
+        let len = if insert {
+            scene.len() + rows.len() as u32
+        } else {
+            scene.len() - rows.len() as u32
+        };
+        let mut ids = Vec::with_capacity(len as usize);
+        let mut next = StreamScene::new();
+        let mut changes = rows.iter().peekable();
+        let mut previous = 0;
+        for slot in 0..len {
+            let atom = if insert && changes.peek().is_some_and(|(row, _)| *row == slot) {
+                changes.next().expect("insert row").1
+            } else {
+                while !insert && changes.peek().is_some_and(|(row, _)| *row == previous) {
+                    changes.next();
+                    previous += 1;
+                }
+                let atom = self.stable(scene, previous);
+                previous += 1;
+                atom
+            };
+            next.push(slot, atom.point, atom.element);
+            ids.push(atom.id);
         }
+        debug_assert!(ids.is_sorted() && !ids.windows(2).any(|w| w[0] == w[1]));
+        *scene = next;
+        self.ids = Some(ids);
     }
 }
 
@@ -213,6 +360,74 @@ mod tests {
         )
         .unwrap();
         assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn topology_stable_keys_and_dense_slots_diverge_without_reusing_ids() {
+        let mut s = fixture();
+        let mut h = EditHistory::default();
+        let c = Element::parse("C").unwrap();
+        assert_eq!(h.remove(&mut s, EditTarget::Row(1)).unwrap(), 1);
+        assert_eq!(h.stable_ids().unwrap(), [0, 2]);
+        assert_eq!(s.atom(1).id, 1);
+        assert_eq!(s.atom(1).point, DVec3::splat(2.));
+        assert!(h
+            .apply(
+                &mut s,
+                EditTarget::Row(1),
+                Some(c),
+                EditPosition::Offset(DVec3::ZERO)
+            )
+            .is_err());
+        assert_eq!(
+            h.apply(
+                &mut s,
+                EditTarget::Row(2),
+                Some(c),
+                EditPosition::Offset(DVec3::ZERO)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(s.atom(1).element, c);
+        assert_eq!(h.undo(&mut s), 1);
+        assert_eq!(h.undo(&mut s), 1);
+        assert_eq!(h.stable_ids().unwrap(), [0, 1, 2]);
+        assert_eq!(s.atom(1).element.symbol(), "O");
+        assert_eq!(h.redo(&mut s), 1);
+        assert_eq!(h.redo(&mut s), 1);
+        assert_eq!(h.add(&mut s, c, DVec3::X).unwrap(), 1);
+        assert_eq!(h.stable_ids().unwrap(), [0, 2, 3]);
+        assert_eq!(h.undo(&mut s), 1);
+        assert_eq!(h.redo(&mut s), 1);
+        assert_eq!(h.stable_ids().unwrap(), [0, 2, 3]);
+        assert_eq!(h.undo(&mut s), 1);
+        assert_eq!(h.add(&mut s, c, DVec3::Y).unwrap(), 1);
+        assert_eq!(h.stable_ids().unwrap(), [0, 2, 4]);
+        assert!(!h.can_redo());
+        assert_eq!(s.atom(2).point, DVec3::Y);
+    }
+
+    #[test]
+    fn topology_batch_restores_leading_interior_and_trailing_rows_in_order() {
+        let mut s = fixture();
+        let mut h = EditHistory::default();
+        let wanted = EditTarget::Element(Element::parse("H").unwrap());
+        assert_eq!(h.remove(&mut s, wanted).unwrap(), 2);
+        assert_eq!(s.len(), 1);
+        assert_eq!(h.stable_ids().unwrap(), [1]);
+        assert!(h.remove(&mut s, EditTarget::Row(1)).is_err());
+        assert_eq!(h.undo(&mut s), 2);
+        assert_eq!(
+            std::str::from_utf8(&xyz_chunk(&s, "order", 0)).unwrap(),
+            "3\norder\nH 0e0 0e0 0e0\nO 1e0 1e0 1e0\nH 2e0 2e0 2e0\n"
+        );
+        assert_eq!(h.redo(&mut s), 2);
+        assert_eq!(h.stable_ids().unwrap(), [1]);
+        assert_eq!(
+            std::str::from_utf8(&xyz_chunk(&s, "order", 0)).unwrap(),
+            "1\norder\nO 1e0 1e0 1e0\n"
+        );
     }
 
     #[test]

@@ -167,6 +167,13 @@ self.onmessage = ({ data }) => {
       }
       const message = { kind: 'snapshot', seq: data.seq, bytes, sampleMs: timings.sampleMs, reused:snapshotCache.reused, sent:snapshotCache.sent };
       const transfers = [bytes.buffer];
+      if (editRevision !== 0) {
+        const ids = scene.stable_editor_ids(bytes);
+        if (ids.length) {
+          message.stableIds = ids;
+          transfers.push(ids.buffer);
+        }
+      }
       if (data.bonds === true && explicit) {
         const records=scene.explicit_orders(bytes);
         const pairs=new Uint32Array(2+records.length/3*2);
@@ -213,7 +220,7 @@ self.onmessage = ({ data }) => {
           bondCache?.free();
           bondCache = undefined;
         }
-        self.postMessage({kind:'edit-result', changed, undo:!!undo, redo:!!redo, bounds:scene.bounds()});
+        self.postMessage({kind:'edit-result', changed, undo:!!undo, redo:!!redo, bounds:scene.bounds(), count:scene.parsed()});
       }
     } catch (error) {
       self.postMessage({kind:'edit-error', error:String(error)});

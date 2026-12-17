@@ -698,6 +698,50 @@ try {
     await choose(exported);
     await poll(contains(el('structure')+'.textContent','exact-one-edited.xyz')+' && '+editable);
 
+    const topology = join(root, 'topology.xyz');
+    await writeFile(topology, '1\nadd-delete\nSi 2.6 -3.125 1.25\n');
+    await choose(topology);
+    await poll(contains(el('structure')+'.textContent','topology.xyz')+' && '+editable);
+    await set('edit-element', 'N');
+    await set('edit-position', '2.8 -3.125 1.25');
+    await click('edit-add');
+    await poll(state('importParsed')+' === "2" && '+editable);
+    const center = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+    await send('Input.dispatchMouseEvent', { type:'mousePressed', ...center, button:'left', clickCount:1 });
+    await send('Input.dispatchMouseEvent', { type:'mouseReleased', ...center, button:'left', clickCount:1 });
+    await poll(contains(el('selection')+'.textContent', '原子 #1 · Si'));
+    await click('edit-delete');
+    await poll(state('importParsed')+' === "1" && '+editable);
+    await poll(contains(el('selection')+'.textContent', '未选中'));
+    await click('edit-undo');
+    await poll(state('importParsed')+' === "2" && '+editable);
+    await click('edit-redo');
+    await poll(state('importParsed')+' === "1" && '+editable);
+    await set('edit-match', 'N');
+    await click('edit-batch-delete');
+    await poll(contains(editorStatus,'至少保留一个原子')+' && '+editable);
+    await click('edit-export');
+    const [topologyOut, topologyText] = await downloaded('topology-edited.xyz');
+    assert.equal(topologyText, '1\nadd-delete\nN 2.8e0 -3.125e0 1.25e0\n');
+    await choose(topologyOut);
+    await poll(contains(el('structure')+'.textContent','topology-edited.xyz')+' && '+editable);
+
+    const editBonds = join(root, 'edit-bonds.xyz');
+    await writeFile(editBonds, '2\nC-H\nC 0 0 0\nH 1.09 0 0\n');
+    await choose(editBonds);
+    await poll(contains(el('structure')+'.textContent','edit-bonds.xyz')+' && '+editable);
+    if (!await js(el('bonds')+'.checked')) await click('bonds');
+    await poll(state('bondCount')+' === "1"');
+    await set('edit-match', 'H');
+    await click('edit-batch-delete');
+    await poll(state('bondCount')+' === "0" && '+editable);
+    await click('edit-undo');
+    await poll(state('bondCount')+' === "1" && '+editable);
+    await click('edit-export');
+    await downloaded('edit-bonds-edited.xyz');
+    await click('bonds');
+    await poll('!'+state('bondCount'));
+
     const batch = join(root, 'batch.xyz');
     const count = 100000;
     await writeFile(batch, count+'\n材料批量测试\nHe 0 0 0\n'+
@@ -725,12 +769,29 @@ try {
     await poll(contains(el('structure')+'.textContent','batch-edited.xyz')+' && '+editable, 25000);
     assert.equal((await metrics()).importParsed, String(count));
 
+    await set('edit-element','Au');
+    await set('edit-position','0 0 0');
+    await click('edit-add');
+    await poll(contains(editorStatus,'已达到 10 万原子')+' && '+editable);
+    await set('edit-match', 'C');
+    await click('edit-batch-delete');
+    await poll(state('importParsed')+' === "1" && '+editable);
+    await click('edit-undo');
+    await poll(state('importParsed')+' === "100000" && '+editable);
+    await click('edit-redo');
+    await poll(state('importParsed')+' === "1" && '+editable);
+    await click('edit-export');
+    const [batchDeleted, batchDeletedText] = await downloaded('batch-edited-edited.xyz');
+    assert.equal(batchDeletedText,'1\n材料批量测试\nHe 0e0 0e0 0e0\n');
+    await choose(batchDeleted);
+    await poll(contains(el('structure')+'.textContent','batch-edited-edited.xyz')+' && '+editable);
+
     const tooLarge = join(root, 'read-only.xyz');
     await writeFile(tooLarge, '100001\nreadonly\n'+'H 0 0 0\n'.repeat(100001));
     await choose(tooLarge);
     await poll(contains(el('structure')+'.textContent','read-only.xyz')+' && '+state('importState')+' === "complete"', 25000);
     assert.equal(await js(el('edit-controls')+'.disabled'),true);
-    console.log('XYZ editor: picked atom, atomic validation, 99,999-row batch, undo/redo, native download and reopen, cap passed.');
+    console.log('XYZ editor: picked atom, atomic validation, 99,999-row batch update/deletion, add/delete, atomic final-row guard, undo/redo, native download and reopen, caps passed.');
   }
 
   if (process.env.ATOM3D_EXTXYZ === '1') {
