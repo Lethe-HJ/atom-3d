@@ -1,0 +1,343 @@
+{
+  "au": {
+    "stats": {
+      "old": {
+        "n": 5,
+        "first_ms": [
+          1215.9,
+          1223.5,
+          5875.8
+        ],
+        "complete_ms": [
+          1880.6,
+          1893.9,
+          6539
+        ],
+        "pick_ms": [
+          1905.2,
+          1938.5,
+          6585
+        ],
+        "rAF_p95_ms": [
+          16.7,
+          16.8,
+          16.8
+        ],
+        "metrics_raw": [
+          {
+            "importFirstPreviewMs": 1215.9,
+            "importCompleteMs": 1880.6,
+            "importFirstPickMs": 1905.2
+          },
+          {
+            "importFirstPreviewMs": 1223.5,
+            "importCompleteMs": 1896.7,
+            "importFirstPickMs": 1945.2
+          },
+          {
+            "importFirstPreviewMs": 5875.8,
+            "importCompleteMs": 6539,
+            "importFirstPickMs": 6585
+          },
+          {
+            "importFirstPreviewMs": 1216.5,
+            "importCompleteMs": 1893.9,
+            "importFirstPickMs": 1938.5
+          },
+          {
+            "importFirstPreviewMs": 1224.1,
+            "importCompleteMs": 1889.2,
+            "importFirstPickMs": 1927.9
+          }
+        ],
+        "gpu": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": "",
+          "device": "",
+          "fallback": false
+        },
+        "chrome": "Chrome/159.0.8154.59",
+        "rssPeakMiB": [
+          1501.89,
+          1503.48,
+          1545.39
+        ]
+      },
+      "new": {
+        "n": 5,
+        "first_ms": [
+          1222.2,
+          1223.1,
+          1234.2
+        ],
+        "complete_ms": [
+          1884.1,
+          1890.6,
+          1893.9
+        ],
+        "pick_ms": [
+          1934.3,
+          1937.4,
+          1942
+        ],
+        "rAF_p95_ms": [
+          16.7,
+          16.8,
+          16.8
+        ],
+        "metrics_raw": [
+          {
+            "importFirstPreviewMs": 1234.2,
+            "importCompleteMs": 1893.8,
+            "importFirstPickMs": 1935.9
+          },
+          {
+            "importFirstPreviewMs": 1222.5,
+            "importCompleteMs": 1890.6,
+            "importFirstPickMs": 1942
+          },
+          {
+            "importFirstPreviewMs": 1232.9,
+            "importCompleteMs": 1893.9,
+            "importFirstPickMs": 1937.4
+          },
+          {
+            "importFirstPreviewMs": 1223.1,
+            "importCompleteMs": 1884.1,
+            "importFirstPickMs": 1937.4
+          },
+          {
+            "importFirstPreviewMs": 1222.2,
+            "importCompleteMs": 1887.2,
+            "importFirstPickMs": 1934.3
+          }
+        ],
+        "gpu": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": "",
+          "device": "",
+          "fallback": false
+        },
+        "chrome": "Chrome/159.0.8154.59",
+        "rssPeakMiB": [
+          1504.23,
+          1505.2,
+          1507.89
+        ]
+      }
+    },
+    "correctness": {
+      "old": {
+        "edges": [
+          [
+            6823,
+            7355,
+            54584
+          ]
+        ],
+        "coldWorker": [
+          10,
+          10.4,
+          10.5
+        ],
+        "warmWorker": [
+          7.4,
+          7.5,
+          7.7
+        ],
+        "rowsPicked": [
+          132916,
+          29819,
+          29819,
+          29819,
+          29819
+        ]
+      },
+      "new": {
+        "edges": [
+          [
+            6823,
+            7355,
+            54584
+          ]
+        ],
+        "coldWorker": [
+          10.1,
+          10.3,
+          10.7
+        ],
+        "warmWorker": [
+          7.4,
+          7.4,
+          8
+        ],
+        "rowsPicked": [
+          29819,
+          29819,
+          29819,
+          29819,
+          29819
+        ]
+      }
+    }
+  },
+  "periodic": {
+    "stats": {
+      "old": {
+        "n": 5,
+        "first_ms": [
+          40.5,
+          45.8,
+          47.8
+        ],
+        "complete_ms": [
+          11.2,
+          14.6,
+          16.7
+        ],
+        "pick_ms": [
+          54.7,
+          54.9,
+          55.1
+        ],
+        "rAF_p95_ms": [
+          16.7,
+          16.7,
+          16.8
+        ],
+        "metrics_raw": [
+          {
+            "importFirstPreviewMs": 40.5,
+            "importCompleteMs": 11.2,
+            "importFirstPickMs": 54.8
+          },
+          {
+            "importFirstPreviewMs": 42.1,
+            "importCompleteMs": 13.1,
+            "importFirstPickMs": 54.9
+          },
+          {
+            "importFirstPreviewMs": 45.8,
+            "importCompleteMs": 14.6,
+            "importFirstPickMs": 55.1
+          },
+          {
+            "importFirstPreviewMs": 47.8,
+            "importCompleteMs": 16.6,
+            "importFirstPickMs": 54.7
+          },
+          {
+            "importFirstPreviewMs": 46.5,
+            "importCompleteMs": 16.7,
+            "importFirstPickMs": 54.9
+          }
+        ],
+        "gpu": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": "",
+          "device": "",
+          "fallback": false
+        },
+        "chrome": "Chrome/159.0.8154.59"
+      },
+      "new": {
+        "n": 5,
+        "first_ms": [
+          29.7,
+          39.6,
+          44.1
+        ],
+        "complete_ms": [
+          5.4,
+          10.1,
+          14.2
+        ],
+        "pick_ms": [
+          54.6,
+          54.9,
+          59.9
+        ],
+        "rAF_p95_ms": [
+          16.7,
+          16.8,
+          16.8
+        ],
+        "metrics_raw": [
+          {
+            "importFirstPreviewMs": 34.8,
+            "importCompleteMs": 7.9,
+            "importFirstPickMs": 59.9
+          },
+          {
+            "importFirstPreviewMs": 43.3,
+            "importCompleteMs": 14,
+            "importFirstPickMs": 54.9
+          },
+          {
+            "importFirstPreviewMs": 29.7,
+            "importCompleteMs": 5.4,
+            "importFirstPickMs": 55.2
+          },
+          {
+            "importFirstPreviewMs": 39.6,
+            "importCompleteMs": 10.1,
+            "importFirstPickMs": 54.7
+          },
+          {
+            "importFirstPreviewMs": 44.1,
+            "importCompleteMs": 14.2,
+            "importFirstPickMs": 54.6
+          }
+        ],
+        "gpu": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": "",
+          "device": "",
+          "fallback": false
+        },
+        "chrome": "Chrome/159.0.8154.59"
+      }
+    },
+    "correctness": {
+      "old": {
+        "picks": [
+          "#24 · 副本 [52, 46, 52] · O · (243.0326, 276.1474, 536.9467)"
+        ],
+        "draw": [
+          "24576"
+        ]
+      },
+      "new": {
+        "picks": [
+          "#24 · 副本 [52, 46, 52] · O · (243.0326, 276.1474, 536.9467)"
+        ],
+        "draw": [
+          "24576"
+        ]
+      }
+    }
+  },
+  "exact": {
+    "bondSource": "inferable",
+    "importState": "complete",
+    "importParsed": "10000000",
+    "importDeclared": "10000000",
+    "importIoMs": "1014.400",
+    "importParseMs": "1760.700",
+    "importSampleMs": "30.000",
+    "importReadCalls": "132",
+    "importDrawn": "24576",
+    "snapshotSequence": "10",
+    "snapshotReused": "0",
+    "snapshotPayloads": "0",
+    "importFirstPreviewMs": "1225.200",
+    "importCompleteMs": "2815.100",
+    "importFirstPickMs": "2832.200",
+    "verifiedSourceRow": 4940263,
+    "fileChooserToFirstSuccessfulScriptedPickMs": 2834.533458
+  }
+}

@@ -2,9 +2,9 @@
 
 日期：2026-12-17
 
-状态（2026-12-17 更新）：B0/B1 已封存；R1–R4、原子拖动、编译期扩展入口已完成分批验证，并发布独立预览。见 [B1 基线](../rust-viewer/benchmarks/results/M5-PRE-REFACTOR-HEADLESS.md)、[V1 A/B 报告](../rust-viewer/benchmarks/results/M5-V1-REFACTOR-AB.md)、[周期指标复核](../rust-viewer/benchmarks/results/M5-V1-PERIODIC-DIAGNOSIS.md)及[最新 R5 注册验证](../rust-viewer/benchmarks/results/FEATURE-REGISTRY.md)。
+状态（2026-12-17 更新）：B0/B1 已封存；R1–R4、原子拖动、编译期注册和独立插件组合已完成分批验证。[B1 基线](../rust-viewer/benchmarks/results/M5-PRE-REFACTOR-HEADLESS.md)、[V1 对照](../rust-viewer/benchmarks/results/M5-V1-REFACTOR-AB.md)、[注册验证](../rust-viewer/benchmarks/results/FEATURE-REGISTRY.md)、[R6 验证和独立预览](../rust-viewer/benchmarks/results/OPTIONAL-EXTENSIONS.md)。
 
-**还未结项：** 成键与密度实际共用面板、生命周期和拾取入口，但默认组合仍要求各自的 UI 与运行适配器。继续从必备的文件拓扑/内置渲染中拆开可选推断，并验证省略扩展时核心和文件键仍可用。完成后再针对最终候选收尾；没有更改正式入口、主分支和正式 tag。
+**最后验收未结束：** 默认 R6 构建已通过原生无窗口比较；不编入推断或密度时，内置文件键、原子拾取和编辑不依赖它们。仍须在 M5 用最终默认 R6 和冻结 B1 做完整同轮复跑。正式入口、主分支和正式 tag 不变。
 
 ## 0. 范围和关口
 
