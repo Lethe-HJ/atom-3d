@@ -11,6 +11,7 @@ use web_sys::{
 };
 
 use crate::{
+    feature_mesh::FeatureMeshHost,
     fps_browser::FpsHud,
     gpu::Gpu,
     periodic::ReplicaGrid,
@@ -350,6 +351,7 @@ struct App {
     bond_control: HtmlInputElement,
     editor: EditorControls,
     density: DensityPanel,
+    feature_mesh: FeatureMeshHost,
 }
 
 impl App {
@@ -721,6 +723,12 @@ impl App {
             self.metric("data-bond-ms", ms);
         }
         Ok(())
+    }
+
+    fn reframe_model(&mut self, frame: Frame) {
+        let display = frame.display(&self.structure);
+        self.gpu.set_model(&self.structure, &display);
+        self.display = display;
     }
 
     fn replace_model(&mut self, name: &str, structure: Structure) {
@@ -2024,6 +2032,7 @@ pub async fn start() -> Result<(), JsValue> {
         bond_control: required::<HtmlInputElement>(&document, "bonds")?,
         editor: EditorControls::new(&document)?,
         density: DensityPanel::new(&document)?,
+        feature_mesh: FeatureMeshHost::default(),
     }));
     {
         let mut app = state.borrow_mut();

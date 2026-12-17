@@ -1008,6 +1008,13 @@ try {
         await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,label+'-density.png'),surface);
         await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,label+'-hidden.png'),hidden);
         assert.notDeepEqual(surface,hidden,'density visibility did not change canvas pixels');
+        if (process.env.ATOM3D_DENSITY_RACE === '1') {
+          await js(`(()=>{document.querySelector('#density-visible').click();
+            const x=document.querySelector('#density-opacity');x.value='0';x.dispatchEvent(new Event('input'));})()`);
+          assert.deepEqual(await capture(),hidden,'zero alpha did not hide the density pixels');
+          await js(`(()=>{const x=document.querySelector('#density-opacity');x.value='100';
+            x.dispatchEvent(new Event('input'));document.querySelector('#density-visible').click();})()`);
+        }
       }
       await js(`document.querySelector('#density-visible').click()`);
       const measured={label,grid:start.densityGrid,integral:start.densityIntegral,
@@ -1024,6 +1031,58 @@ try {
     if (process.env.ATOM3D_DENSITY_SAMPLE === '1') {
       await js(`document.querySelector('#density-sample').click()`);
       await density('static');
+    }
+    if (process.env.ATOM3D_DENSITY_RACE === '1') {
+      const localFile = resolve(process.env.ATOM3D_DENSITY_FILE);
+      await js(`(()=>{
+        const Original = window.Worker, replayed = new WeakSet(), entries = [], workers = [];
+        window.densityRace = {entries, workers, restore() { window.Worker=Original; }, replay(worker, data) {
+          const event=new MessageEvent('message',{data}); replayed.add(event); worker.dispatchEvent(event);
+        }};
+        window.Worker = class extends Original {
+          constructor(url, options) {
+            super(url,options);
+            if (!String(url).endsWith('density-worker.js')) return;
+            workers.push(this);
+            this.addEventListener('message', event => {
+              if (!replayed.has(event) && event.data.kind === 'surface') {
+                entries.push(event.data); event.stopImmediatePropagation();
+              }
+            });
+          }
+        };
+      })()`);
+      await choose(localFile,'#density-file');
+      await poll('densityRace.entries.length === 1');
+      await js('document.querySelector("#demo").click()');
+      await poll('!'+is('State'));
+      await choose(localFile,'#density-file');
+      await poll('densityRace.entries.length === 2');
+      assert.equal(await js(`(()=>{
+        const {entries,workers,replay}=densityRace;
+        const [old,current]=entries;
+        replay(workers[1],old);
+        replay(workers[1],{...current,iso:.38});
+        const c=document.querySelector('#scene').dataset;
+        return c.densityState==='computing' && !c.densityTriangles;
+      })()`),true,'reopened density accepted an obsolete owner or threshold');
+      await js(`(()=>{document.querySelector('#density-visible').click();
+        densityRace.replay(densityRace.workers[1],densityRace.entries[1]);})()`);
+      await poll(is('State')+' === "ready" && '+is('Visible')+' === "false" && Number('+is('Iso')+') === .2');
+      await js(`(()=>{const el=document.querySelector('#density-slider');
+        for(const v of [.28,.32,.38]){el.value=v;el.dispatchEvent(new Event('input'));}})()`);
+      await poll('densityRace.entries.length === 3');
+      await js('densityRace.replay(densityRace.workers[1],densityRace.entries[2])');
+      await poll('densityRace.entries.length === 4');
+      await js('densityRace.replay(densityRace.workers[1],densityRace.entries[3])');
+      await poll(is('State')+' === "ready" && '+is('Visible')+' === "false" && Number('+is('Iso')+') === .38');
+      await js(`(()=>{const {entries,workers,replay}=densityRace;
+        replay(workers[1],{...entries[1],kind:'surface-error',error:'obsolete failure'});})()`);
+      assert.equal((await metrics()).densityState,'ready');
+      await js('document.querySelector("#demo").click()');
+      await poll('!'+is('State'));
+      await js('densityRace.restore()');
+      console.log('Density: obsolete document/threshold and late error rejected; latest revision applied while hidden across close/reopen.');
     }
     const analytic = await js(`new Promise((ok,bad)=>{
       const worker=new Worker('./density-worker.js',{type:'module'});

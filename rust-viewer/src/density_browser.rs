@@ -1,7 +1,9 @@
 //! Density UI and request lifecycle. The Worker owns the scientific grid.
 use super::*;
 use crate::{
-    render_mesh::{MeshGeometry, MeshHandle},
+    density_request::{SurfaceReply, SurfaceRequests},
+    feature_mesh::{MeshCommit, MeshOwner, MeshRevision},
+    render_mesh::MeshGeometry,
     structure::Element as ChemicalElement,
 };
 use js_sys::Float32Array;
@@ -12,9 +14,7 @@ struct DensityJob {
     name: String,
     worker: WorkerEndpoint,
     volume: Option<DensityMeta>,
-    next_seq: u32,
-    running: Option<(u32, f32)>,
-    wanted: f32,
+    requests: SurfaceRequests,
 }
 
 struct DensityMeta {
@@ -25,7 +25,6 @@ struct DensityMeta {
 
 pub(super) struct DensityPanel {
     job: Option<DensityJob>,
-    mesh: Option<MeshHandle>,
     controls: Element,
     status: Element,
     info: Element,
@@ -40,7 +39,6 @@ impl DensityPanel {
     pub(super) fn new(doc: &Document) -> Result<Self, JsValue> {
         Ok(Self {
             job: None,
-            mesh: None,
             controls: required(doc, "density-controls")?,
             status: required(doc, "density-status")?,
             info: required(doc, "density-info")?,
@@ -64,15 +62,12 @@ impl DensityPanel {
         }
     }
 
-    fn remove_mesh(app: &mut App) {
-        if let Some(mesh) = app.density.mesh.take() {
-            app.gpu.remove_mesh(mesh);
-        }
-    }
-
     pub(super) fn clear(app: &mut App) {
-        if app.density.job.take().is_some() || app.canvas.has_attribute("data-density-state") {
-            DensityPanel::remove_mesh(app);
+        let job = app.density.job.take();
+        if job.is_some() || app.canvas.has_attribute("data-density-state") {
+            if let Some(job) = job {
+                app.feature_mesh.close(&mut app.gpu, job.requests.owner());
+            }
             app.bond_control.set_disabled(false);
             let p = &app.density;
             let _ = p.controls.set_attribute("disabled", "");
@@ -127,24 +122,31 @@ fn request_surface(app: &mut App) -> Result<(), JsValue> {
     let Some(meta) = &job.volume else {
         return Ok(());
     };
-    if job.running.is_some() {
-        return Ok(());
-    }
-    let token = job.next_seq.wrapping_add(1);
-    let req = Object::new();
     let frame = [
         meta.frame.center.x,
         meta.frame.center.y,
         meta.frame.center.z,
         meta.frame.scale,
     ];
-    set_field(&req, "kind", "surface".into())?;
-    set_field(&req, "seq", token.into())?;
-    set_field(&req, "iso", f64::from(job.wanted).into())?;
-    set_field(&req, "frame", Float64Array::from(frame.as_slice()).into())?;
-    job.worker.send(&req)?;
-    job.next_seq = token;
-    job.running = Some((token, job.wanted));
+    let mut sent = false;
+    if !job.requests.start(|request| {
+        let result = (|| -> Result<(), JsValue> {
+            let req = Object::new();
+            set_field(&req, "kind", "surface".into())?;
+            write_owner(&req, request.mesh.owner)?;
+            set_field(&req, "seq", request.mesh.revision.into())?;
+            set_field(&req, "iso", f64::from(request.iso).into())?;
+            set_field(&req, "frame", Float64Array::from(frame.as_slice()).into())?;
+            job.worker.send(&req)
+        })();
+        sent = result.is_ok();
+        sent
+    }) {
+        return Err(JsValue::from_str("无法向 Worker 请求等值面。"));
+    }
+    if !sent {
+        return Ok(());
+    }
     set_state(app, "computing");
     app.density
         .status("正在 Worker 中生成 Surface Nets 等值面…");
@@ -165,10 +167,9 @@ fn update_threshold(app: &mut App, value: f64) {
             .status(&format!("阈值需在 {low:.6} 至 {high:.6} 之间。"));
         return;
     }
-    if job.wanted.to_bits() == value.to_bits() {
+    if !job.requests.want(value) {
         return;
     }
-    job.wanted = value;
     app.density.controls_set_value(value);
     if request_surface(app).is_err() {
         app.density.status("无法向 Worker 请求等值面。");
@@ -181,13 +182,35 @@ fn fail_open(app: &mut App, text: &str) {
     app.density.status(text);
 }
 
-fn message(app: &mut App, m: JsValue) -> Result<(), String> {
+fn mesh_error(app: &App, text: &str) {
+    for attr in ["triangles", "vertices", "iso", "ms", "upload-ms"] {
+        let _ = app.canvas.remove_attribute(&format!("data-density-{attr}"));
+    }
+    set_state(app, "mesh-error");
+    app.density.status(text);
+}
+
+fn write_owner(packet: &Object, owner: MeshOwner) -> Result<(), JsValue> {
+    set_field(packet, "document", owner.document.into())?;
+    set_field(packet, "instance", owner.instance.into())
+}
+
+fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
+    if number(&m, "document") != Some(owner.document)
+        || number(&m, "instance") != Some(owner.instance)
+    {
+        return Ok(());
+    }
     let bad = || "电荷密度 Worker 返回无效数据。".to_string();
     let field = |k: &str| Reflect::get(&m, &k.into()).map_err(|_| bad());
     let kind = field("kind")?.as_string().ok_or_else(bad)?;
     match kind.as_str() {
         "ready" => {
-            let name = app.density.job.as_ref().ok_or_else(bad)?.name.clone();
+            let job = app.density.job.as_ref().ok_or_else(bad)?;
+            if job.volume.is_some() {
+                return Ok(());
+            }
+            let name = job.name.clone();
             let lattice = field("lattice")?
                 .dyn_into::<Float64Array>()
                 .map_err(|_| bad())?
@@ -239,9 +262,7 @@ fn message(app: &mut App, m: JsValue) -> Result<(), String> {
             }));
             let frame = Frame::from_bounds(meta_bounds(&model));
             app.replace_model(&name, model);
-            let geometr = frame.display(&app.structure);
-            app.gpu.set_model(&app.structure, &geometr);
-            app.display = geometr;
+            app.reframe_model(frame);
             app.bonds_enabled = false;
             app.bond_control.set_checked(false);
             app.bond_control.set_disabled(true);
@@ -261,7 +282,7 @@ fn message(app: &mut App, m: JsValue) -> Result<(), String> {
             let panel = &mut app.density;
             let job = panel.job.as_mut().ok_or_else(bad)?;
             job.volume = Some(meta);
-            job.wanted = init;
+            job.requests.want(init);
             panel.iso.set_min(&lo.to_string());
             panel.iso.set_max(&hi.to_string());
             panel.slider.set_min(&lo.to_string());
@@ -288,26 +309,26 @@ fn message(app: &mut App, m: JsValue) -> Result<(), String> {
             let Some(job) = &mut app.density.job else {
                 return Ok(());
             };
-            let Some((expected, previous)) = job.running else {
+            let Some(revision) = number(&m, "seq") else {
                 return Ok(());
             };
-            if number(&m, "seq") != Some(expected) {
+            let Some(iso) = field("iso")?.as_f64() else {
                 return Ok(());
-            }
-            job.running = None;
-            if job.wanted.to_bits() != previous.to_bits() {
-                return request_surface(app).map_err(|_| bad());
-            }
+            };
+            let reply = match job.requests.finish(MeshRevision { owner, revision }, iso) {
+                SurfaceReply::Ignore => return Ok(()),
+                SurfaceReply::Superseded => return request_surface(app).map_err(|_| bad()),
+                SurfaceReply::Latest(reply) => reply,
+            };
             if kind == "surface-error" {
-                DensityPanel::remove_mesh(app);
-                for attr in ["triangles", "vertices", "iso", "ms", "upload-ms"] {
-                    let _ = app.canvas.remove_attribute(&format!("data-density-{attr}"));
-                }
-                set_state(app, "mesh-error");
-                app.density.status(&format!(
-                    "等值面生成失败：{}",
-                    field("error")?.as_string().unwrap_or_default()
-                ));
+                app.feature_mesh.remove(&mut app.gpu, reply.mesh);
+                mesh_error(
+                    app,
+                    &format!(
+                        "等值面生成失败：{}",
+                        field("error")?.as_string().unwrap_or_default()
+                    ),
+                );
                 return Ok(());
             }
             let pos = field("positions")?
@@ -335,24 +356,23 @@ fn message(app: &mut App, m: JsValue) -> Result<(), String> {
             let mesh_pos = bytemuck::cast_slice::<f32, [f32; 3]>(&positions);
             let mesh_norm = bytemuck::cast_slice::<f32, [f32; 3]>(&normals);
             let upload_start = app.now();
-            if app.density.mesh.is_none() {
-                app.density.mesh = app.gpu.create_nearest_shell();
-            }
-            if !app.density.mesh.is_some_and(|handle| {
-                app.gpu.update_mesh(
-                    handle,
-                    MeshGeometry {
-                        positions: mesh_pos,
-                        normals: mesh_norm,
-                        indices: &indices,
-                    },
-                    app.density.opacity(),
-                )
-            }) {
-                DensityPanel::remove_mesh(app);
-                set_state(app, "mesh-error");
-                app.density.status("WebGPU 无法接收此等值面。");
-                return Ok(());
+            let alpha = app.density.opacity();
+            match app.feature_mesh.apply(
+                &mut app.gpu,
+                reply.mesh,
+                MeshGeometry {
+                    positions: mesh_pos,
+                    normals: mesh_norm,
+                    indices: &indices,
+                },
+                alpha,
+            ) {
+                MeshCommit::Applied => {}
+                MeshCommit::Stale => return Ok(()),
+                MeshCommit::Rejected => {
+                    mesh_error(app, "WebGPU 无法接收此等值面。");
+                    return Ok(());
+                }
             }
             app.metric("data-density-upload-ms", app.now() - upload_start);
             let _ = app
@@ -363,7 +383,7 @@ fn message(app: &mut App, m: JsValue) -> Result<(), String> {
                 .set_attribute("data-density-triangles", &triangles.to_string());
             let _ = app
                 .canvas
-                .set_attribute("data-density-iso", &previous.to_string());
+                .set_attribute("data-density-iso", &reply.iso.to_string());
             let ms = nonnegative(&m, "ms").unwrap_or(0.);
             app.metric("data-density-ms", ms);
             set_state(app, "ready");
@@ -385,59 +405,84 @@ fn open(state: &State, name: String, file: Option<web_sys::File>) -> Result<(), 
     if !state.borrow().may_replace_structure() {
         return Ok(());
     }
-    let job = {
+    let scope = {
         let mut app = state.borrow_mut();
         cancel_import(&mut app);
         app.abandon_partial();
         set_state(&app, "reading");
         app.density.status("正在读取并解析 CHGCAR…");
-        app.current_job
+        let document = app.current_job;
+        app.feature_mesh
+            .open(document)
+            .ok_or_else(|| JsValue::from_str("无法创建等值面会话。"))?
     };
     let weak = Rc::downgrade(state);
     let error_owner = Rc::downgrade(state);
-    let owner = WorkerEndpoint::launch(
-        WorkerProgram::Density,
-        move |data| {
-            let Some(state) = weak.upgrade() else {
-                return;
-            };
-            let mut app = state.borrow_mut();
-            if app.current_job != job || app.density.job.is_none() {
-                return;
-            }
-            if let Err(error) = message(&mut app, data) {
-                fail_open(&mut app, &error);
-            }
-            drop(app);
-            schedule(&state);
-        },
-        move |error| {
-            let Some(state) = error_owner.upgrade() else {
-                return;
-            };
-            let mut app = state.borrow_mut();
-            if app.current_job == job && app.density.job.is_some() {
-                fail_open(&mut app, &format!("电荷密度 Worker 错误：{error}"));
-            }
-        },
-    )?;
-    let request = Object::new();
-    set_field(&request, "kind", "open".into())?;
-    if let Some(file) = file {
-        set_field(&request, "file", file.into())?;
-    } else {
-        set_field(&request, "sample", true.into())?;
+    let start = (|| -> Result<(), JsValue> {
+        let worker = WorkerEndpoint::launch(
+            WorkerProgram::Density,
+            move |data| {
+                let Some(state) = weak.upgrade() else {
+                    return;
+                };
+                let mut app = state.borrow_mut();
+                if app.current_job != scope.document
+                    || !app
+                        .density
+                        .job
+                        .as_ref()
+                        .is_some_and(|job| job.requests.owner() == scope)
+                {
+                    return;
+                }
+                if let Err(error) = message(&mut app, scope, data) {
+                    fail_open(&mut app, &error);
+                }
+                drop(app);
+                schedule(&state);
+            },
+            move |error| {
+                let Some(state) = error_owner.upgrade() else {
+                    return;
+                };
+                let mut app = state.borrow_mut();
+                if app.current_job == scope.document
+                    && app
+                        .density
+                        .job
+                        .as_ref()
+                        .is_some_and(|job| job.requests.owner() == scope)
+                {
+                    fail_open(&mut app, &format!("电荷密度 Worker 错误：{error}"));
+                    drop(app);
+                    schedule(&state);
+                }
+            },
+        )?;
+        let request = Object::new();
+        set_field(&request, "kind", "open".into())?;
+        write_owner(&request, scope)?;
+        if let Some(file) = file {
+            set_field(&request, "file", file.into())?;
+        } else {
+            set_field(&request, "sample", true.into())?;
+        }
+        worker.send(&request)?;
+        state.borrow_mut().density.job = Some(DensityJob {
+            name,
+            worker,
+            volume: None,
+            requests: SurfaceRequests::new(scope),
+        });
+        Ok(())
+    })();
+    if start.is_err() {
+        let mut app = state.borrow_mut();
+        let app = &mut *app;
+        app.feature_mesh.close(&mut app.gpu, scope);
     }
-    owner.send(&request)?;
-    state.borrow_mut().density.job = Some(DensityJob {
-        name,
-        worker: owner,
-        volume: None,
-        next_seq: 0,
-        running: None,
-        wanted: 0.,
-    });
-    Ok(())
+    schedule(state);
+    start
 }
 
 pub(super) fn bind(state: &State, doc: &Document) -> Result<(), JsValue> {
@@ -494,8 +539,9 @@ pub(super) fn bind(state: &State, doc: &Document) -> Result<(), JsValue> {
                 .set_attribute("data-density-visible", &p.visible.checked().to_string());
             p.opacity_label
                 .set_text_content(Some(&format!("{}%", p.opacity.value())));
-            if let Some(mesh) = app.density.mesh {
-                app.gpu.set_mesh_opacity(mesh, alpha);
+            if let Some(owner) = app.density.job.as_ref().map(|job| job.requests.owner()) {
+                let app = &mut *app;
+                app.feature_mesh.opacity(&mut app.gpu, owner, alpha);
             }
             drop(app);
             schedule(&s);

@@ -5,10 +5,12 @@ const FILE_LIMIT = 128 * 1024 * 1024;
 const SAMPLE = '/atom-3d/sample-data/v1/CHGCAR-pyrho-Si.vasp';
 let opened = false;
 let volume;
+let owner;
 
 self.onmessage = async ({data}) => {
   if (data.kind === 'open' && !opened) {
     opened = true;
+    owner = {document:data.document, instance:data.instance};
     try {
       const start = performance.now();
       const source = data.sample === true ? await fetchSample(SAMPLE) : data.file;
@@ -20,14 +22,14 @@ self.onmessage = async ({data}) => {
       volume = new DensityVolume(new Uint8Array(contents));
       const positions = volume.positions(), elements = volume.elements(), lattice = volume.lattice();
       const dims = volume.dimensions(), statistics = volume.range_and_integral();
-      self.postMessage({kind:'ready', positions, elements, lattice, dims, statistics, ms:performance.now()-start},
+      self.postMessage({kind:'ready', ...owner, positions, elements, lattice, dims, statistics, ms:performance.now()-start},
         [positions.buffer,elements.buffer,lattice.buffer,dims.buffer,statistics.buffer]);
     } catch (error) {
-      self.postMessage({kind:'error', error:String(error)});
+      self.postMessage({kind:'error', ...owner, error:String(error)});
     }
     return;
   }
-  if (data.kind === 'surface' && volume) {
+  if (data.kind === 'surface' && volume && data.document === owner.document && data.instance === owner.instance) {
     try {
       const start=performance.now();
       const mesh=volume.surface(data.iso,data.frame);
@@ -39,10 +41,10 @@ self.onmessage = async ({data}) => {
       } finally {
         mesh.free();
       }
-      self.postMessage({kind:'surface', seq:data.seq, iso:data.iso, positions,normals,indices,ms:performance.now()-start},
+      self.postMessage({kind:'surface', ...owner, seq:data.seq, iso:data.iso, positions,normals,indices,ms:performance.now()-start},
         [positions.buffer,normals.buffer,indices.buffer]);
     } catch (error) {
-      self.postMessage({kind:'surface-error', seq:data.seq, error:String(error)});
+      self.postMessage({kind:'surface-error', ...owner, seq:data.seq, iso:data.iso, error:String(error)});
     }
   }
 };

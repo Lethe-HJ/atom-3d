@@ -40,3 +40,8 @@ mod render_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod picking;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod density_request;
+#[cfg(any(target_arch = "wasm32", test))]
+mod feature_mesh;
