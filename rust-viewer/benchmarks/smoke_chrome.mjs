@@ -891,19 +891,25 @@ try {
     const release = (p,dx=27,dy=-14) => movie('mouseReleased',p.x+dx,p.y+dy,0);
     const editCount=()=>js('atomDragProbe.edits.length');
     const paint=async()=>{
-      const r=await rect();
       await sleep(110);
-      return (await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,
-        clip:{x:Math.ceil(r.left),y:Math.ceil(r.top),width:Math.floor(r.w)-2,height:Math.floor(r.h)-2,scale:1}})).data;
+      const r=await rect();
+      return (await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false,
+        clip:{x:r.x-110,y:r.y-90,width:220,height:180,scale:1}})).data;
     };
     await choose(draft);
     await poll('document.querySelector("#structure").textContent.includes("drag-origin.xyz")');
     await enable();
 
     // User input moves the draw slot but does not commit any Worker edit.
-    let q=await begin();
     const checkPixels=process.env.ATOM3D_DRAG_PIXELS==='1';
-    const originalImage=checkPixels?await paint():null;
+    let originalImage=null;
+    if (checkPixels) {
+      const base=await begin();
+      await release(base,0,0);
+      await settle();
+      originalImage=await paint();
+    }
+    let q=await begin();
     const sampleSequence=(await metrics()).snapshotSequence;
     await move(q);
     assert.equal(await editCount(),0);
