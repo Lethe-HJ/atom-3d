@@ -51,3 +51,6 @@ mod feature_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod gesture;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod feature_registry;

@@ -193,3 +193,71 @@ impl BondFeature {
         Ok(())
     }
 }
+
+pub(super) fn lifecycle(app: &mut App, event: DocumentEvent) {
+    match event {
+        DocumentEvent::ResetStructure => {
+            app.bond_feature.policy.begin();
+            app.bond_feature.sync(&app.canvas);
+            app.clear_bonds();
+        }
+        DocumentEvent::DensityReady => {
+            app.bond_feature.policy.suspend();
+            app.bond_policy_changed();
+        }
+        DocumentEvent::DensityClosed => {
+            app.bond_feature.policy.begin();
+            app.bond_feature.sync(&app.canvas);
+        }
+        DocumentEvent::Close => {}
+    }
+}
+
+pub(super) fn bind(state: &State, _: &Document) -> Result<(), JsValue> {
+    let (show, infer, mode) = {
+        let app = state.borrow();
+        app.bond_feature.sync(&app.canvas);
+        let b = &app.bond_feature;
+        (b.show.clone(), b.infer.clone(), b.mode.clone())
+    };
+    for (input, visibility) in [(show, true), (infer, false)] {
+        let s = state.clone();
+        let control = input.clone();
+        listen(&control, "change", move |_: Event| {
+            let mut app = s.borrow_mut();
+            let policy = &mut app.bond_feature.policy;
+            let changed = if visibility {
+                policy.show(input.checked())
+            } else {
+                policy.inference(input.checked())
+            };
+            if !changed {
+                return;
+            }
+            app.bond_policy_changed();
+            let builtin = app.wants_builtin_bonds() && app.import.is_none();
+            drop(app);
+            if builtin {
+                launch_crystal(&s);
+            }
+            schedule(&s);
+        })?;
+    }
+    let input = mode.clone();
+    let s = state.clone();
+    listen(&mode, "change", move |_: Event| {
+        let mode = Reflect::get(&input, &"value".into())
+            .ok()
+            .and_then(|v| v.as_string());
+        let mut app = s.borrow_mut();
+        if app.bond_feature.policy.mode(match mode.as_deref() {
+            Some("molecular") => 1,
+            Some("coordination") => 2,
+            _ => 0,
+        }) {
+            app.bond_policy_changed();
+        }
+        drop(app);
+        schedule(&s);
+    })
+}

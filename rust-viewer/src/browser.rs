@@ -12,6 +12,7 @@ use web_sys::{
 
 use crate::{
     feature_mesh::FeatureMeshHost,
+    feature_registry::DocumentEvent,
     fps_browser::FpsHud,
     gpu::Gpu,
     periodic::ReplicaGrid,
@@ -35,6 +36,8 @@ use bond_browser::BondFeature;
 #[path = "gesture_browser.rs"]
 mod gesture_browser;
 use gesture_browser::CanvasGestures;
+#[path = "feature_browser.rs"]
+mod feature_browser;
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -748,9 +751,7 @@ impl App {
 
     fn abandon_partial(&mut self) {
         self.editor.clear();
-        self.bond_feature.policy.begin();
-        self.bond_feature.sync(&self.canvas);
-        self.clear_bonds();
+        feature_browser::document(self, DocumentEvent::ResetStructure);
         self.progressive = None;
         self.trajectory = None;
         self.sync_timeline();
@@ -1020,7 +1021,7 @@ fn listen<T: JsCast + 'static>(
 
 fn cancel_import(app: &mut App) {
     app.cancel_canvas_gesture();
-    DensityPanel::clear(app);
+    feature_browser::document(app, DocumentEvent::Close);
     app.current_job = app.current_job.wrapping_add(1);
     app.import = None;
 }
@@ -1859,55 +1860,6 @@ fn launch_crystal(state: &State) {
     }
 }
 
-fn bind_bonds(state: &State) -> Result<(), JsValue> {
-    let (show, infer, mode) = {
-        let app = state.borrow();
-        app.bond_feature.sync(&app.canvas);
-        let b = &app.bond_feature;
-        (b.show.clone(), b.infer.clone(), b.mode.clone())
-    };
-    for (input, visibility) in [(show, true), (infer, false)] {
-        let s = state.clone();
-        let control = input.clone();
-        listen(&control, "change", move |_: Event| {
-            let mut app = s.borrow_mut();
-            let policy = &mut app.bond_feature.policy;
-            let changed = if visibility {
-                policy.show(input.checked())
-            } else {
-                policy.inference(input.checked())
-            };
-            if !changed {
-                return;
-            }
-            app.bond_policy_changed();
-            let builtin = app.wants_builtin_bonds() && app.import.is_none();
-            drop(app);
-            if builtin {
-                launch_crystal(&s);
-            }
-            schedule(&s);
-        })?;
-    }
-    let input = mode.clone();
-    let s = state.clone();
-    listen(&mode, "change", move |_: Event| {
-        let mode = Reflect::get(&input, &"value".into())
-            .ok()
-            .and_then(|v| v.as_string());
-        let mut app = s.borrow_mut();
-        if app.bond_feature.policy.mode(match mode.as_deref() {
-            Some("molecular") => 1,
-            Some("coordination") => 2,
-            _ => 0,
-        }) {
-            app.bond_policy_changed();
-        }
-        drop(app);
-        schedule(&s);
-    })
-}
-
 fn bind_periodic(state: &State, button: &Element, repeat: u32) -> Result<(), JsValue> {
     let s = state.clone();
     listen(button, "click", move |_: Event| {
@@ -2047,10 +1999,9 @@ pub async fn start() -> Result<(), JsValue> {
             app.set_status("无法开启 FPS 计数器。");
         }
     })?;
-    density_browser::bind(&state, &document)?;
+    feature_browser::bind(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_samples(&state, &document)?;
-    bind_bonds(&state)?;
     bind_trajectory(
         &state,
         required::<HtmlInputElement>(&document, "trajectory-file")?,

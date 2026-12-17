@@ -280,7 +280,7 @@ impl App {
         {
             return;
         }
-        if DensityPanel::click(self, rect, ndc) {
+        if feature_browser::click(self, rect, ndc) {
             return;
         }
         let Some(frame) = self.pick_frame.as_ref().filter(|_| !self.gpu.is_lost()) else {

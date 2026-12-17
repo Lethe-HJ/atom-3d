@@ -188,14 +188,13 @@ impl DensityPanel {
         true
     }
 
-    pub(super) fn clear(app: &mut App) {
+    fn clear(app: &mut App) {
         let job = app.density.job.take();
         if job.is_some() || app.canvas.has_attribute("data-density-state") {
             if let Some(job) = job {
                 app.feature_mesh.close(&mut app.gpu, job.requests.owner());
             }
-            app.bond_feature.policy.begin();
-            app.bond_feature.sync(&app.canvas);
+            feature_browser::document(app, DocumentEvent::DensityClosed);
             let p = &mut app.density;
             p.invalidate_pick();
             p.pick_mode.set_checked(false);
@@ -455,8 +454,7 @@ fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
             let frame = Frame::from_bounds(meta_bounds(&model));
             app.replace_model(&name, model);
             app.reframe_model(frame);
-            app.bond_feature.policy.suspend();
-            app.bond_policy_changed();
+            feature_browser::document(app, DocumentEvent::DensityReady);
 
             let meta = DensityMeta {
                 frame,
@@ -760,4 +758,10 @@ pub(super) fn bind(state: &State, doc: &Document) -> Result<(), JsValue> {
     }
     file.set_disabled(false);
     sample.remove_attribute("disabled")
+}
+
+pub(super) fn lifecycle(app: &mut App, event: DocumentEvent) {
+    if let DocumentEvent::Close = event {
+        DensityPanel::clear(app);
+    }
 }

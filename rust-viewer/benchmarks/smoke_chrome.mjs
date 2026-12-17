@@ -1477,6 +1477,35 @@ try {
     assert.ok(!(await metrics()).densityState,'density state leaked into new structure');
   }
 
+  if (process.env.ATOM3D_FEATURE_REGISTRY === '1') {
+    assert.ok(process.env.ATOM3D_DENSITY_FILE, 'Registry test requires a real CHGCAR fixture');
+    const fixture=name=>fileURLToPath(new URL('../dist/samples/'+name,import.meta.url));
+    const show='document.querySelector("#bonds")';
+    const infer='document.querySelector("#bond-inference")';
+    const pick='document.querySelector("#density-pick-mode")';
+    await choose(fixture('ethene.xyz'));
+    await poll(state('importState')+' === "complete" && '+state('bondSource')+' === "inferable"');
+    await js('if ('+infer+'.checked) '+infer+'.click()');
+    await choose(fixture('ethene.sdf'));
+    await poll(state('bondSource')+' === "file" && '+state('bondDouble')+' === "1"');
+    await choose(resolve(process.env.ATOM3D_DENSITY_FILE),'#density-file');
+    await poll(state('densityState')+' === "ready" && '+state('bondSource')+' === "unavailable"');
+    assert.equal((await metrics()).bondCount,undefined,'file topology leaked into volume');
+    assert.equal(await js(show+'.disabled && '+infer+'.disabled'),true);
+    await js(pick+'.click()');
+    assert.equal(await js(pick+'.checked'),true);
+    await choose(fixture('no-explicit-bonds.sdf'));
+    await poll(state('bondSource')+' === "file" && '+state('bondExplicit')+' === "true" && '+state('bondCount')+' === "0"');
+    assert.equal((await metrics()).densityState,undefined,'volume leaked into next file');
+    assert.equal(await js(pick+'.disabled && !'+pick+'.checked && !'+infer+'.checked'),true);
+    await choose(fixture('ethene.xyz'));
+    await poll(state('importState')+' === "complete" && '+state('bondSource')+' === "inferable"');
+    assert.equal(await js('!'+infer+'.disabled && !'+infer+'.checked'),true,'document reset changed the saved inference preference');
+    await js('if (!'+show+'.checked) '+show+'.click();'+infer+'.click()');
+    await poll(state('bondExplicit')+' === "false" && '+state('bondDouble')+' === "1"');
+    console.log('Registry: file topology → density (bond suspension) → empty topology (pick released) → molecular inference.');
+  }
+
   if (process.env.ATOM3D_SURFACE_PICK === '1') {
     const fixture = join(root, 'surface-pick.CHGCAR');
     await writeFile(fixture, ['Skew','1','4 0 0','1 5 0','0.5 0.25 3','Si','1','Direct',
