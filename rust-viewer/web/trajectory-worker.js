@@ -1,6 +1,10 @@
 // Browser I/O and request glue; frame indexing, parsing and sampling stay in WASM.
 import init, { StreamingXyz, TrajectoryIndexer } from './pkg/atom3d.js';
 
+// One compact copy during the already-required sequential scan. On macOS,
+// many small seeks through Blob slices can be costlier than the decoder.
+const BUFFER_MIN_BYTES = 4 * 1024 * 1024;
+const BUFFER_MAX_BYTES = 128 * 1024 * 1024;
 const INDEX_CHUNK = 1024 * 1024;
 const FRAME_CHUNK = 512 * 1024;
 const MAX_SEEK_ATOMS = 1_000_000;
@@ -10,7 +14,8 @@ const MAX_CACHE_ITEMS = 2;
 const MAX_CACHE_SOURCE_BYTES = 8 * 1024 * 1024;
 const yieldTasks = () => new Promise(resolve => setTimeout(resolve, 0));
 
-let source, index, extended, pending, active, displayed, stopped = false;
+let source, index, extended, pending, active, displayed, sourceBytes, stopped = false;
+let indexedBytes = 0;
 let cacheAtoms = 0, cacheBytes = 0;
 let newest = 0;
 const cache = new Map();
@@ -47,6 +52,10 @@ function fail(error) {
 async function open(file, useExtended) {
   await init();
   source = file;
+  if (file.size >= BUFFER_MIN_BYTES && file.size <= BUFFER_MAX_BYTES) {
+    try { sourceBytes = new Uint8Array(file.size); }
+    catch (error) { if (!(error instanceof RangeError)) throw error; }
+  }
   extended = useExtended;
   index = new TrajectoryIndexer();
   let lastCount = 0, lastReport = -Infinity;
@@ -59,6 +68,8 @@ async function open(file, useExtended) {
     }
   };
   const complete = await readStream(file, INDEX_CHUNK, () => stopped, bytes => {
+    sourceBytes?.set(bytes, indexedBytes);
+    indexedBytes += bytes.byteLength;
     index.feed(bytes);
     report(false);
   });
@@ -125,8 +136,17 @@ async function pump() {
           const scene = new StreamingXyz(extended);
           entry = {scene, atoms, sourceBytes: end - start};
           owns = true;
-          const read = await readStream(source.slice(start, end), FRAME_CHUNK, obsolete, bytes => scene.feed(bytes));
-          if (!read || obsolete()) continue;
+          if (sourceBytes && end <= indexedBytes) {
+            for (let at = start; at < end && !obsolete(); at += FRAME_CHUNK) {
+              scene.feed(sourceBytes.subarray(at, Math.min(end, at + FRAME_CHUNK)));
+              // A small single burst does not need an extra timer tick.
+              if (at + FRAME_CHUNK < end) await yieldTasks();
+            }
+            if (obsolete()) continue;
+          } else {
+            const read = await readStream(source.slice(start, end), FRAME_CHUNK, obsolete, bytes => scene.feed(bytes));
+            if (!read || obsolete()) continue;
+          }
           scene.finish();
           if (scene.parsed() !== atoms) throw new Error('帧内容与原子数索引不一致。');
           remember(job.frame, entry);
@@ -144,7 +164,7 @@ async function pump() {
         owns = false;
         postMessage({
           kind: 'frame', frame: job.frame, generation: job.generation, atoms: entry.atoms,
-          cacheHit, bounds: entry.scene.bounds(), lattice: entry.scene.lattice(), pbc: entry.scene.pbc(),
+          cacheHit, bufferedSource: !!sourceBytes, bounds: entry.scene.bounds(), lattice: entry.scene.lattice(), pbc: entry.scene.pbc(),
           hasIds: entry.scene.has_ids(),
         });
         if (job.params) select(job);

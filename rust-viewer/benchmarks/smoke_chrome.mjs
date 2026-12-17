@@ -146,7 +146,7 @@ try {
             URL.revokeObjectURL(this.blobUrl);
             if (data.kind === 'index') p.index.push({...data, now});
             if (data.kind.includes('error')) p.errors.push({...data, now});
-            if (data.kind === 'frame') this.frames.set(data.generation, {now, cacheHit:data.cacheHit});
+            if (data.kind === 'frame') this.frames.set(data.generation, {now, cacheHit:data.cacheHit, bufferedSource:data.bufferedSource});
             if (data.kind !== 'snapshot') return;
             const generation = data.generation;
             setTimeout(() => {
@@ -158,7 +158,7 @@ try {
               if (!request) return;
               const metadata = this.frames.get(generation);
               p.ready.push({frame:data.frame, generation, now:performance.now(), started:request.now,
-                metadata:metadata.now, cacheHit:metadata.cacheHit, wasmBytes: data.wasmBytes});
+                metadata:metadata.now, cacheHit:metadata.cacheHit, bufferedSource:metadata.bufferedSource, wasmBytes: data.wasmBytes});
               this.frames.delete(generation);
             });
           });
@@ -220,7 +220,8 @@ try {
     const collect = async (frame, gen) => {
       await js('(()=>{const slider=document.querySelector("#trajectory-slider");slider.value=' + frame +
         ';slider.dispatchEvent(new Event("input",{bubbles:true}));return true})()');
-      await poll('trajectoryProbe.ready.some(x=>x.generation===' + gen + ') || trajectoryProbe.errors.length');
+      try { await poll('trajectoryProbe.ready.some(x=>x.generation===' + gen + ') || trajectoryProbe.errors.length'); }
+      catch (e) { console.error(JSON.stringify({seekFailure:frame, generation:gen, last:await js('trajectoryProbe.ready.slice(-4)')})); throw e; }
       const packet = await js('trajectoryProbe.ready.find(x=>x.generation===' + gen + ')');
       assert(packet, JSON.stringify(await js('trajectoryProbe.errors')));
       assert.equal(packet.frame,frame);
@@ -244,6 +245,9 @@ try {
     assert(hits.every(x=>x.cacheHit));
     for (const frame of sample(24,5)) misses.push(await collect(frame,++g));
     assert(misses.every(x=>!x.cacheHit));
+    console.log(JSON.stringify({seekInterim:{firstReadyMs:initial.ready.now-initial.open, indexMs:initial.index.now-initial.open,
+      bufferedSource:!!initial.ready.bufferedSource, hitMs:quantile(hits.map(x=>x.now-x.started)),
+      missMs:quantile(misses.map(x=>x.now-x.started)), missMetadataMs:quantile(misses.map(x=>x.metadata-x.started))}}));
     whole.push(rss());
     const count = Number(process.env.ATOM3D_SEEK_CHURN || 120);
     for (const frame of sample(count,151)) {
