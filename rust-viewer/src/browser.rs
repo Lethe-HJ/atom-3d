@@ -227,6 +227,7 @@ struct App {
     play: Element,
     frame_label: Element,
     bonds_enabled: bool,
+    bond_mode: u8,
     bond_status: Element,
     bond_pairs: Vec<[u32; 2]>,
 }
@@ -299,6 +300,27 @@ impl App {
         let _ = self.canvas.set_attribute(key, &format!("{ms:.3}"));
     }
 
+    fn resolved_bond_mode(&self) -> u8 {
+        if self.bond_mode != 0 {
+            return self.bond_mode;
+        }
+        let Some(load) = &self.progressive else {
+            return if self.structure.cell.is_some() { 2 } else { 1 };
+        };
+        if load.periodic.is_some() {
+            return 2;
+        }
+        if let Some(info) = &load.extended_info {
+            let crystalline = info
+                .pbc
+                .map_or(info.lattice.is_some(), |flags| flags.iter().any(|x| *x));
+            if crystalline {
+                return 2;
+            }
+        }
+        1
+    }
+
     fn clear_bonds(&mut self) {
         self.bond_pairs.clear();
         self.gpu.set_bonds(&[]);
@@ -307,6 +329,7 @@ impl App {
             "data-bond-candidates",
             "data-bond-truncated",
             "data-bond-ms",
+            "data-bond-profile",
         ] {
             let _ = self.canvas.remove_attribute(key);
         }
@@ -340,6 +363,11 @@ impl App {
             self.clear_bonds();
             return Ok(());
         };
+        let profile = self.resolved_bond_mode();
+        if number(message, "bondMode") != Some(u32::from(profile)) {
+            self.clear_bonds();
+            return Ok(());
+        }
         if !(2..=98_306).contains(&raw.length()) || raw.length() % 2 != 0 {
             return Err("Worker 成键缓冲大小无效。".into());
         }
@@ -371,9 +399,22 @@ impl App {
         } else {
             "当前结构"
         };
+        let name = if profile == 1 {
+            "分子价态约束"
+        } else {
+            "晶体距离配位"
+        };
+        let tail = if profile == 1 {
+            "不推断键级。"
+        } else {
+            "不自动补周期映像。"
+        };
         self.bond_status.set_text_content(Some(&format!(
-            "{scope}推断 {count} 条键{suffix}。不自动补周期映像。"
+            "{name}：{scope}显示 {count} 条{suffix}。{tail}"
         )));
+        let _ = self
+            .canvas
+            .set_attribute("data-bond-profile", &profile.to_string());
         let _ = self
             .canvas
             .set_attribute("data-bond-count", &count.to_string());
@@ -609,6 +650,7 @@ impl App {
     }
 
     fn request_preview(&mut self, aspect: f32) -> Result<(), JsValue> {
+        let bond_mode = self.resolved_bond_mode();
         let (Some(load), Some(import)) = (&mut self.progressive, &self.import) else {
             return Ok(());
         };
@@ -640,6 +682,7 @@ impl App {
         Reflect::set(&request, &"kind".into(), &"view".into())?;
         Reflect::set(&request, &"params".into(), &params)?;
         set_field(&request, "bonds", (self.bonds_enabled && load.done).into())?;
+        set_field(&request, "bondMode", bond_mode.into())?;
         if let Some(t) = &self.trajectory {
             set_field(&request, "generation", t.generation.into())?;
             set_field(&request, "view", load.sequence.into())?;
@@ -862,6 +905,7 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 ("bytes", get("bytes")),
                 ("bonds", get("bonds")),
                 ("bondMs", get("bondMs")),
+                ("bondMode", get("bondMode")),
             ] {
                 set_field(&snapshot, k, value).map_err(|_| invalid())?;
             }
@@ -1293,6 +1337,27 @@ fn bind_bonds(state: &State, control: HtmlInputElement) -> Result<(), JsValue> {
     Ok(())
 }
 
+fn bind_bond_mode(state: &State, control: Element) -> Result<(), JsValue> {
+    let s = state.clone();
+    let input = control.clone();
+    listen(&control, "change", move |_: Event| {
+        let mode = Reflect::get(&input, &"value".into())
+            .ok()
+            .and_then(|v| v.as_string());
+        let mut app = s.borrow_mut();
+        app.bond_mode = match mode.as_deref() {
+            Some("molecular") => 1,
+            Some("coordination") => 2,
+            _ => 0,
+        };
+        app.clear_bonds();
+        app.camera_changed();
+        drop(app);
+        schedule(&s);
+    })?;
+    control.remove_attribute("disabled")
+}
+
 fn bind_periodic(state: &State, button: &Element, repeat: u32) -> Result<(), JsValue> {
     let s = state.clone();
     listen(button, "click", move |_: Event| {
@@ -1367,6 +1432,7 @@ pub async fn start() -> Result<(), JsValue> {
         play: play.clone(),
         frame_label: required::<Element>(&document, "trajectory-label")?,
         bonds_enabled: false,
+        bond_mode: 0,
         bond_status: required::<Element>(&document, "bond-status")?,
         bond_pairs: Vec::new(),
     }));
@@ -1388,6 +1454,7 @@ pub async fn start() -> Result<(), JsValue> {
 
     bind_file(&state, input.clone())?;
     bind_bonds(&state, required::<HtmlInputElement>(&document, "bonds")?)?;
+    bind_bond_mode(&state, required::<Element>(&document, "bond-mode")?)?;
     bind_trajectory(
         &state,
         required::<HtmlInputElement>(&document, "trajectory-file")?,

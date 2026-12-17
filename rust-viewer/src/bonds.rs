@@ -5,15 +5,63 @@
 //! coordination/spin). The 20% tolerance and 0.40 Å lower bound are viewer
 //! heuristics, not rules for assigning bond order. Unsupported elements
 //! (above Cm), nonfinite and out-of-range coordinates are not scored.
+//!
+//! Molecular mode greedily filters proximity candidates by allowed neighbor
+//! count, with shorter normalized distances first. This is inspired by
+//! [Open Babel ConnectTheDots](https://openbabel.org/api/3.0/classOpenBabel_1_1OBMol.shtml)
+//! and [RDKit's valence rules](https://www.rdkit.org/docs/RDKit_Book.html#valence-calculation-and-allowed-valences),
+//! not a reimplementation: RDKit counts summed bond orders and implicit H,
+//! while this viewer counts only explicitly drawn neighbors. This routine
+//! does not resolve bond order, radicals, aromaticity, or formal charge.
 
 use crate::structure::Element;
 use glam::DVec3;
-use std::collections::HashMap;
+use std::{
+    cmp::Ordering,
+    collections::{BinaryHeap, HashMap},
+};
 
 const MIN_DISTANCE: f64 = 0.40;
 const TOLERANCE: f64 = 1.20;
 const MAX_ABS_COORDINATE: f64 = 1.0e12;
 const NONE: u32 = u32::MAX;
+// At 16 bytes per ranked edge this bounds the molecular candidate heap to
+// about 4 MiB independently of the dense-pair scan budget.
+const MAX_RANKED_CONTACTS: usize = 262_144;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BondMode {
+    /// Best normalized-distance contacts first; bound neighbor counts by
+    /// common molecular element/formal-charge states.
+    Molecular,
+    /// Geometry contacts only; keep legitimate higher coordination.
+    Coordination,
+}
+
+#[derive(Clone, Copy)]
+struct Contact {
+    normalized_d2: f64,
+    pair: [u32; 2],
+}
+
+impl Ord for Contact {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.normalized_d2
+            .total_cmp(&other.normalized_d2)
+            .then_with(|| self.pair.cmp(&other.pair))
+    }
+}
+impl PartialOrd for Contact {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for Contact {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for Contact {}
 
 #[derive(Clone, Copy, Debug)]
 pub struct BondAtom {
@@ -107,10 +155,35 @@ struct LinkedAtom {
     radius: f64,
 }
 
-/// Build a sparse linked-cell list in one pass; check only already inserted
-/// atoms in adjacent cells so each unordered pair is checked at most once.
-/// On budget exhaustion returns a deterministic prefix, marked truncated.
+/// Backwards-compatible, geometry-only inference.
 pub fn infer_bonds(atoms: &[BondAtom], limits: BondLimits) -> BondResult {
+    infer_bonds_with_mode(atoms, limits, BondMode::Coordination)
+}
+
+/// Like [`infer_bonds_with_charges`], using neutral molecular assumptions.
+pub fn infer_bonds_with_mode(atoms: &[BondAtom], limits: BondLimits, mode: BondMode) -> BondResult {
+    infer_bonds_with_charges(atoms, None, limits, mode)
+}
+
+/// Build a linked-cell list and score each nearby unordered pair at most
+/// once. Molecular mode retains the best bounded subset of distance candidates
+/// and filters against both atoms' neighbor ceilings. Coordination mode
+/// ignores formal charges and returns geometric contacts in traversal order.
+/// Charges, when supplied in molecular mode, must have one entry per atom.
+/// Invalid charge array length returns an empty truncated result.
+pub fn infer_bonds_with_charges(
+    atoms: &[BondAtom],
+    charges: Option<&[i8]>,
+    limits: BondLimits,
+    mode: BondMode,
+) -> BondResult {
+    let molecular = mode == BondMode::Molecular;
+    if molecular && charges.is_some_and(|values| values.len() != atoms.len()) {
+        return BondResult {
+            truncated: true,
+            ..BondResult::default()
+        };
+    }
     let n = atoms.len().min(limits.max_atoms).min(u32::MAX as usize);
     let mut result = BondResult {
         truncated: n < atoms.len(),
@@ -120,7 +193,26 @@ pub fn infer_bonds(atoms: &[BondAtom], limits: BondLimits) -> BondResult {
     if n < 2 {
         return result;
     }
-    let radii: Vec<_> = atoms.iter().map(|a| radius(a.element)).collect();
+    let mut ceilings = if molecular {
+        atoms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| max_neighbors(a.element, charges.map_or(0, |values| values[i])))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let radii: Vec<_> = atoms
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            if molecular && ceilings[i] == 0 {
+                0.0
+            } else {
+                radius(a.element)
+            }
+        })
+        .collect();
     let max_radius = radii.iter().copied().fold(0.0, f64::max);
     if max_radius <= 0.0 {
         return result;
@@ -149,7 +241,9 @@ pub fn infer_bonds(atoms: &[BondAtom], limits: BondLimits) -> BondResult {
     let mut heads = Heads::new(lo, hi, n);
     let mut linked: Vec<LinkedAtom> = Vec::with_capacity(n);
 
-    for (i, (&atom, r)) in atoms.iter().zip(radii).enumerate() {
+    let ranked_limit = MAX_RANKED_CONTACTS.min(limits.max_candidate_pairs as usize);
+    let mut ranked = BinaryHeap::new();
+    'scan: for (i, (&atom, r)) in atoms.iter().zip(radii).enumerate() {
         if !valid(atom.point, r) {
             continue;
         }
@@ -164,20 +258,39 @@ pub fn infer_bonds(atoms: &[BondAtom], limits: BondLimits) -> BondResult {
                     while index != NONE {
                         if result.candidate_pairs == limits.max_candidate_pairs {
                             result.truncated = true;
-                            return result;
+                            break 'scan;
                         }
                         result.candidate_pairs += 1;
                         let previous = &linked[index as usize];
                         let d2 = atom
                             .point
                             .distance_squared(atoms[previous.atom_index as usize].point);
-                        let cutoff = TOLERANCE * (r + previous.radius);
+                        let radius_sum = r + previous.radius;
+                        let cutoff = TOLERANCE * radius_sum;
                         if d2 >= MIN_DISTANCE * MIN_DISTANCE && d2 <= cutoff * cutoff {
-                            if result.pairs.len() == limits.max_bonds {
-                                result.truncated = true;
-                                return result;
+                            let pair = [previous.atom_index, i as u32];
+                            if molecular {
+                                let candidate = Contact {
+                                    normalized_d2: d2 / (radius_sum * radius_sum),
+                                    pair,
+                                };
+                                if ranked.len() < ranked_limit {
+                                    ranked.push(candidate);
+                                } else {
+                                    result.truncated = true;
+                                    if let Some(mut weakest) = ranked.peek_mut() {
+                                        if candidate < *weakest {
+                                            *weakest = candidate;
+                                        }
+                                    }
+                                }
+                            } else {
+                                if result.pairs.len() == limits.max_bonds {
+                                    result.truncated = true;
+                                    break 'scan;
+                                }
+                                result.pairs.push(pair);
                             }
-                            result.pairs.push([previous.atom_index, i as u32]);
                         }
                         index = previous.previous;
                     }
@@ -191,7 +304,47 @@ pub fn infer_bonds(atoms: &[BondAtom], limits: BondLimits) -> BondResult {
             radius: r,
         });
     }
+    if molecular {
+        for contact in ranked.into_sorted_vec() {
+            let [a, b] = contact.pair.map(|index| index as usize);
+            if ceilings[a] == 0 || ceilings[b] == 0 {
+                continue;
+            }
+            if result.pairs.len() == limits.max_bonds {
+                result.truncated = true;
+                break;
+            }
+            ceilings[a] -= 1;
+            ceilings[b] -= 1;
+            result.pairs.push(contact.pair);
+        }
+    }
     result
+}
+
+// Common states only. Cap each neighbor as one because the viewer has no
+// assigned bond order. Treat all neutral halogens conservatively as terminal;
+// many hypervalent interhalogens/oxohalogen states need an external graph.
+// Unknown charged environments, metals, noble gases and ionic metal contacts
+// are intentionally left unbonded here; use geometry-only Coordination mode
+// to view contacts, or explicit bond topology for chemical interpretation.
+fn max_neighbors(element: Element, charge: i8) -> u8 {
+    match (element.symbol(), charge) {
+        ("H" | "F" | "Cl" | "Br" | "I" | "At", 0) => 1,
+        ("B" | "N", 0) => 3,
+        ("C" | "Si" | "Ge", 0) => 4,
+        ("O", 0) => 2,
+        ("P" | "As", 0) => 5,
+        ("S" | "Se" | "Te", 0) => 6,
+        ("B", -1) | ("N", 1) | ("P", 1) => 4,
+        ("B", 1) | ("N", -1) => 2,
+        ("C" | "Si", -1 | 1) | ("O", 1) => 3,
+        ("O", -1) => 1,
+        // Common hexafluorophosphate and protonated sulfur states.
+        ("P", -1) => 6,
+        ("S", 1) => 3,
+        _ => 0,
+    }
 }
 
 // Values in Å (the representative C, Mn, Fe and Co values use the common
@@ -307,6 +460,178 @@ mod tests {
         BondAtom {
             point: DVec3::new(x, y, z),
             element: Element::parse(symbol).unwrap(),
+        }
+    }
+
+    #[test]
+    fn molecular_carbon_chooses_four_best_contacts_not_the_first_four() {
+        let atoms = [
+            atom("C", 0.0, 0.0, 0.0),
+            atom("H", 1.22, 0.0, 0.0), // weak, deliberately first
+            atom("H", -1.07, 0.0, 0.0),
+            atom("H", 0.0, 1.00, 0.0),
+            atom("H", 0.0, -1.04, 0.0),
+            atom("H", 0.0, 0.0, 1.02),
+        ];
+        let limits = BondLimits::default();
+        let result = infer_bonds_with_mode(&atoms, limits, BondMode::Molecular);
+        assert_eq!(result.pairs, [[0, 3], [0, 5], [0, 4], [0, 2]]);
+        assert!(!result.truncated);
+        assert_eq!(
+            infer_bonds_with_mode(&atoms, limits, BondMode::Coordination)
+                .pairs
+                .len(),
+            5
+        );
+        assert_eq!(
+            infer_bonds(&atoms, limits),
+            infer_bonds_with_mode(&atoms, limits, BondMode::Coordination)
+        );
+    }
+
+    #[test]
+    fn molecular_terminal_hydrogen_gets_at_most_one_neighbor() {
+        let atoms = [
+            atom("H", 0.0, 0.0, 0.0),
+            atom("C", -1.11, 0.0, 0.0),
+            atom("C", 1.03, 0.0, 0.0),
+        ];
+        let result = infer_bonds_with_mode(&atoms, BondLimits::default(), BondMode::Molecular);
+        assert_eq!(result.pairs, [[0, 2]]);
+    }
+
+    #[test]
+    fn molecular_formal_charge_allows_ammonium_and_caps_oxygen() {
+        let d = 1.02 / 3.0_f64.sqrt();
+        let atoms = [
+            atom("N", 0.0, 0.0, 0.0),
+            atom("H", d, d, d),
+            atom("H", d, -d, -d),
+            atom("H", -d, d, -d),
+            atom("H", -d, -d, d),
+        ];
+        let limits = BondLimits::default();
+        assert_eq!(
+            infer_bonds_with_mode(&atoms, limits, BondMode::Molecular)
+                .pairs
+                .len(),
+            3
+        );
+        assert_eq!(
+            infer_bonds_with_charges(&atoms, Some(&[1, 0, 0, 0, 0]), limits, BondMode::Molecular)
+                .pairs
+                .len(),
+            4
+        );
+        assert!(
+            infer_bonds_with_charges(&atoms, Some(&[1]), limits, BondMode::Molecular).truncated
+        );
+        let oxygen = [
+            atom("O", 0.0, 0.0, 0.0),
+            atom("H", -1.0, 0.0, 0.0),
+            atom("H", 1.0, 0.0, 0.0),
+        ];
+        let result =
+            infer_bonds_with_charges(&oxygen, Some(&[-1, 0, 0]), limits, BondMode::Molecular);
+        assert_eq!(result.pairs, [[0, 1]]);
+    }
+
+    #[test]
+    fn molecular_allows_pf5_sf6_while_coordination_retains_fivefold_metal() {
+        let limits = BondLimits::default();
+        for (symbol, count) in [("P", 5), ("S", 6), ("Fe", 5)] {
+            let mut atoms = vec![atom(symbol, 0.0, 0.0, 0.0)];
+            for (x, y, z) in [
+                (1.60, 0.0, 0.0),
+                (-1.60, 0.0, 0.0),
+                (0.0, 1.60, 0.0),
+                (0.0, -1.60, 0.0),
+                (0.0, 0.0, 1.60),
+                (0.0, 0.0, -1.60),
+            ]
+            .into_iter()
+            .take(count)
+            {
+                atoms.push(atom("F", x, y, z));
+            }
+            let m = infer_bonds_with_mode(&atoms, limits, BondMode::Molecular);
+            assert_eq!(m.pairs.len(), if symbol == "Fe" { 0 } else { count });
+            let c = infer_bonds_with_mode(&atoms, limits, BondMode::Coordination);
+            assert_eq!(c.pairs.len(), count);
+            assert!(!c.truncated && !m.truncated);
+        }
+    }
+
+    #[test]
+    fn molecular_deterministic_priority_and_bounded_scan_agree_with_brute_force() {
+        let mut state = 5_u32;
+        let mut rand = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(state) / f64::from(u32::MAX) * 9.0
+        };
+        let atoms: Vec<_> = (0..300)
+            .map(|i| {
+                atom(
+                    ["C", "H", "O", "S", "N", "Fe"][i % 6],
+                    rand(),
+                    rand(),
+                    rand(),
+                )
+            })
+            .collect();
+        let mut ceilings: Vec<_> = atoms.iter().map(|a| max_neighbors(a.element, 0)).collect();
+        let mut contacts = Vec::new();
+        for (i, a) in atoms.iter().enumerate() {
+            for (j, b) in atoms.iter().enumerate().skip(i + 1) {
+                if ceilings[i] == 0 || ceilings[j] == 0 {
+                    continue;
+                }
+                let radii = radius(a.element) + radius(b.element);
+                let d2 = a.point.distance_squared(b.point);
+                let cutoff = TOLERANCE * radii;
+                if (MIN_DISTANCE * MIN_DISTANCE..=cutoff * cutoff).contains(&d2) {
+                    contacts.push(Contact {
+                        normalized_d2: d2 / (radii * radii),
+                        pair: [i as u32, j as u32],
+                    });
+                }
+            }
+        }
+        contacts.sort_unstable();
+        let expected: Vec<_> = contacts
+            .into_iter()
+            .filter_map(|c| {
+                let [a, b] = c.pair.map(|v| v as usize);
+                if ceilings[a] == 0 || ceilings[b] == 0 {
+                    return None;
+                }
+                ceilings[a] -= 1;
+                ceilings[b] -= 1;
+                Some(c.pair)
+            })
+            .collect();
+        let limits = BondLimits::default();
+        let result = infer_bonds_with_mode(&atoms, limits, BondMode::Molecular);
+        assert_eq!(result.pairs, expected);
+        assert!(!result.truncated);
+        for limits in [
+            BondLimits {
+                max_candidate_pairs: 71,
+                ..limits
+            },
+            BondLimits {
+                max_bonds: 2,
+                ..limits
+            },
+        ] {
+            let result = infer_bonds_with_mode(&atoms, limits, BondMode::Molecular);
+            assert_eq!(
+                result,
+                infer_bonds_with_mode(&atoms, limits, BondMode::Molecular)
+            );
+            assert!(result.truncated);
+            assert!(result.pairs.len() <= limits.max_bonds);
+            assert!(result.candidate_pairs <= limits.max_candidate_pairs);
         }
     }
 

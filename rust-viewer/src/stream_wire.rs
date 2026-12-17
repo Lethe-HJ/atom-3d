@@ -1,4 +1,5 @@
 use crate::{
+    bonds::{infer_bonds_with_charges, BondAtom, BondLimits, BondMode, BondResult},
     periodic::PeriodicView,
     periodic_preview,
     stream_scene::{LodRequest, StreamScene},
@@ -326,12 +327,41 @@ pub(crate) fn decode_snapshot(bytes: &[u8], has_ids: bool) -> Result<ViewSnapsho
     })
 }
 
-/// Staged entirely inside the Worker. Recent geometry is reused when camera
-/// motion leaves the visible sample unchanged. This cache is bounded by LOD.
+/// Cached in the Worker. For a bounded-size molecular frame, infer against
+/// all its atoms once and project its fixed graph into each visible snapshot.
 #[wasm_bindgen]
 pub struct BondSnapshot {
-    atoms: Vec<crate::bonds::BondAtom>,
+    atoms: Vec<BondAtom>,
+    charges: Vec<i8>,
+    mode: u8,
     packet: Vec<u32>,
+    full: Option<(u32, BondResult)>,
+}
+
+const BOND_LIMITS: BondLimits = BondLimits {
+    max_atoms: SNAPSHOT_BUDGET,
+    max_candidate_pairs: 1_500_000,
+    max_bonds: 49_152,
+};
+
+fn bond_mode(id: u8) -> Result<BondMode, JsValue> {
+    match id {
+        1 => Ok(BondMode::Molecular),
+        2 => Ok(BondMode::Coordination),
+        _ => Err(JsValue::from_str("无效的成键模式。")),
+    }
+}
+
+fn bond_rows(bytes: &[u8], has_ids: bool) -> Result<impl Iterator<Item = &[u8]>, JsValue> {
+    let width = record_size(has_ids);
+    if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
+        return Err(JsValue::from_str("成键坐标缓冲无效。"));
+    }
+    Ok(bytes.chunks_exact(width))
+}
+
+fn bond_row_id(row: &[u8]) -> usize {
+    u32::from_le_bytes(row[..4].try_into().unwrap()) as usize
 }
 
 #[wasm_bindgen]
@@ -340,18 +370,68 @@ impl BondSnapshot {
     pub fn new() -> Self {
         Self {
             atoms: Vec::new(),
+            charges: Vec::new(),
+            mode: 0,
             packet: Vec::new(),
+            full: None,
         }
     }
 
-    pub fn infer(&mut self, bytes: &[u8], has_ids: bool) -> Result<Box<[u32]>, JsValue> {
-        use crate::bonds::{infer_bonds, BondAtom, BondLimits};
-        let width = record_size(has_ids);
-        if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
-            return Err(JsValue::from_str("成键坐标缓冲无效。"));
+    /// Used by the virtual-periodic Worker path. Input has no explicit charges.
+    pub fn infer(&mut self, bytes: &[u8], has_ids: bool, id: u8) -> Result<Box<[u32]>, JsValue> {
+        self.visible(bytes, has_ids, id, None)
+    }
+
+    pub fn infer_stream(
+        &mut self,
+        bytes: &[u8],
+        scene: &StreamingXyz,
+        frame: u32,
+        id: u8,
+    ) -> Result<Box<[u32]>, JsValue> {
+        let has_ids = scene.parser.has_ids();
+        let count = scene.parsed() as usize;
+        let formal = scene.parser.formal_charges();
+        if id != 1 || count > SNAPSHOT_BUDGET {
+            self.full = None;
+            return self.visible(bytes, has_ids, id, formal);
         }
-        let atoms = bytes
-            .chunks_exact(width)
+        if self.full.as_ref().map(|(cached, _)| *cached) != Some(frame) {
+            let atoms = scene.scene.bond_atoms();
+            let result = infer_bonds_with_charges(&atoms, formal, BOND_LIMITS, BondMode::Molecular);
+            self.full = Some((frame, result));
+        }
+        let result = &self.full.as_ref().expect("cached full frame").1;
+        let mut slots = vec![u32::MAX; count];
+        for (slot, row) in bond_rows(bytes, has_ids)?.enumerate() {
+            *slots
+                .get_mut(bond_row_id(row))
+                .ok_or_else(|| JsValue::from_str("无效成键原子编号。"))? = slot as u32;
+        }
+        let mut packet = Vec::with_capacity(2 + 2 * result.pairs.len());
+        packet.extend([result.candidate_pairs, u32::from(result.truncated)]);
+        for &[a, b] in &result.pairs {
+            let a = slots[a as usize];
+            let b = slots[b as usize];
+            if a != u32::MAX && b != u32::MAX {
+                packet.extend([a.min(b), a.max(b)]);
+            }
+        }
+        Ok(packet.into_boxed_slice())
+    }
+}
+
+impl BondSnapshot {
+    fn visible(
+        &mut self,
+        bytes: &[u8],
+        has_ids: bool,
+        id: u8,
+        formal: Option<&[i8]>,
+    ) -> Result<Box<[u32]>, JsValue> {
+        let mode = bond_mode(id)?;
+        let mut charges = Vec::new();
+        let atoms = bond_rows(bytes, has_ids)?
             .map(|row| {
                 let point = DVec3::from_array(std::array::from_fn(|i| {
                     let at = 4 + i * 8;
@@ -360,11 +440,20 @@ impl BondSnapshot {
                 let element = Element::from_index(row[28])
                     .filter(|_| point.is_finite())
                     .ok_or("成键元素或坐标无效。")?;
+                if let Some(formal) = formal {
+                    charges.push(
+                        *formal
+                            .get(bond_row_id(row))
+                            .ok_or("形式电荷缺少对应原子。")?,
+                    );
+                }
                 Ok(BondAtom { point, element })
             })
             .collect::<Result<Vec<_>, &str>>()
             .map_err(JsValue::from_str)?;
         if !self.packet.is_empty()
+            && self.mode == id
+            && charges == self.charges
             && atoms.len() == self.atoms.len()
             && atoms
                 .iter()
@@ -373,18 +462,18 @@ impl BondSnapshot {
         {
             return Ok(self.packet.clone().into_boxed_slice());
         }
-        let result = infer_bonds(
+        let result = infer_bonds_with_charges(
             &atoms,
-            BondLimits {
-                max_atoms: SNAPSHOT_BUDGET,
-                max_candidate_pairs: 1_500_000,
-                max_bonds: 49_152,
-            },
+            formal.map(|_| charges.as_slice()),
+            BOND_LIMITS,
+            mode,
         );
         self.atoms = atoms;
+        self.charges = charges;
+        self.mode = id;
         self.packet.clear();
-        self.packet.push(result.candidate_pairs);
-        self.packet.push(u32::from(result.truncated));
+        self.packet
+            .extend([result.candidate_pairs, u32::from(result.truncated)]);
         for edge in result.pairs {
             self.packet.extend(edge);
         }

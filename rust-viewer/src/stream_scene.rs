@@ -123,6 +123,20 @@ impl StreamScene {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn bond_atoms(&self) -> Vec<crate::bonds::BondAtom> {
+        (0..self.len)
+            .map(|i| {
+                let atom = self.atom(i);
+                debug_assert_eq!(atom.id, i);
+                crate::bonds::BondAtom {
+                    point: atom.point,
+                    element: atom.element,
+                }
+            })
+            .collect()
+    }
+
     fn children(&mut self) -> Box<[u32; 8]> {
         let first = self.nodes.len() as u32;
         self.nodes.extend((0..8).map(|_| Node::empty()));

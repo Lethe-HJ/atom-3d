@@ -487,6 +487,49 @@ try {
     await choose(water);
     await poll(state('importState') + ' === "complete" && ' + state('bondCount') + ' === "2"');
     assert.equal((await metrics()).bondTruncated, '0');
+    const geometry = '1.00 0 0\n-1.00 0 0\n0 1.00 0\n0 -1.00 0\n0 0 1.20';
+    const five = join(root, 'five-neighbors.xyz');
+    await writeFile(five, '6\nover-coordinated test carbon\nC 0 0 0\n' + geometry.split('\n').map(p=>'H '+p).join('\n')+'\n');
+    await choose(five);
+    await poll(state('importState') + ' === "complete" && ' + state('bondProfile') + ' === "1" && ' + state('bondCount') + ' === "4"');
+    const mode = (value) => js('(()=>{const s=document.querySelector("#bond-mode");s.value='+
+      JSON.stringify(value)+';s.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await mode('coordination');
+    await poll(state('bondProfile') + ' === "2" && ' + state('bondCount') + ' === "5"');
+    await mode('auto');
+    await poll(state('bondProfile') + ' === "1" && ' + state('bondCount') + ' === "4"');
+    const fixedGraph = await js(`new Promise((resolve,reject)=>{
+      const worker = new Worker('./xyz-worker.js',{type:'module'});
+      const view = width => new Float64Array([0,0,0,1,0,0,0,1,width,3]);
+      worker.onmessage = ({data})=>{
+        if(data.kind==='error') { worker.terminate(); reject(new Error(data.error)); }
+        if(data.kind==='progress' && data.done)
+          worker.postMessage({kind:'view',seq:1,bonds:true,bondMode:1,params:view(3)});
+        if(data.kind==='snapshot' && data.seq===1)
+          worker.postMessage({kind:'view',seq:2,bonds:true,bondMode:1,params:view(0.55)});
+        if(data.kind==='snapshot' && data.seq===2) {
+          const rows=new DataView(data.bytes.buffer,data.bytes.byteOffset,data.bytes.byteLength);
+          const ids=[];
+          for(let at=0;at<rows.byteLength;at+=29)ids.push(rows.getUint32(at,true));
+          const links=Array.from(data.bonds.slice(2),index=>ids[index]);
+          worker.terminate();
+          resolve({ids,links});
+        }
+      };
+      worker.postMessage({kind:'open',file:new File(['6\\nfixture\\nC 0 0 0\\nH 1 0 0\\nH -1 0 0\\nH 0 1 0\\nH 0 -1 0\\nH 0 0 1.2\\n'],'carbon.xyz')});
+    })`);
+    assert(fixedGraph.ids.includes(5) && !fixedGraph.links.includes(5), 'visible weaker contact was promoted after culling');
+    assert.equal(fixedGraph.links.length, 4);
+    const ammonium = join(root, 'ammonium.extxyz');
+    const nGeometry = ['0.60 0.60 0.60','-0.60 -0.60 0.60','-0.60 0.60 -0.60','0.60 -0.60 -0.60'];
+    await writeFile(ammonium,'5\nProperties=species:S:1:pos:R:3:formal_charge:I:1\nN 0 0 0 1\n' +
+      nGeometry.map(p=>'H '+p+' 0').join('\n')+'\n');
+    await choose(ammonium);
+    await poll(state('importState') + ' === "complete" && ' + state('bondProfile') + ' === "1" && ' + state('bondCount') + ' === "4"');
+    const neutral = join(root, 'ammonium-without-charge.xyz');
+    await writeFile(neutral,'5\nmetadata absent: neutral fallback\nN 0 0 0\n'+nGeometry.map(p=>'H '+p).join('\n')+'\n');
+    await choose(neutral);
+    await poll(state('importState') + ' === "complete" && ' + state('bondProfile') + ' === "1" && ' + state('bondCount') + ' === "3"');
     const moved = join(root, 'bonds-two-frames.xyz');
     await writeFile(moved, '2\nfirst\nC 0 0 0\nC 1.45 0 0\n2\nsecond\nC 0 0 0\nC 8 0 0\n');
     await choose(moved, '#trajectory-file');
@@ -500,7 +543,8 @@ try {
     await writeFile(carbon, '24576\nspaced carbon chains\n'+rows.join('\n')+'\n');
     await choose(carbon);
     await poll(state('importState') + ' === "complete" && ' + state('bondCount'));
-    const previousSequence = +(await metrics()).snapshotSequence;
+    const initialBondMetrics = await metrics();
+    const previousSequence = +initialBondMetrics.snapshotSequence;
     await js('document.querySelector("#reset").click()');
     await poll(state('snapshotSequence') + ' > ' + previousSequence);
     const bondMetrics = await metrics();
@@ -511,12 +555,12 @@ try {
     assert(+bondMetrics.bondCount >= 23808 - 2 * missing && +bondMetrics.bondCount <= 23808);
     assert.equal(bondMetrics.bondTruncated,'0');
     assert(+bondMetrics.bondCandidates < 12*24576);
-    console.log(JSON.stringify({ workerBonds: {inputAtoms:24576,drawnAtoms:+bondMetrics.importDrawn,edges:+bondMetrics.bondCount,candidates:+bondMetrics.bondCandidates,timeMs:+bondMetrics.bondMs, adapter:adapter.vendor}}));
+    console.log(JSON.stringify({ workerBonds: {inputAtoms:24576,drawnAtoms:+bondMetrics.importDrawn,edges:+bondMetrics.bondCount,candidates:+bondMetrics.bondCandidates,coldComputeMs:+initialBondMetrics.bondMs,frameProjectionMs:+bondMetrics.bondMs, adapter:adapter.vendor}}));
     await js(enabled+'.click()');
     await poll('!' + state('bondCount'));
     await sleep(200);
     assert.equal((await metrics()).bondCount, undefined, 'stale packet reenabled bonds');
-    console.log('Bonds: built-in, exact water, trajectory switch, 24,576 points, toggle off verified.');
+    console.log('Bonds: built-in, water, four-neighbor carbon, coordination mode, explicit N+, neutral N, trajectory switch, and 24,576 inputs verified.');
   }
 
   const single = join(root, 'exact-one.xyz');

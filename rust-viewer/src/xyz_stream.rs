@@ -77,6 +77,8 @@ pub struct XyzStream {
 struct Extension {
     header: Option<ExtXyzHeader>,
     id_column: Option<usize>,
+    formal_charge_column: Option<usize>,
+    formal_charges: Vec<i8>,
     ids: Vec<i64>,
     seen_ids: HashSet<i64>,
     cursor: u64,
@@ -94,6 +96,12 @@ impl Extension {
             }
             self.id_column = Some(id.offset);
         }
+        if let Some(charge) = header.property("formal_charge") {
+            if charge.kind != PropertyKind::Integer || charge.width != 1 {
+                return Err("形式电荷须使用 formal_charge:I:1。".into());
+            }
+            self.formal_charge_column = Some(charge.offset);
+        }
         self.header = Some(header);
         Ok(())
     }
@@ -104,6 +112,7 @@ impl Extension {
         let mut coords = [0.0; 3];
         let mut symbol = None;
         let mut explicit_id = None;
+        let mut formal_charge = None;
         for property in header.properties() {
             for column in property.columns() {
                 let token = tokens.next().ok_or("原子行缺少列。")?;
@@ -121,6 +130,10 @@ impl Extension {
                         let value: i64 = token.parse().map_err(|_| invalid())?;
                         if Some(column) == self.id_column {
                             explicit_id = Some(value);
+                        }
+                        if Some(column) == self.formal_charge_column {
+                            formal_charge =
+                                Some(i8::try_from(value).map_err(|_| "形式电荷超出整数范围。")?);
                         }
                     }
                     PropertyKind::Real => {
@@ -160,6 +173,9 @@ impl Extension {
         if end > u64::from(u32::MAX) {
             return Err("ExtXYZ 源文件偏移超限。".into());
         }
+        if let Some(charge) = formal_charge {
+            self.formal_charges.push(charge);
+        }
         self.row_ranges.push([self.cursor as u32, end as u32]);
         Ok((
             DVec3::from_array(coords),
@@ -192,6 +208,14 @@ impl XyzStream {
 
     pub fn source_id(&self, row: u32) -> Option<i64> {
         self.extended.as_ref()?.ids.get(row as usize).copied()
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn formal_charges(&self) -> Option<&[i8]> {
+        let extended = self.extended.as_ref()?;
+        extended
+            .formal_charge_column
+            .map(|_| extended.formal_charges.as_slice())
     }
 
     pub fn source_row_range(&self, row: u32) -> Option<[u32; 2]> {
@@ -377,6 +401,23 @@ impl XyzStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_formal_charge_does_not_use_partial_charge() {
+        let mut reader = XyzStream::extended();
+        reader.feed(b"2\nProperties=charge:R:1:species:S:1:pos:R:3:formal_charge:I:1\n0.32 N 0 0 0 1\n-0.32 O 1 0 0 -1", |_,_,_|{}).unwrap();
+        reader.finish(|_, _, _| {}).unwrap();
+        assert_eq!(reader.formal_charges(), Some(&[1, -1][..]));
+        let mut reader = XyzStream::extended();
+        reader
+            .feed(
+                b"1\nProperties=species:S:1:pos:R:3:charge:R:1\nN 0 0 0 0.5\n",
+                |_, _, _| {},
+            )
+            .unwrap();
+        reader.finish(|_, _, _| {}).unwrap();
+        assert_eq!(reader.formal_charges(), None);
+    }
 
     #[test]
     fn extxyz_keeps_property_order_ids_and_crlf_source_spans_in_all_splits() {

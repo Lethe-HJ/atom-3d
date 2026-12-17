@@ -118,7 +118,8 @@ function select(message) {
   if (message.bonds === true) {
     const begin = performance.now();
     bondCache ??= new BondSnapshot();
-    reply.bonds = bondCache.infer(bytes, displayed.scene.has_ids());
+    reply.bondMode = message.bondMode;
+    reply.bonds = bondCache.infer_stream(bytes, displayed.scene, displayed.frame, message.bondMode);
     reply.bondMs = performance.now() - begin;
     transfers.push(reply.bonds.buffer);
   }

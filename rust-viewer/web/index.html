@@ -33,6 +33,11 @@
         <p id="trajectory-label" aria-live="polite"></p>
       </div>
       <label><input id="bonds" type="checkbox" disabled> 显示推断键</label>
+      <label>推断模式 <select id="bond-mode" disabled>
+        <option value="auto">自动</option>
+        <option value="molecular">分子 · 按价态约束</option>
+        <option value="coordination">晶体 · 按距离显示配位</option>
+      </select></label>
       <p class="fine" id="bond-status" role="status">距离推断，不代表键级。</p>
       <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
       <p class="fine">本地分块读取单帧 XYZ / ExtXYZ，不上传文件。大结构按视口采样。内置晶体可虚拟复制；点选显示源原子编号、晶胞偏移和 Å 坐标。</p>

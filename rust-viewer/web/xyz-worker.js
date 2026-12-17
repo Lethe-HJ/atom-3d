@@ -11,7 +11,7 @@ const yieldToMessages = () => new Promise(resolve => setTimeout(resolve, 0));
 
 let scene;
 let bondCache;
-let extendedSource = false;
+let streamingSource = false;
 let retainedSource;
 let streamReader;
 let started = false;
@@ -44,7 +44,7 @@ function fail(error) {
 async function ingest(file, extended) {
   await init();
   scene = new StreamingXyz(extended);
-  extendedSource = extended;
+  streamingSource = true;
   if (extended) retainedSource = file;
   let read = 0;
   let chunkBytes = INITIAL_BYTES;
@@ -161,7 +161,9 @@ self.onmessage = ({ data }) => {
       if (data.bonds === true) {
         const begin = performance.now();
         bondCache ??= new BondSnapshot();
-        message.bonds = bondCache.infer(bytes, extendedSource && scene.has_ids());
+        message.bondMode = data.bondMode;
+        message.bonds = streamingSource ? bondCache.infer_stream(bytes, scene, 0, data.bondMode)
+          : bondCache.infer(bytes, false, data.bondMode);
         message.bondMs = performance.now() - begin;
         transfers.push(message.bonds.buffer);
       }
