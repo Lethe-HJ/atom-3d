@@ -37,3 +37,6 @@ mod runtime;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod render_mesh;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod picking;

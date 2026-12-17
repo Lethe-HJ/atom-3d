@@ -679,6 +679,26 @@ try {
   assert.match(await js('document.querySelector("#selection").textContent'), /#1.*Au/);
   assert((await metrics()).importFirstPickMs);
 
+  if (process.env.ATOM3D_PICK_GUARD === '1') {
+    const beforeSubmit = await js(`(()=>{
+      const c=document.querySelector('#scene'), r=c.getBoundingClientRect();
+      const p={pointerId:123,isPrimary:true,button:0,clientX:r.left+r.width/2,clientY:r.top+r.height/2};
+      c.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      // Fit reuploads the same visible atom slot. Its replacement must not
+      // become pickable until the next successful draw, even at the same pixel.
+      document.querySelector('#reset').click();
+      c.dispatchEvent(new PointerEvent('pointerdown',p));
+      c.dispatchEvent(new PointerEvent('pointerup',p));
+      return document.querySelector('#selection').textContent;
+    })()`);
+    assert.equal(beforeSubmit, '未选中原子', 'accepted a pick against a not-yet-submitted model');
+    await js('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))');
+    await send('Input.dispatchMouseEvent', {type:'mousePressed', x, y, button:'left', clickCount:1});
+    await send('Input.dispatchMouseEvent', {type:'mouseReleased', x, y, button:'left', clickCount:1});
+    await poll('document.querySelector("#selection").textContent.includes("2.5000, -3.1250, 1.2500")');
+    console.log('Picking: rejects the unpublished fitted model, then resolves the same scientific atom after draw.');
+  }
+
   if (process.env.ATOM3D_EDITOR === '1') {
     const el = id => 'document.getElementById(' + JSON.stringify(id) + ')';
     const set = (id, value) => js(el(id)+'.value='+JSON.stringify(value));

@@ -14,6 +14,7 @@ use crate::{
     fps_browser::FpsHud,
     gpu::Gpu,
     periodic::ReplicaGrid,
+    picking::{AtomIdentities, PickOutcome, SceneStamp, SubmittedPickFrame},
     runtime::{WorkerEndpoint, WorkerProgram},
     stream_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
     structure::{parse_crystal_json, Structure},
@@ -178,6 +179,7 @@ impl Progressive {
 
 struct Drag {
     id: i32,
+    document: u32,
     start: Vec2,
     previous: Vec2,
     moved: bool,
@@ -318,6 +320,7 @@ struct App {
     status: Element,
     details: Element,
     gpu: Gpu,
+    pick_frame: Option<SubmittedPickFrame>,
     fps_hud: FpsHud,
     structure: Structure,
     display: DisplayModel,
@@ -742,8 +745,22 @@ impl App {
         self.set_selection(None);
     }
 
+    fn pick_stamp(&self) -> SceneStamp {
+        SceneStamp { document: self.current_job, model: self.gpu.model_revision() }
+    }
+
+    fn atom_identities(&self) -> AtomIdentities<'_> {
+        AtomIdentities {
+            source_ids: self.source_ids.as_deref(),
+            explicit_ids: self.explicit_ids.as_deref(),
+            periodic: self.periodic_identity,
+        }
+    }
+
     fn set_selection(&mut self, index: Option<usize>) {
-        let new_key = index.and_then(|i| self.explicit_ids.as_ref().map(|ids| ids[i]));
+        let identity = index.and_then(|i| self.atom_identities().at(i));
+        let index = index.filter(|_| identity.is_some());
+        let new_key = identity.and_then(|atom| atom.file_id);
         if let Some(t) = &mut self.trajectory {
             if t.key != new_key {
                 t.key = new_key;
@@ -753,19 +770,17 @@ impl App {
             }
         }
         self.selected = index;
-        self.selected_id = index.map(|i| self.source_ids.as_ref().map_or(i as u32, |ids| ids[i]));
-        if let Some(i) = index {
+        self.selected_id = identity.map(|atom| atom.selection_key);
+        if let (Some(i), Some(atom)) = (index, identity) {
             let p = self.structure.positions()[i];
             let element = self.structure.elements()[i].symbol();
-            let id = self.selected_id.expect("valid selected index");
-            let identity = self.periodic_identity.and_then(|(grid, count)| {
-                grid.image(u64::from(id / count))
-                    .map(|image| (id % count, image))
-            });
-            let label = if let Some((source, [i, j, k])) = identity {
+            let id = atom.selection_key;
+            let label = if let Some(replica) = atom.replica {
+                let [i, j, k] = replica.image;
+                let source = replica.source_index;
                 format!("源原子 #{} · 副本 [{i}, {j}, {k}]", source + 1)
-            } else if let Some(ids) = &self.explicit_ids {
-                format!("原子 #{} · 文件 ID {}", id + 1, ids[i])
+            } else if let Some(file_id) = atom.file_id {
+                format!("原子 #{} · 文件 ID {file_id}", id + 1)
             } else {
                 format!("原子 #{}", id + 1)
             };
@@ -1016,6 +1031,12 @@ impl App {
         self.gpu.resize(width, height);
         match self.gpu.draw(&self.view, self.selected, self.radius) {
             Ok(true) => {
+                self.pick_frame = Some(SubmittedPickFrame::new(
+                    self.pick_stamp(),
+                    &self.view,
+                    [width, height],
+                    self.radius,
+                ));
                 self.fps_hud.submitted();
                 if self.progressive_view && !self.display.points.is_empty() {
                     let now = self.now();
@@ -1973,6 +1994,7 @@ pub async fn start() -> Result<(), JsValue> {
         status,
         details,
         gpu,
+        pick_frame: None,
         fps_hud,
         structure,
         display,
@@ -2106,6 +2128,7 @@ pub async fn start() -> Result<(), JsValue> {
         let _ = app.canvas.set_pointer_capture(event.pointer_id());
         app.drag = Some(Drag {
             id: event.pointer_id(),
+            document: app.current_job,
             start: point,
             previous: point,
             moved: false,
@@ -2149,7 +2172,7 @@ pub async fn start() -> Result<(), JsValue> {
         let Some(drag) = app.drag.take() else {
             return;
         };
-        if drag.moved || drag.pan {
+        if drag.moved || drag.pan || drag.document != app.current_job {
             return;
         }
         let rect = app.canvas.get_bounding_client_rect();
@@ -2164,13 +2187,26 @@ pub async fn start() -> Result<(), JsValue> {
         {
             return;
         }
-        let hit = app.view.pick_with_radius(
-            &app.display.points,
-            rect.width() as f32 / rect.height() as f32,
+        let Some(frame) = app.pick_frame.as_ref().filter(|_| !app.gpu.is_lost()) else {
+            return;
+        };
+        let stamp = app.pick_stamp();
+        let identities = app.atom_identities();
+        match frame.atom_at(
+            stamp,
+            [app.canvas.width(), app.canvas.height()],
             Vec2::new(x, y),
-            app.radius,
-        );
-        app.set_selection(hit);
+            &app.display.points,
+            identities,
+        ) {
+            PickOutcome::Stale => return,
+            PickOutcome::Miss => app.set_selection(None),
+            PickOutcome::Atom(hit) => {
+                if let Some(slot) = hit.resolve(stamp, identities) {
+                    app.set_selection(Some(slot));
+                }
+            }
+        }
         drop(app);
         schedule(&s);
     })?;

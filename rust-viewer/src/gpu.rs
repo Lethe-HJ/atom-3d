@@ -89,6 +89,7 @@ pub struct Gpu {
     bond_count: u32,
     bond_lane_count: u32,
     atom_count: u32,
+    model_revision: u64,
     atom_capacity: u64,
     cell_count: u32,
     camera: wgpu::Buffer,
@@ -374,6 +375,7 @@ impl Gpu {
             bond_count: 0,
             bond_lane_count: 1,
             atom_count: 0,
+            model_revision: 0,
             atom_capacity: 0,
             cell_count: 0,
             camera,
@@ -404,7 +406,12 @@ impl Gpu {
         self.lost.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn model_revision(&self) -> u64 {
+        self.model_revision
+    }
+
     pub fn set_model(&mut self, s: &Structure, display: &DisplayModel) {
+        self.model_revision = self.model_revision.wrapping_add(1);
         // Snapshot-local bond slots must be revalidated before drawing a new model.
         self.bond_count = 0;
         if self.is_lost() {
