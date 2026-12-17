@@ -1,5 +1,7 @@
 pub mod bond_order;
 pub mod bonds;
+#[cfg(any(target_arch = "wasm32", test))]
+mod editor;
 pub mod extxyz;
 pub mod molfile;
 pub mod periodic;

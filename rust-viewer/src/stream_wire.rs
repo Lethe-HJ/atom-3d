@@ -2,6 +2,7 @@ use crate::{
     bonds::{
         infer_bonds_with_charges, infer_crystal_bonds, BondAtom, BondLimits, BondMode, BondResult,
     },
+    editor::{xyz_chunk, EditHistory, EditPosition, EditTarget, EDIT_LIMIT, EXPORT_ROWS},
     periodic::PeriodicView,
     periodic_preview,
     stream_scene::{LodRequest, StreamScene},
@@ -53,6 +54,7 @@ pub struct StreamingXyz {
     scene: StreamScene,
     min: DVec3,
     max: DVec3,
+    history: Option<Box<EditHistory>>,
 }
 
 #[wasm_bindgen]
@@ -68,6 +70,7 @@ impl StreamingXyz {
             scene: StreamScene::new(),
             min: DVec3::splat(f64::INFINITY),
             max: DVec3::splat(f64::NEG_INFINITY),
+            history: None,
         }
     }
 
@@ -77,6 +80,7 @@ impl StreamingXyz {
             scene,
             min,
             max,
+            ..
         } = self;
         parser
             .feed(bytes, |id, point, element| {
@@ -93,6 +97,7 @@ impl StreamingXyz {
             scene,
             min,
             max,
+            ..
         } = self;
         parser
             .finish(|id, point, element| {
@@ -119,6 +124,74 @@ impl StreamingXyz {
         values.extend(self.min.to_array());
         values.extend(self.max.to_array());
         values.into_boxed_slice()
+    }
+
+    pub fn editable(&self) -> bool {
+        self.parser.editable_comment().is_some() && (1..=EDIT_LIMIT).contains(&self.parsed())
+    }
+
+    pub fn edit(
+        &mut self,
+        command: &str,
+        row: u32,
+        filter: &str,
+        replace: &str,
+        values: &[f64],
+    ) -> Result<Box<[u32]>, JsValue> {
+        if !self.editable() {
+            return Err(js_error("此结构不能在当前版本编辑。"));
+        }
+        let history = self.history.get_or_insert_with(Default::default);
+        let changed = match command {
+            "undo" => history.undo(&mut self.scene),
+            "redo" => history.redo(&mut self.scene),
+            "row" | "element" => {
+                let xyz: [f64; 3] = values
+                    .try_into()
+                    .map_err(|_| js_error("请输入三个坐标。"))?;
+                let xyz = DVec3::from_array(xyz);
+                let symbol = |name: &str| {
+                    Element::parse(name).ok_or_else(|| js_error("元素符号无效，区分大小写。"))
+                };
+                let element = if replace.is_empty() {
+                    None
+                } else {
+                    Some(symbol(replace)?)
+                };
+                let (target, position) = if command == "row" {
+                    (EditTarget::Row(row), EditPosition::Absolute(xyz))
+                } else {
+                    (
+                        EditTarget::Element(symbol(filter)?),
+                        EditPosition::Offset(xyz),
+                    )
+                };
+                history
+                    .apply(&mut self.scene, target, element, position)
+                    .map_err(js_error)?
+            }
+            _ => return Err(js_error("未知编辑命令。")),
+        };
+        if changed != 0 {
+            (self.min, self.max) = self.scene.bounds();
+        }
+        Ok(Box::new([
+            changed as u32,
+            u32::from(history.can_undo()),
+            u32::from(history.can_redo()),
+        ]))
+    }
+
+    pub fn xyz_export_chunk(&self, from: u32) -> Result<Box<[u8]>, JsValue> {
+        if !self.editable() || from >= self.parsed() || from % EXPORT_ROWS != 0 {
+            return Err(js_error("无有效的 XYZ 导出区块。"));
+        }
+        let comment = self.parser.editable_comment().expect("plain source");
+        Ok(xyz_chunk(&self.scene, comment, from).into_boxed_slice())
+    }
+
+    pub fn xyz_export_rows_per_chunk(&self) -> u32 {
+        EXPORT_ROWS
     }
 
     pub fn has_ids(&self) -> bool {

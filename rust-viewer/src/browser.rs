@@ -6,9 +6,9 @@ use std::{
 };
 use wasm_bindgen::{prelude::*, JsCast};
 use web_sys::{
-    Document, Element, ErrorEvent, Event, HtmlCanvasElement, HtmlInputElement, KeyboardEvent,
-    MessageEvent, PointerEvent, ResizeObserver, WheelEvent, Window, Worker, WorkerOptions,
-    WorkerType,
+    Blob, Document, Element, ErrorEvent, Event, HtmlAnchorElement, HtmlCanvasElement,
+    HtmlInputElement, KeyboardEvent, MessageEvent, PointerEvent, ResizeObserver, Url, WheelEvent,
+    Window, Worker, WorkerOptions, WorkerType,
 };
 
 use crate::{
@@ -154,6 +154,7 @@ struct Progressive {
     extended_info: Option<ExtendedInfo>,
     done: bool,
     explicit_topology: bool,
+    editable_xyz: bool,
     first_preview: bool,
     first_pick: bool,
     started_ms: f64,
@@ -176,6 +177,7 @@ impl Progressive {
             extended_info: None,
             done: false,
             explicit_topology: false,
+            editable_xyz: false,
             first_preview: false,
             first_pick: false,
             started_ms,
@@ -200,6 +202,82 @@ struct Trajectory {
     loading: bool,
     playing: bool,
     key: Option<i64>,
+}
+
+struct EditorControls {
+    group: Element,
+    status: Element,
+    element: HtmlInputElement,
+    position: HtmlInputElement,
+    filter: HtmlInputElement,
+    replacement: HtmlInputElement,
+    offset: HtmlInputElement,
+    apply: Element,
+    undo: Element,
+    redo: Element,
+    available: bool,
+    pending: bool,
+    refresh: bool,
+    can_undo: bool,
+    can_redo: bool,
+    dirty: bool,
+}
+
+impl EditorControls {
+    fn new(doc: &Document) -> Result<Self, JsValue> {
+        Ok(Self {
+            group: required(doc, "edit-controls")?,
+            status: required(doc, "edit-status")?,
+            element: required(doc, "edit-element")?,
+            position: required(doc, "edit-position")?,
+            filter: required(doc, "edit-match")?,
+            replacement: required(doc, "edit-replace")?,
+            offset: required(doc, "edit-offset")?,
+            apply: required(doc, "edit-apply")?,
+            undo: required(doc, "edit-undo")?,
+            redo: required(doc, "edit-redo")?,
+            available: false,
+            pending: false,
+            refresh: false,
+            can_undo: false,
+            can_redo: false,
+            dirty: false,
+        })
+    }
+
+    fn status(&self, text: &str) {
+        self.status.set_text_content(Some(text));
+    }
+
+    fn update_buttons(&self, selected: bool) {
+        fn toggle(control: &Element, enabled: bool) {
+            if enabled {
+                let _ = control.remove_attribute("disabled");
+            } else {
+                let _ = control.set_attribute("disabled", "");
+            }
+        }
+        toggle(&self.group, self.available && !self.pending);
+        toggle(&self.apply, selected && !self.refresh);
+        toggle(&self.undo, self.can_undo);
+        toggle(&self.redo, self.can_redo);
+    }
+
+    fn clear(&mut self) {
+        self.available = false;
+        self.pending = false;
+        self.refresh = false;
+        self.can_undo = false;
+        self.can_redo = false;
+        self.dirty = false;
+        self.element.set_value("");
+        self.position.set_value("");
+        self.filter.set_value("");
+        self.replacement.set_value("");
+        self.offset.set_value("0 0 0");
+        self.status("仅支持已完整加载、最多 10 万原子的基础 XYZ。");
+        self.update_buttons(false);
+    }
 }
 
 struct App {
@@ -235,11 +313,135 @@ struct App {
     bond_status: Element,
     bond_pairs: Vec<([u32; 2], u8)>,
     bond_control: HtmlInputElement,
+    editor: EditorControls,
 }
 
 impl App {
     fn set_status(&self, text: &str) {
         self.status.set_text_content(Some(text));
+    }
+
+    fn may_replace_structure(&self) -> bool {
+        !self.editor.dirty
+            || self
+                .window
+                .confirm_with_message("当前 XYZ 有未导出的编辑。确定切换结构并丢弃这些修改？")
+                .unwrap_or(false)
+    }
+
+    fn sync_editor_selection(&self, fill: bool) {
+        if !self.editor.available {
+            return;
+        }
+        if fill {
+            if let Some(i) = self.selected {
+                let p = self.structure.positions()[i];
+                self.editor
+                    .element
+                    .set_value(self.structure.elements()[i].symbol());
+                self.editor
+                    .position
+                    .set_value(&format!("{:e} {:e} {:e}", p.x, p.y, p.z));
+            } else {
+                self.editor.element.set_value("");
+                self.editor.position.set_value("");
+            }
+        }
+        self.editor.update_buttons(self.selected.is_some());
+    }
+
+    fn request_edit(&mut self, command: &str) -> Result<(), JsValue> {
+        if !self.editor.available || self.editor.pending {
+            return Ok(());
+        }
+        let e = &self.editor;
+        let request = Object::new();
+        if command == "export-xyz" {
+            set_field(&request, "kind", "export-xyz".into())?;
+        } else {
+            let invalid = || JsValue::from_str("请输入三个有效坐标，以空格分隔。");
+            let row = if command == "row" {
+                self.selected_id
+                    .filter(|_| self.selected.is_some() && !e.refresh)
+                    .ok_or_else(|| JsValue::from_str("请先点选原子。"))?
+            } else {
+                0
+            };
+            let coords = match command {
+                "row" => e.position.value(),
+                "element" => e.offset.value(),
+                _ => "0 0 0".into(),
+            };
+            let values = coords
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| invalid())?;
+            if values.len() != 3 || !values.iter().all(|val| val.is_finite()) {
+                return Err(invalid());
+            }
+            let replace = if command == "row" {
+                e.element.value()
+            } else {
+                e.replacement.value()
+            };
+            if command == "row" && replace.trim().is_empty() {
+                return Err(JsValue::from_str("请输入元素符号。"));
+            }
+            set_field(&request, "kind", "edit".into())?;
+            set_field(&request, "command", command.into())?;
+            set_field(&request, "row", row.into())?;
+            set_field(&request, "filter", e.filter.value().trim().into())?;
+            set_field(&request, "replace", replace.trim().into())?;
+            set_field(
+                &request,
+                "values",
+                Float64Array::from(values.as_slice()).into(),
+            )?;
+        }
+        let worker = self
+            .import
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("结构 Worker 不可用。"))?;
+        worker.worker.post_message(&request)?;
+        self.editor.pending = true;
+        self.editor.status(if command == "export-xyz" {
+            "正在编码下载…"
+        } else {
+            "正在提交编辑…"
+        });
+        self.sync_editor_selection(false);
+        Ok(())
+    }
+
+    fn download_xyz(&self, blob: &Blob) -> Result<(), JsValue> {
+        let filename = self
+            .progressive
+            .as_ref()
+            .map(|load| load.filename.as_str())
+            .unwrap_or("structure");
+        let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+        let doc = self
+            .window
+            .document()
+            .ok_or_else(|| JsValue::from_str("文档不可用。"))?;
+        let anchor = doc.create_element("a")?.dyn_into::<HtmlAnchorElement>()?;
+        let url = Url::create_object_url_with_blob(blob)?;
+        anchor.set_href(&url);
+        anchor.set_download(&format!("{stem}-edited.xyz"));
+        anchor.click();
+        let pending_revoke = url.clone();
+        let callback = Closure::once_into_js(move || {
+            let _ = Url::revoke_object_url(&pending_revoke);
+        });
+        if self
+            .window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), 1000)
+            .is_err()
+        {
+            let _ = Url::revoke_object_url(&url);
+        }
+        Ok(())
     }
 
     fn now(&self) -> f64 {
@@ -542,6 +744,7 @@ impl App {
         } else {
             self.details.set_text_content(Some("未选中原子"));
         }
+        self.sync_editor_selection(true);
     }
 
     fn begin_import(&mut self, filename: String, periodic: Option<ReplicaGrid>) {
@@ -588,6 +791,7 @@ impl App {
     }
 
     fn abandon_partial(&mut self) {
+        self.editor.clear();
         self.clear_bonds();
         self.progressive = None;
         self.trajectory = None;
@@ -1039,6 +1243,68 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             .ok()
             .and_then(|x| x.as_string())
             .unwrap_or_else(|| "XYZ Worker 解析失败。".into())),
+        Some("edit-result" | "edit-error" | "xyz-export") => {
+            if !app.editor.pending {
+                return Ok(());
+            }
+            app.editor.pending = false;
+            match kind.as_deref() {
+                Some("edit-result") => {
+                    let changed = number(message, "changed").ok_or("无效的编辑结果。")?;
+                    let flag = |key: &str| {
+                        Reflect::get(message, &key.into())
+                            .ok()
+                            .and_then(|v| v.as_bool())
+                    };
+                    app.editor.can_undo = flag("undo").ok_or("无效的撤销状态。")?;
+                    app.editor.can_redo = flag("redo").ok_or("无效的重做状态。")?;
+                    if changed > 0 {
+                        let raw: Float64Array = Reflect::get(message, &"bounds".into())
+                            .ok()
+                            .and_then(|v| v.dyn_into().ok())
+                            .ok_or("无效的编辑后坐标范围。")?;
+                        let bounds: [f64; 6] = raw
+                            .to_vec()
+                            .try_into()
+                            .map_err(|_| "无效的编辑后坐标范围。")?;
+                        if !bounds.iter().all(|n| n.is_finite()) {
+                            return Err("无效的编辑后坐标范围。".into());
+                        }
+                        let load = app.progressive.as_mut().ok_or("结构已关闭。")?;
+                        load.bounds = Some(bounds);
+                        load.in_flight = None;
+                        load.dirty = true;
+                        app.editor.dirty = true;
+                        app.editor.refresh = true;
+                        app.clear_bonds();
+                        app.editor
+                            .status(&format!("已更新 {changed} 个源原子；可导出 XYZ。"));
+                    } else {
+                        app.editor.status("没有原子发生变化。");
+                    }
+                }
+                Some("xyz-export") => {
+                    let blob = Reflect::get(message, &"blob".into())
+                        .ok()
+                        .and_then(|v| v.dyn_into::<Blob>().ok());
+                    if blob.is_some_and(|b| app.download_xyz(&b).is_ok()) {
+                        app.editor.dirty = false;
+                        app.editor.status("已发起 XYZ 下载。");
+                    } else {
+                        app.editor.status("无法发起 XYZ 下载。");
+                    }
+                }
+                _ => {
+                    let error = Reflect::get(message, &"error".into())
+                        .ok()
+                        .and_then(|v| v.as_string())
+                        .unwrap_or_else(|| "编辑未提交。".into());
+                    app.editor.status(&error);
+                }
+            }
+            app.sync_editor_selection(false);
+            Ok(())
+        }
         Some("progress") => {
             let invalid = || "无效的 XYZ 进度消息。".to_string();
             let parsed = number(message, "parsed").ok_or_else(invalid)?;
@@ -1119,6 +1385,11 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             load.parsed = parsed;
             load.declared = declared;
             load.done = done;
+            load.editable_xyz = done
+                && Reflect::get(message, &"editable".into())
+                    .ok()
+                    .and_then(|v| v.as_bool())
+                    == Some(true);
             let elapsed = now - load.started_ms;
             let _ = app
                 .canvas
@@ -1196,6 +1467,23 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             if load.done {
                 app.backup = None;
             }
+            let editor_first = load.editable_xyz && !app.editor.available;
+            let editor_refresh = app.editor.refresh;
+            if editor_first {
+                app.editor.available = true;
+                app.editor
+                    .status("点选单颗原子，或按元素批量修改。XYZ 只保存元素和坐标。");
+            }
+            if editor_refresh {
+                app.editor.refresh = false;
+            }
+            if app.editor.available {
+                if editor_first || editor_refresh {
+                    app.set_selection(app.selected);
+                } else {
+                    app.sync_editor_selection(false);
+                }
+            }
             if let Some(ms) = nonnegative(message, "sampleMs") {
                 app.metric("data-import-sample-ms", ms);
             }
@@ -1212,6 +1500,9 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
 }
 
 fn start_worker(state: &State, request: &Object, filename: String, periodic: Option<ReplicaGrid>) {
+    if !state.borrow().may_replace_structure() {
+        return;
+    }
     let job = {
         let mut app = state.borrow_mut();
         cancel_import(&mut app);
@@ -1324,6 +1615,9 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
 }
 
 fn start_trajectory(s: &State, request: &Object, filename: String, sample: bool) {
+    if !s.borrow().may_replace_structure() {
+        return;
+    }
     let job = {
         let mut app = s.borrow_mut();
         cancel_import(&mut app);
@@ -1636,6 +1930,7 @@ pub async fn start() -> Result<(), JsValue> {
         bond_status: required::<Element>(&document, "bond-status")?,
         bond_pairs: Vec::new(),
         bond_control: required::<HtmlInputElement>(&document, "bonds")?,
+        editor: EditorControls::new(&document)?,
     }));
     {
         let mut app = state.borrow_mut();
@@ -1653,6 +1948,23 @@ pub async fn start() -> Result<(), JsValue> {
         app.set_status("WebGPU 已就绪。");
     }
 
+    for (id, command) in [
+        ("edit-apply", "row"),
+        ("edit-batch", "element"),
+        ("edit-undo", "undo"),
+        ("edit-redo", "redo"),
+        ("edit-export", "export-xyz"),
+    ] {
+        let control = required::<Element>(&document, id)?;
+        let s = state.clone();
+        listen(&control, "click", move |_: Event| {
+            let mut app = s.borrow_mut();
+            if let Err(e) = app.request_edit(command) {
+                app.editor
+                    .status(&e.as_string().unwrap_or_else(|| "无法提交编辑。".into()));
+            }
+        })?;
+    }
     bind_file(&state, input.clone())?;
     bind_samples(&state, &document)?;
     bind_bonds(&state, required::<HtmlInputElement>(&document, "bonds")?)?;
@@ -1678,6 +1990,9 @@ pub async fn start() -> Result<(), JsValue> {
     listen(&demo, "click", move |_: Event| {
         if s.borrow().bonds_enabled {
             launch_crystal(&s);
+            return;
+        }
+        if !s.borrow().may_replace_structure() {
             return;
         }
         let mut app = s.borrow_mut();
@@ -1756,7 +2071,7 @@ pub async fn start() -> Result<(), JsValue> {
         }
         let x = ((f64::from(event.client_x()) - rect.left()) * 2.0 / rect.width() - 1.0) as f32;
         let y = (1.0 - (f64::from(event.client_y()) - rect.top()) * 2.0 / rect.height()) as f32;
-        if app.trajectory.as_ref().is_some_and(|t| t.loading) {
+        if app.editor.refresh || app.trajectory.as_ref().is_some_and(|t| t.loading) {
             return;
         }
         let hit = app.view.pick_with_radius(
@@ -1821,6 +2136,13 @@ pub async fn start() -> Result<(), JsValue> {
     // The DOM observer and callback live with this single-page viewer.
     let s = state.clone();
     let window = state.borrow().window.clone();
+    let edit_guard = state.clone();
+    listen(&window, "beforeunload", move |event: Event| {
+        if edit_guard.borrow().editor.dirty {
+            event.prevent_default();
+            let _ = Reflect::set(&event, &"returnValue".into(), &"".into());
+        }
+    })?;
     listen(&window, "pagehide", move |_: Event| {
         cancel_import(&mut s.borrow_mut());
     })?;

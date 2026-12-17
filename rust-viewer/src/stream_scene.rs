@@ -112,7 +112,38 @@ impl StreamScene {
         self.blocks[i / ROW_BLOCK].points[i % ROW_BLOCK]
     }
 
-    fn atom(&self, row: u32) -> LodAtom {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn len(&self) -> u32 {
+        self.len
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn bounds(&self) -> (DVec3, DVec3) {
+        let root = &self.nodes[self.root as usize];
+        (root.min, root.max)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn replace_row(&mut self, row: u32, point: DVec3, element: Element) {
+        let i = row as usize;
+        let block = &mut self.blocks[i / ROW_BLOCK];
+        block.points[i % ROW_BLOCK] = point;
+        block.elements[i % ROW_BLOCK] = element;
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn rebuild_index(&mut self) {
+        // Reuse the canonical row blocks. Only recreate tree nodes/leaf IDs.
+        self.nodes.clear();
+        self.root = 0;
+        self.center = DVec3::ZERO;
+        self.half = 0.5;
+        for row in 0..self.len {
+            self.insert(row, self.point(row));
+        }
+    }
+
+    pub(crate) fn atom(&self, row: u32) -> LodAtom {
         let i = row as usize;
         let block = &self.blocks[i / ROW_BLOCK];
         let slot = i % ROW_BLOCK;
@@ -155,7 +186,10 @@ impl StreamScene {
         rows.ids.push(id);
         let row = self.len;
         self.len += 1;
+        self.insert(row, point);
+    }
 
+    fn insert(&mut self, row: u32, point: DVec3) {
         if row == 0 {
             self.nodes.push(Node::empty());
             // Coarse rounding gives nonzero headroom in all directions.

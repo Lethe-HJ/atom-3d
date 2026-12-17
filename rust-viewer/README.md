@@ -1,4 +1,4 @@
-# Rust/WebGPU structure viewer (M0 preview)
+# Rust/WebGPU structure workbench
 
 Static Rust/WASM + wgpu, WebGPU only. Source XYZ files stay in the browser. The old
 Vue/Three.js entry in the repository root is not part of this build.
@@ -18,8 +18,20 @@ Use current desktop Chrome at **http://127.0.0.1:8080/**, with hardware accelera
 Public hosting requires HTTPS. Use the file picker to open a local single-frame
 UTF-8 XYZ with four columns (`element x y z`). This prototype has ceilings of
 20 million declared rows and 2 GiB of file bytes; those are validation limits,
-not performance guarantees. Extended XYZ metadata and multiple frames are rejected
-explicitly. The built-in LiFePO₄ crystal still shows its 28 atoms and unit cell.
+not performance guarantees. Strict ExtXYZ and first-record V2000 MOL/SDF also
+open locally; use the separate trajectory picker for multi-frame XYZ/ExtXYZ.
+The built-in LiFePO₄ crystal shows its 28 atoms and unit cell.
+
+## Edit and export
+
+Open a plain single-frame XYZ (up to 100,000 atoms), then expand **编辑与导出**.
+Click an atom to change its element and absolute Å coordinates, or use the batch
+form to replace and/or translate all atoms matching one element. Each batch is
+one undo operation. Export downloads an edited XYZ from the browser and keeps the
+source comment, row order, and f64 round-trip precision. The original file is
+not overwritten. ExtXYZ, MOL/SDF, periodic replicas, and trajectories remain
+read-only in this editor. Position edits rebuild the bounded spatial index in
+the Worker; the 10M viewer path stays read-only.
 
 ## Streaming and precision
 
@@ -50,6 +62,7 @@ cargo test --locked
 python3 benchmarks/generate_xyz.py /tmp/atom3d-10m.xyz
 node benchmarks/smoke_worker.mjs /tmp/atom3d-10m.xyz 10000000
 node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell /tmp/atom3d-10m.xyz
+ATOM3D_EDITOR=1 node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell
 ~~~
 
 The fixture is an actual local file, not periodic instancing. Cloud smoke tests
@@ -60,5 +73,4 @@ these results as a physical-presentation or M5 benchmark.
 Three independent clocks are available on the canvas: `data-import-first-preview-ms`
 (first WebGPU preview frame submitted), `data-import-first-pick-ms` (first valid
 user selection), and `data-import-complete-ms`. The [benchmark guide](benchmarks/README.md)
-documents the exact file and the M5 acceptance procedure. The M5 hardware run,
-real published-data test, and periodic replication remain separate gates.
+documents the exact file and the M5 acceptance procedure. See the [current roadmap status](../docs/ROADMAP-STATUS.md) for the separate M5 hardware and periodic runs and the remaining gates.

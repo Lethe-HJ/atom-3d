@@ -68,6 +68,7 @@ pub struct XyzStream {
     parsed: u32,
     lines: u32,
     last_element: Option<Element>,
+    comment: String,
     failed: bool,
     finished: bool,
     extended: Option<Extension>,
@@ -253,6 +254,11 @@ impl XyzStream {
         self.declared
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn editable_comment(&self) -> Option<&str> {
+        (self.finished && self.extended.is_none()).then_some(&self.comment)
+    }
+
     pub fn parsed(&self) -> u32 {
         self.parsed
     }
@@ -302,6 +308,8 @@ impl XyzStream {
                 })
             }) {
                 return Err(XyzStreamError::ExtendedXyz);
+            } else {
+                self.comment = text.strip_suffix('\r').unwrap_or(text).to_owned();
             }
         } else if Some(self.parsed) == self.declared {
             if !text.trim().is_empty() {

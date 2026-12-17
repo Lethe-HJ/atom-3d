@@ -22,3 +22,11 @@ h1 { margin-top: 0; font-size: 18px; }
 .fine { color: #a8bdcd; font-size: 13px; }
 .hint { position: absolute; pointer-events: none; left: 12px; bottom: 4px; font-size: 12px; color: #aeccda; }
 @media (max-width: 720px) { main { grid-template-columns: minmax(0, 1fr); } canvas { height: 58vh; min-height: 290px; } }
+
+#editor { margin: 10px 0; }
+#editor summary { cursor: pointer; }
+#edit-controls { min-width: 0; margin: 0; padding: 8px; }
+.edit-group { display: grid; gap: 4px; margin-bottom: 12px; }
+.edit-group label, .edit-group input { display: block; }
+.edit-group input { width: 100%; color: inherit; background: #101824; border: 1px solid #4b6375; padding: 4px; border-radius: 4px; font: inherit; }
+.edit-actions { display: flex; flex-wrap: wrap; gap: 5px; }

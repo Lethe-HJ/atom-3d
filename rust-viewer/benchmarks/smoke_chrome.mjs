@@ -657,6 +657,82 @@ try {
   assert.match(await js('document.querySelector("#selection").textContent'), /#1.*Au/);
   assert((await metrics()).importFirstPickMs);
 
+  if (process.env.ATOM3D_EDITOR === '1') {
+    const el = id => 'document.getElementById(' + JSON.stringify(id) + ')';
+    const set = (id, value) => js(el(id)+'.value='+JSON.stringify(value));
+    const click = id => js(el(id)+'.click()');
+    const editable = '!' + el('edit-controls') + '.disabled';
+    const editorStatus = el('edit-status')+'.textContent';
+    const contains = (target, value) => target+'.includes('+JSON.stringify(value)+')';
+    await poll(editable);
+    await js(el('editor')+'.open=true');
+    await set('edit-element', 'Si');
+    await set('edit-position', '2.6 -3.125 1.25');
+    await click('edit-apply');
+    await poll(contains(el('selection')+'.textContent','Si · (2.6000'));
+    await click('edit-undo');
+    await poll(contains(el('selection')+'.textContent','Au · (2.5000'));
+    await click('edit-redo');
+    await poll(contains(el('selection')+'.textContent','Si · (2.6000'));
+    await set('edit-position', 'NaN 0 0');
+    await click('edit-apply');
+    await poll(contains(editorStatus,'请输入三个有效坐标'));
+    await set('edit-position', '1000000000001 0 0');
+    await click('edit-apply');
+    await poll(contains(editorStatus,'未修改任何原子'));
+    await send('Browser.setDownloadBehavior', {behavior:'allow',downloadPath:root});
+    await click('edit-export');
+    const downloaded = async filename => {
+      const path = join(root, filename);
+      const until = Date.now()+12000;
+      while (Date.now()<until) {
+        try { return [path,await readFile(path,'utf8')]; } catch(e) {
+          if (e.code !== 'ENOENT') throw e;
+        }
+        await sleep(50);
+      }
+      throw new Error('XYZ download did not finish: '+filename+' '+await js(editorStatus));
+    };
+    const [exported, output] = await downloaded('exact-one-edited.xyz');
+    assert.equal(output,'1\nsmoke\nSi 2.6e0 -3.125e0 1.25e0\n');
+    await choose(exported);
+    await poll(contains(el('structure')+'.textContent','exact-one-edited.xyz')+' && '+editable);
+
+    const batch = join(root, 'batch.xyz');
+    const count = 100000;
+    await writeFile(batch, count+'\n材料批量测试\nHe 0 0 0\n'+
+      Array.from({length:count-1},(_,i)=>'H '+(i%100)+' '+(Math.floor(i/100)%100)+' '+Math.floor(i/10000)+'\n').join(''));
+    await choose(batch);
+    await poll(contains(el('structure')+'.textContent','batch.xyz')+' && '+editable, 25000);
+    await set('edit-match','H');
+    await set('edit-replace','C');
+    await set('edit-offset','0.25 -0.5 1');
+    await click('edit-batch');
+    await poll(contains(editorStatus,'99999 个源原子'));
+    await click('edit-undo');
+    await poll('!'+el('edit-redo')+'.disabled && '+editable);
+    await click('edit-redo');
+    await poll(el('edit-redo')+'.disabled && '+editable);
+    await click('edit-export');
+    const [batchOut, batchText] = await downloaded('batch-edited.xyz');
+    const rows = batchText.trimEnd().split('\n');
+    assert.equal(rows.length, count+2);
+    assert.equal(rows[1], '材料批量测试');
+    assert.equal(rows[2], 'He 0e0 0e0 0e0');
+    assert.equal(rows[3], 'C 2.5e-1 -5e-1 1e0');
+    assert.equal(rows.at(-1), 'C 9.825e1 9.85e1 1e1');
+    await choose(batchOut);
+    await poll(contains(el('structure')+'.textContent','batch-edited.xyz')+' && '+editable, 25000);
+    assert.equal((await metrics()).importParsed, String(count));
+
+    const tooLarge = join(root, 'read-only.xyz');
+    await writeFile(tooLarge, '100001\nreadonly\n'+'H 0 0 0\n'.repeat(100001));
+    await choose(tooLarge);
+    await poll(contains(el('structure')+'.textContent','read-only.xyz')+' && '+state('importState')+' === "complete"', 25000);
+    assert.equal(await js(el('edit-controls')+'.disabled'),true);
+    console.log('XYZ editor: picked atom, atomic validation, 99,999-row batch, undo/redo, native download and reopen, cap passed.');
+  }
+
   if (process.env.ATOM3D_EXTXYZ === '1') {
     const structure = '1\r\nLattice="2 0 0 1 3 0 -1 1 4" pbc="T F T" Properties=id:I:1:forces:R:3:species:S:1:pos:R:3:active:L:1:note:S:1 energy=-1.7\r\n9007199254740993 1 2 3 Fe 1 2 2 T 初始';
     const ext = join(root, 'skew.extxyz');

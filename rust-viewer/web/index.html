@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <link rel="stylesheet" href="./viewer.css">
-  <title>atom-3d | Rust 结构查看器</title>
+  <title>atom-3d | Rust 结构工作台</title>
 </head>
 <body>
   <header>
-    <div><span class="mark">atom-3d</span><span class="tag">M3 · WebGPU</span></div>
+    <div><span class="mark">atom-3d</span><span class="tag">Rust · WebGPU</span></div>
     <nav aria-label="结构操作">
       <label class="open">打开 XYZ / MOL / SDF <input id="file" type="file" accept=".xyz,.extxyz,.mol,.sdf" disabled></label>
       <label class="open">打开轨迹 <input id="trajectory-file" type="file" accept=".xyz,.extxyz" disabled></label>
@@ -40,6 +40,31 @@
         <a id="sample-download" hidden>下载文件</a>
         <a href="./samples/ATTRIBUTION.md">来源与许可</a>
       </fieldset>
+      <details id="editor">
+        <summary>编辑与导出（单帧 XYZ）</summary>
+        <p class="fine" id="edit-status" role="status">仅支持已完整加载、最多 10 万原子的基础 XYZ。</p>
+        <fieldset id="edit-controls" disabled>
+          <legend>修改结构</legend>
+          <div class="edit-group">
+            <strong>选中原子</strong>
+            <label>元素 <input id="edit-element" type="text" maxlength="2" autocomplete="off"></label>
+            <label>X Y Z（Å） <input id="edit-position" type="text" autocomplete="off" placeholder="例如 1.25 0 -2"></label>
+            <button id="edit-apply" type="button" disabled>应用到选中原子</button>
+          </div>
+          <div class="edit-group">
+            <strong>按元素批量</strong>
+            <label>匹配元素 <input id="edit-match" type="text" maxlength="2" autocomplete="off"></label>
+            <label>替换为（可空） <input id="edit-replace" type="text" maxlength="2" autocomplete="off"></label>
+            <label>ΔX ΔY ΔZ（Å） <input id="edit-offset" type="text" value="0 0 0" autocomplete="off"></label>
+            <button id="edit-batch" type="button">应用到全部匹配原子</button>
+          </div>
+          <div class="edit-actions">
+            <button id="edit-undo" type="button" disabled>撤销</button>
+            <button id="edit-redo" type="button" disabled>重做</button>
+            <button id="edit-export" type="button">导出 XYZ</button>
+          </div>
+        </fieldset>
+      </details>
       <label><input id="bonds" type="checkbox" disabled> 显示原子键</label>
       <label>推断模式 <select id="bond-mode" disabled>
         <option value="auto">自动</option>

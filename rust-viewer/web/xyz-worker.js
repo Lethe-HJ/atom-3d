@@ -20,6 +20,7 @@ let streamReader;
 let started = false;
 let failed = false;
 const snapshotCache = new SnapshotCache();
+let editRevision = 0;
 const timings = { ioMs: 0, parseMs: 0, sampleMs: 0, readCalls: 0 };
 
 function releaseReadStream() {
@@ -63,7 +64,7 @@ async function ingest(file, extended) {
     }
     self.postMessage({
       kind: 'progress', read, size: file.size, done, metadata,
-      parsed, declared: scene.declared(), bounds: scene.bounds(), ...timings,
+      parsed, declared: scene.declared(), bounds: scene.bounds(), editable: done && scene.editable(), ...timings,
     });
   };
   const parse = bytes => {
@@ -160,7 +161,7 @@ self.onmessage = ({ data }) => {
       const start = performance.now();
       const bytes = scene.snapshot(data.params);
       timings.sampleMs += performance.now() - start;
-      if (snapshotCache.avoids(bytes,data,data.seq,"static")) {
+      if (snapshotCache.avoids(bytes,data,data.seq,editRevision)) {
         self.postMessage({kind:'unchanged',seq:data.seq,reused:snapshotCache.reused,sent:snapshotCache.sent});
         return;
       }
@@ -193,6 +194,29 @@ self.onmessage = ({ data }) => {
       self.postMessage(message, transfers);
     } catch (error) {
       fail(error);
+    }
+    return;
+  }
+  if (data.kind === 'edit' || data.kind === 'export-xyz') {
+    try {
+      if (!streamingSource || !scene?.editable()) throw new Error('目前只支持至多 10 万原子的单帧基础 XYZ。');
+      if (data.kind === 'export-xyz') {
+        const parts = [];
+        const stride = scene.xyz_export_rows_per_chunk();
+        for (let from = 0; from < scene.parsed(); from += stride) parts.push(scene.xyz_export_chunk(from));
+        self.postMessage({kind: 'xyz-export', blob: new Blob(parts, {type:'chemical/x-xyz'})});
+      } else {
+        const [changed, undo, redo] = scene.edit(data.command, data.row, data.filter, data.replace, data.values);
+        if (changed) {
+          editRevision++;
+          // The same frame number no longer implies the same molecular graph.
+          bondCache?.free();
+          bondCache = undefined;
+        }
+        self.postMessage({kind:'edit-result', changed, undo:!!undo, redo:!!redo, bounds:scene.bounds()});
+      }
+    } catch (error) {
+      self.postMessage({kind:'edit-error', error:String(error)});
     }
     return;
   }
