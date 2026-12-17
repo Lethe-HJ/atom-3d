@@ -485,6 +485,32 @@ impl Gpu {
         self.cell_vertices = upload("cell lines", bytemuck::cast_slice(&coords));
     }
 
+    /// Preview changes only the position words of one existing draw slot.
+    /// The original snapshot and revision remain authoritative.
+    pub(crate) fn write_atom_preview(
+        &self,
+        revision: u64,
+        slot: usize,
+        position: glam::Vec3,
+    ) -> bool {
+        if revision != self.model_revision
+            || slot >= self.atom_count as usize
+            || !position.is_finite()
+            || self.is_lost()
+        {
+            return false;
+        }
+        let Some(vertices) = &self.atom_vertices else {
+            return false;
+        };
+        self.queue.write_buffer(
+            vertices,
+            slot as u64 * ATOM_STRIDE,
+            bytemuck::bytes_of(&position.to_array()),
+        );
+        true
+    }
+
     /// Endpoints are zero-based slots in the latest `set_model` snapshot.
     /// Uploads only packed edges, reusing the atom position buffer in the shader.
     pub fn set_indexed_bonds(&mut self, edges: &[([u32; 2], u8)]) {

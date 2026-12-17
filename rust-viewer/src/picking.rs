@@ -1,11 +1,16 @@
 //! Picking uses the last successfully submitted camera and the same immutable
 //! slot mapping that produced that frame. Slots are not scientific identities.
 #[cfg(any(target_arch = "wasm32", test))]
-use crate::view::{FAR, NEAR};
+use crate::{
+    gesture::MovePlane,
+    view::{FAR, NEAR},
+};
 use crate::{
     periodic::{ReplicaGrid, ReplicaId},
     view::View,
 };
+#[cfg(any(target_arch = "wasm32", test))]
+use glam::{DVec2, DVec3};
 use glam::{Vec2, Vec3};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,6 +116,35 @@ impl SubmittedPickFrame {
             && self.size == size
             && !size.contains(&0)
             && self.radius == radius
+    }
+
+    /// Invert the actual submitted orthographic scale and view rotation.
+    /// Pan cancels for a displacement; physical size and CSS size serve
+    /// different roles when DPR is fractional or the canvas is capped.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn move_plane(&self, css: DVec2, scale: f64) -> Option<MovePlane> {
+        if !css.is_finite()
+            || css.min_element() <= 0.
+            || !scale.is_finite()
+            || scale <= 0.
+            || self.size.contains(&0)
+        {
+            return None;
+        }
+        let (view, proj) = self
+            .view
+            .matrices(self.size[0] as f32 / self.size[1] as f32);
+        let row = |i| {
+            DVec3::new(
+                f64::from(view.x_axis[i]),
+                f64::from(view.y_axis[i]),
+                f64::from(view.z_axis[i]),
+            )
+        };
+        MovePlane::new(
+            row(0) * (2. / css.x / f64::from(proj.x_axis.x) / scale),
+            row(1) * (-2. / css.y / f64::from(proj.y_axis.y) / scale),
+        )
     }
 
     /// Return the ray segment up to, but not beyond, the nearest opaque sphere.
@@ -290,6 +324,27 @@ mod tests {
         assert!(f.matches(current, &view, size, 0.1));
         view.rotate(4., 0.);
         assert!(!f.matches(current, &view, size, 0.1));
+    }
+
+    #[test]
+    fn move_plane_reprojects_css_delta_at_the_frozen_depth() {
+        let mut view = View::default();
+        view.pan_pixels(54., -42., 801., 600.);
+        let size = [1200, 899];
+        let css = DVec2::new(801., 600.);
+        let f = SubmittedPickFrame::new(stamp(1, 4), &view, size, 0.04);
+        let scale = 0.0012;
+        let plane = f.move_plane(css, scale).unwrap();
+        let css_delta = DVec2::new(42.5, -11.5);
+        let displacement = plane.position(DVec3::ZERO, css_delta).unwrap();
+        let (v, p) = view.matrices(size[0] as f32 / size[1] as f32);
+        let rendered = v.transform_vector3((displacement * scale).as_vec3());
+        assert!(rendered.z.abs() < 1e-7);
+        let ndc = p.transform_vector3(rendered);
+        assert!((f64::from(ndc.x) * css.x / 2. - css_delta.x).abs() < 1e-5);
+        assert!((-f64::from(ndc.y) * css.y / 2. - css_delta.y).abs() < 1e-5);
+        assert!(f.move_plane(css, 0.).is_none());
+        assert!(f.move_plane(DVec2::ZERO, scale).is_none());
     }
 
     #[test]

@@ -837,6 +837,214 @@ try {
     console.log('Picking: rejects the unpublished fitted model, then resolves the same scientific atom after draw.');
   }
 
+  if (process.env.ATOM3D_ATOM_DRAG === '1') {
+    const dragInput='document.querySelector("#edit-drag")';
+    const editor='document.querySelector("#edit-controls")';
+    const selection='document.querySelector("#selection").textContent';
+    const picker='document.querySelector("#edit-position").value';
+    const undo='document.querySelector("#edit-undo").disabled';
+    const editable='!'+editor+'.disabled && !'+dragInput+'.disabled';
+    const preview=state('dragPreview')+'==="true"';
+    const scene=canvas;
+    const rect=()=>js(`(()=>{const e=${scene},r=e.getBoundingClientRect();
+      return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),w:r.width,h:r.height,
+        left:r.left,top:r.top,width:e.width,height:e.height};})()`);
+    const movie=(type,x,y,buttons)=>send('Input.dispatchMouseEvent',{
+      type,x,y,buttons,button:'left',...(type==='mouseMoved'?{}:{clickCount:1}),
+    });
+    const settle=()=>js('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))');
+    const enable=async()=>{
+      await poll(editable);
+      await js(`document.querySelector("#editor").open=true;if(!${dragInput}.checked)${dragInput}.click()`);
+      await settle();
+      await sleep(100);
+    };
+    const readPosition=async()=>String(await js(picker)).split(/\s+/).map(Number);
+    const draft=join(root,'drag-origin.xyz');
+    const another=join(root,'drag-switch.xyz');
+    const original=[2.5,-3.125,1.25];
+    await writeFile(draft,'1\ndrag origin\nAu 2.5 -3.125 1.25\n');
+    await writeFile(another,'1\ndrag switch\nAu 2.5 -3.125 1.25\n');
+    await js(`(()=>{
+      const send=Worker.prototype.postMessage, edits=[];
+      window.atomDragProbe={edits, pointer:null};
+      ${scene}.addEventListener('pointerdown',e=>atomDragProbe.pointer=e.pointerId);
+      Worker.prototype.postMessage=function(packet,...rest){
+        if(packet.kind==='edit') edits.push({command:packet.command,row:packet.row,
+           replace:packet.replace,values:Array.from(packet.values??[])});
+        return send.call(this,packet,...rest);
+      };
+      atomDragProbe.restore=()=>{Worker.prototype.postMessage=send;};
+    })()`);
+    const begin = async () => {
+      await settle(); // cancellation invalidates picking until a fresh frame submits
+      await sleep(120);
+      const p=await rect();
+      await movie('mousePressed',p.x,p.y,1);
+      await settle();
+      return p;
+    };
+    const move = async (p,dx=27,dy=-14) => {
+      await movie('mouseMoved',p.x+dx,p.y+dy,1);
+      await poll(preview);
+    };
+    const release = (p,dx=27,dy=-14) => movie('mouseReleased',p.x+dx,p.y+dy,0);
+    const editCount=()=>js('atomDragProbe.edits.length');
+    const paint=async()=>{
+      const r=await rect();
+      await sleep(110);
+      return (await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,
+        clip:{x:Math.ceil(r.left),y:Math.ceil(r.top),width:Math.floor(r.w)-2,height:Math.floor(r.h)-2,scale:1}})).data;
+    };
+    await choose(draft);
+    await poll('document.querySelector("#structure").textContent.includes("drag-origin.xyz")');
+    await enable();
+
+    // User input moves the draw slot but does not commit any Worker edit.
+    let q=await begin();
+    const checkPixels=process.env.ATOM3D_DRAG_PIXELS==='1';
+    const originalImage=checkPixels?await paint():null;
+    const sampleSequence=(await metrics()).snapshotSequence;
+    await move(q);
+    assert.equal(await editCount(),0);
+    assert.deepEqual(await readPosition(),original,'preview changed canonical coordinates');
+    assert.equal((await metrics()).snapshotSequence,sampleSequence,'preview requested a new model snapshot');
+    if(checkPixels) assert.notEqual(await paint(),originalImage,'preview did not move any rendered pixels');
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+    await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    await poll('!'+state('dragPreview'));
+    await release(q);
+    assert.equal(await editCount(),0);
+    assert.equal(await js(undo),true);
+    if(checkPixels) assert.equal(await paint(),originalImage,'Escape did not restore the original pixels');
+
+    q=await begin(); await move(q);
+    await js(`(()=>{const id=atomDragProbe.pointer;
+      ${scene}.dispatchEvent(new PointerEvent('pointercancel',{pointerId:id+12}));})()`);
+    assert.equal((await metrics()).dragPreview,'true','another pointer cancelled the captured gesture');
+    await js(`${scene}.dispatchEvent(new PointerEvent('pointercancel',{pointerId:atomDragProbe.pointer}))`);
+    await poll('!'+state('dragPreview'));
+    await release(q);
+    assert.equal(await editCount(),0);
+    assert.deepEqual(await readPosition(),original);
+    q=await begin(); await move(q);
+    await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:q.x,y:q.y,deltaX:0,deltaY:-90});
+    await poll('!'+state('dragPreview'));
+    await release(q);
+    assert.equal(await editCount(),0,'camera change allowed commit');
+    await js('document.querySelector("#reset").click()'); await settle();
+
+    q=await begin(); await move(q);
+    await js(`${scene}.style.height=(${scene}.getBoundingClientRect().height-8)+"px"`);
+    await poll('!'+state('dragPreview'));
+    await release(q);
+    assert.equal(await editCount(),0,'viewport change allowed commit');
+    await js(`${scene}.style.removeProperty("height")`); await settle();
+
+    q=await begin(); await move(q);
+    await choose(another);
+    await poll('document.querySelector("#structure").textContent.includes("drag-switch.xyz") && '+editable);
+    await release(q);
+    assert.equal(await editCount(),0,'file change allowed commit');
+    assert.equal(await js(dragInput+'.checked'),false,'editing mode carried to a different file');
+    await enable();
+
+    const expected = (p,dx,dy,origin,scale) => {
+      const aspect=p.width/p.height, h=1.1/Math.min(1,aspect), w=h*aspect;
+      const x=dx*2*w/(p.w*scale), y=-dy*2*h/(p.h*scale);
+      const cy=Math.cos(-.42),sy=Math.sin(-.42),cp=Math.cos(.32),sp=Math.sin(.32);
+      return [origin[0]+cy*x+sy*sp*y, origin[1]+cp*y, origin[2]+sy*x-cy*sp*y];
+    };
+    const match = (a,b,tol=0.000002) => a.every((x,i)=>Math.abs(x-b[i])<tol);
+    q=await begin();
+    await move(q,16,9);
+    await move(q,42,-28);
+    assert.equal(await editCount(),0);
+    await release(q,42,-28);
+    await poll('atomDragProbe.edits.length===1 && '+editable+' && '+selection+'.includes("Au")');
+    const changed=await readPosition();
+    assert.ok(match(changed,expected(q,42,-28,original,1.8)),JSON.stringify(changed));
+    const first=await js('atomDragProbe.edits[0]');
+    assert.equal(first.command,'row');
+    assert.equal(first.row,0);
+    assert.equal(first.replace,'','drag attempted to alter element');
+    assert.ok(match(first.values,changed));
+    await js('document.querySelector("#edit-undo").click()');
+    await poll(editable+' && '+selection+'.includes("2.5000, -3.1250, 1.2500")');
+    assert.equal(await js(undo),true,'drag introduced more than one history event');
+    assert.deepEqual(await readPosition(),original);
+    await js('document.querySelector("#edit-redo").click()');
+    await poll(editable+' && !'+undo);
+    assert.ok(match(await readPosition(),changed));
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+    const exported = async name=>{
+      const file=join(root,name); const until=Date.now()+12000;
+      while(Date.now()<until){
+        try{return await readFile(file,'utf8');}
+        catch(e){if(e.code!=='ENOENT')throw e;}
+        await sleep(50);
+      }
+      throw Error('drag export did not finish: '+name);
+    };
+    await js('document.querySelector("#edit-export").click()');
+    const xyz=(await exported('drag-switch-edited.xyz')).trim().split('\n');
+    assert.deepEqual(xyz.slice(0,2),['1','drag switch']);
+    assert.equal(xyz[2].split(' ')[0],'Au');
+    assert.ok(match(xyz[2].split(' ').slice(1).map(Number),changed));
+
+    const ext=join(root,'drag-charge.extxyz');
+    const header='Lattice="4 0 0 0 4 0 0 0 4" pbc="T F T" Properties=label:S:1:id:I:1:species:S:1:pos:R:3:formal_charge:I:1';
+    const preserved='label-1 9007199254740993 Au ';
+    await writeFile(ext,'1\r\n'+header+'\r\n'+preserved+'2 2 2 0');
+    await choose(ext);
+    await poll('document.querySelector("#structure").textContent.includes("drag-charge.extxyz") && '+editable);
+    assert.equal(await js('document.querySelector("#edit-element").disabled'),true);
+    await enable(); q=await begin();
+    await move(q,24,11);
+    await release(q,24,11);
+    await poll('atomDragProbe.edits.length===4 && '+editable+' && '+selection+'.includes("文件 ID 9007199254740993")');
+    const changedExt=await readPosition();
+    assert.ok(match(changedExt,expected(q,24,11,[2,2,2],1.8/Math.hypot(4,4,4))),JSON.stringify(changedExt));
+    await js('document.querySelector("#edit-export").click()');
+    const extOut=await exported('drag-charge-edited.extxyz');
+    const prefix='1\r\n'+header+'\r\n'+preserved;
+    assert.ok(extOut.startsWith(prefix) && extOut.endsWith(' 0'),'ExtXYZ metadata, charge or newline shape changed');
+    assert.ok(match(extOut.slice(prefix.length,-2).split(' ').map(Number),changedExt));
+    // After deletion, the O record has stable ID/row key 2 but draw slot 1.
+    const compacted=join(root,'drag-compacted.xyz');
+    await writeFile(compacted,'3\ncompacted topology\nC 0 0 0\nN 1 0 0\nO 2 0 0\n');
+    await choose(compacted);
+    await poll('document.querySelector("#structure").textContent.includes("drag-compacted.xyz") && '+editable);
+    await settle();
+    let c=await rect();
+    await movie('mousePressed',c.x,c.y,1); await movie('mouseReleased',c.x,c.y,0);
+    await poll(selection+'.includes("原子 #2 · N")');
+    await js('document.querySelector("#edit-delete").click()');
+    await poll(state('importDeclared')+' === "2" && '+editable);
+    await enable();
+    c=await rect();
+    const h=1.1/Math.min(1,c.width/c.height),w=h*c.width/c.height;
+    c.x=Math.round(c.left+c.w/2+Math.cos(-.42)*.9*c.w/(2*w));
+    c.y=Math.round(c.top+c.h/2-Math.sin(.32)*Math.sin(-.42)*.9*c.h/(2*h));
+    await movie('mousePressed',c.x,c.y,1);
+    await move(c,18,13);
+    await release(c,18,13);
+    await poll('atomDragProbe.edits.length===6 && '+editable+' && '+selection+'.includes("原子 #3 · O")');
+    assert.equal(await js('atomDragProbe.edits[5].row'),2,'used compacted draw slot in place of original stable ID');
+    assert.ok(match(await readPosition(),expected(c,18,13,[2,0,0],.9)));
+    await js('document.querySelector("#edit-undo").click()');
+    await poll(editable+' && '+selection+'.includes("2.0000, 0.0000, 0.0000")');
+    assert.equal((await metrics()).importDeclared,'2','undo of move also undid deletion');
+    await js('document.querySelector("#edit-export").click()');
+    assert.equal(await exported('drag-compacted-edited.xyz'),'2\ncompacted topology\nC 0e0 0e0 0e0\nO 2e0 0e0 0e0\n');
+    await js('atomDragProbe.restore()');
+    await choose(single);
+    await poll('document.querySelector("#structure").textContent.includes("exact-one.xyz") && '+editable);
+    q=await rect(); await movie('mousePressed',q.x,q.y,1); await movie('mouseReleased',q.x,q.y,0);
+    await poll(selection+'.includes("2.5000, -3.1250, 1.2500")');
+    console.log('Atom drag: live GPU-only preview, Escape/pointer/camera/viewport/file cancellation, single edit, undo/redo, precise XYZ and charged ExtXYZ exports verified.');
+  }
+
   if (process.env.ATOM3D_EDITOR === '1') {
     const el = id => 'document.getElementById(' + JSON.stringify(id) + ')';
     const set = (id, value) => js(el(id)+'.value='+JSON.stringify(value));

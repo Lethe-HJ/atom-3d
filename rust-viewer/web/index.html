@@ -22,7 +22,7 @@
   </header>
   <main>
     <section aria-label="三维视图">
-      <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消选中。"></canvas>
+      <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消移动或取消选中。"></canvas>
       <output id="fps-hud" aria-live="off" hidden title="每秒提交给浏览器的绘制帧数。静止时按需绘制，读数会降到 0；不代表显示器刷新率。"></output>
       <p class="hint">拖动旋转 · Shift + 拖动平移 · 滚轮缩放 · 点击原子查看坐标</p>
     </section>
@@ -74,6 +74,8 @@
         <p class="fine" id="edit-status" role="status">支持已完整加载、最多 10 万原子的单帧基础 XYZ；部分本地 ExtXYZ 支持保真编辑。</p>
         <fieldset id="edit-controls" disabled>
           <legend>修改结构</legend>
+          <label><input id="edit-drag" type="checkbox"> 在画布拖动原子</label>
+          <p class="fine" id="drag-status" role="status">沿当前视图平面移动；松手保存，Esc 取消。</p>
           <div class="edit-group">
             <strong>选中原子</strong>
             <label>元素 <input id="edit-element" type="text" maxlength="2" autocomplete="off"></label>

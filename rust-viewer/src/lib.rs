@@ -48,3 +48,6 @@ mod picking;
 mod density_request;
 #[cfg(any(target_arch = "wasm32", test))]
 mod feature_mesh;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod gesture;

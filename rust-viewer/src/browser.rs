@@ -15,7 +15,7 @@ use crate::{
     fps_browser::FpsHud,
     gpu::Gpu,
     periodic::ReplicaGrid,
-    picking::{AtomIdentities, PickOutcome, SceneStamp, SubmittedPickFrame},
+    picking::{AtomIdentities, SceneStamp, SubmittedPickFrame},
     runtime::{WorkerEndpoint, WorkerProgram},
     stream_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
     structure::{parse_crystal_json, Structure},
@@ -32,6 +32,9 @@ use density_browser::DensityPanel;
 mod bond_browser;
 use crate::bond_policy::{BondRequest, ReplyScope};
 use bond_browser::BondFeature;
+#[path = "gesture_browser.rs"]
+mod gesture_browser;
+use gesture_browser::CanvasGestures;
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -188,15 +191,6 @@ impl Progressive {
     }
 }
 
-struct Drag {
-    id: i32,
-    document: u32,
-    start: Vec2,
-    previous: Vec2,
-    moved: bool,
-    pan: bool,
-}
-
 #[derive(Default)]
 struct Trajectory {
     count: u32,
@@ -213,6 +207,9 @@ struct EditorControls {
     status: Element,
     element: HtmlInputElement,
     position: HtmlInputElement,
+    drag_mode: HtmlInputElement,
+    drag_status: Element,
+    drag_commit: bool,
     filter: HtmlInputElement,
     replacement: HtmlInputElement,
     offset: HtmlInputElement,
@@ -239,6 +236,9 @@ impl EditorControls {
             status: required(doc, "edit-status")?,
             element: required(doc, "edit-element")?,
             position: required(doc, "edit-position")?,
+            drag_mode: required(doc, "edit-drag")?,
+            drag_status: required(doc, "drag-status")?,
+            drag_commit: false,
             filter: required(doc, "edit-match")?,
             replacement: required(doc, "edit-replace")?,
             offset: required(doc, "edit-offset")?,
@@ -270,6 +270,12 @@ impl EditorControls {
     fn set_mode(&mut self, mode: u8) {
         self.mode = mode;
         self.available = matches!(mode, 1..=3);
+        self.drag_mode.set_disabled(!self.available);
+        if !self.available {
+            self.drag_mode.set_checked(false);
+            self.drag_status
+                .set_text_content(Some("沿当前视图平面移动；松手保存，Esc 取消。"));
+        }
         let ext = self.is_extended();
         for control in [&self.add, &self.delete, &self.batch] {
             if ext {
@@ -310,6 +316,7 @@ impl EditorControls {
 
     fn clear(&mut self) {
         self.set_mode(0);
+        self.drag_commit = false;
         self.pending = false;
         self.refresh = false;
         self.can_undo = false;
@@ -345,7 +352,7 @@ struct App {
     radius: f32,
     progressive: Option<Progressive>,
     backup: Option<Backup>,
-    drag: Option<Drag>,
+    gestures: CanvasGestures,
     pending: bool,
     current_job: u32,
     import: Option<WorkerEndpoint>,
@@ -399,7 +406,7 @@ impl App {
     }
 
     fn request_edit(&mut self, command: &str) -> Result<(), JsValue> {
-        if !self.editor.available || self.editor.pending {
+        if !self.editor.available || self.editor.pending || self.editor.refresh {
             return Ok(());
         }
         let e = &self.editor;
@@ -447,11 +454,15 @@ impl App {
                 Float64Array::from(values.as_slice()).into(),
             )?;
         }
+        self.send_edit(&request, command)
+    }
+
+    fn send_edit(&mut self, request: &Object, command: &str) -> Result<(), JsValue> {
         let worker = self
             .import
             .as_ref()
             .ok_or_else(|| JsValue::from_str("结构 Worker 不可用。"))?;
-        worker.send(&request)?;
+        worker.send(request)?;
         self.editor.pending = true;
         self.editor.status(if command == "export-xyz" {
             "正在编码下载…"
@@ -765,6 +776,7 @@ impl App {
     }
 
     fn camera_changed(&mut self) {
+        self.cancel_atom_move();
         self.density.invalidate_pick();
         if let Some(load) = &mut self.progressive {
             load.dirty = true;
@@ -772,6 +784,7 @@ impl App {
     }
 
     fn fit(&mut self) {
+        self.cancel_atom_move();
         self.view = View::default();
         if let Some(load) = &mut self.progressive {
             if let Some(bounds) = load.bounds {
@@ -912,18 +925,11 @@ impl App {
 
     fn render(&mut self) {
         let rect = self.canvas.get_bounding_client_rect();
-        if rect.width() < 1.0 || rect.height() < 1.0 {
+        let Some([width, height]) = self.surface_size(&rect) else {
+            self.cancel_atom_move();
             return;
-        }
-        let cap = f64::from(self.gpu.max_side());
-        let scale = self
-            .window
-            .device_pixel_ratio()
-            .min(2.0)
-            .min(cap / rect.width())
-            .min(cap / rect.height());
-        let width = (rect.width() * scale).round().max(1.0) as u32;
-        let height = (rect.height() * scale).round().max(1.0) as u32;
+        };
+        let preview = self.stage_atom_preview(&rect);
         if self.canvas.width() != width || self.canvas.height() != height {
             self.canvas.set_width(width);
             self.canvas.set_height(height);
@@ -931,12 +937,14 @@ impl App {
         self.gpu.resize(width, height);
         match self.gpu.draw(&self.view, self.selected, self.radius) {
             Ok(true) => {
-                self.pick_frame = Some(SubmittedPickFrame::new(
-                    self.pick_stamp(),
-                    &self.view,
-                    [width, height],
-                    self.radius,
-                ));
+                self.pick_frame = (!preview).then(|| {
+                    SubmittedPickFrame::new(
+                        self.pick_stamp(),
+                        &self.view,
+                        [width, height],
+                        self.radius,
+                    )
+                });
                 self.density
                     .submitted(self.feature_mesh.visible_revision(), &rect);
                 self.fps_hud.submitted();
@@ -951,7 +959,10 @@ impl App {
                     }
                 }
             }
-            Err(error) => self.set_status(&error),
+            Err(error) => {
+                self.cancel_atom_move();
+                self.set_status(&error);
+            }
             _ => {}
         }
         if self.request_preview(width as f32 / height as f32).is_err() {
@@ -1008,6 +1019,7 @@ fn listen<T: JsCast + 'static>(
 }
 
 fn cancel_import(app: &mut App) {
+    app.cancel_canvas_gesture();
     DensityPanel::clear(app);
     app.current_job = app.current_job.wrapping_add(1);
     app.import = None;
@@ -1238,9 +1250,19 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 return Ok(());
             }
             app.editor.pending = false;
+            let moved = std::mem::take(&mut app.editor.drag_commit);
             match kind.as_deref() {
                 Some("edit-result") => {
                     let changed = number(message, "changed").ok_or("无效的编辑结果。")?;
+                    if moved {
+                        app.editor
+                            .drag_status
+                            .set_text_content(Some(if changed != 0 {
+                                "移动已保存，可撤销。"
+                            } else {
+                                "未改变坐标。"
+                            }));
+                    }
                     let flag = |key: &str| {
                         Reflect::get(message, &key.into())
                             .ok()
@@ -1308,6 +1330,11 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                         .ok()
                         .and_then(|v| v.as_string())
                         .unwrap_or_else(|| "编辑未提交。".into());
+                    if moved {
+                        app.editor
+                            .drag_status
+                            .set_text_content(Some("未保存移动。"));
+                    }
                     app.editor.status(&error);
                 }
             }
@@ -1475,6 +1502,8 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 stable.to_vec()
             };
             let display = load.frame.ok_or("XYZ 预览没有视图范围。")?.display(&sample);
+            app.cancel_atom_move();
+            let load = app.progressive.as_mut().ok_or("结构已关闭。")?;
             app.gpu.set_model(&sample, &display);
             app.selected = app
                 .selected_id
@@ -1951,7 +1980,7 @@ pub async fn start() -> Result<(), JsValue> {
         radius: ATOM_RADIUS,
         progressive: None,
         backup: None,
-        drag: None,
+        gestures: CanvasGestures::default(),
         pending: false,
         current_job: 0,
         import: None,
@@ -1995,9 +2024,14 @@ pub async fn start() -> Result<(), JsValue> {
         let s = state.clone();
         listen(&control, "click", move |_: Event| {
             let mut app = s.borrow_mut();
+            let canceled = app.cancel_atom_move();
             if let Err(e) = app.request_edit(command) {
                 app.editor
                     .status(&e.as_string().unwrap_or_else(|| "无法提交编辑。".into()));
+            }
+            drop(app);
+            if canceled {
+                schedule(&s);
             }
         })?;
     }
@@ -2057,151 +2091,7 @@ pub async fn start() -> Result<(), JsValue> {
         schedule(&s);
     })?;
 
-    let s = state.clone();
-    listen(&canvas, "pointerdown", move |event: PointerEvent| {
-        if !matches!(event.button(), 0 | 1) || !event.is_primary() {
-            return;
-        }
-        let mut app = s.borrow_mut();
-        let point = Vec2::new(event.client_x() as f32, event.client_y() as f32);
-        let _ = app.canvas.set_pointer_capture(event.pointer_id());
-        app.drag = Some(Drag {
-            id: event.pointer_id(),
-            document: app.current_job,
-            start: point,
-            previous: point,
-            moved: false,
-            pan: event.shift_key() || event.button() == 1,
-        });
-    })?;
-    let s = state.clone();
-    listen(&canvas, "pointermove", move |event: PointerEvent| {
-        let mut app = s.borrow_mut();
-        let Some(drag) = &mut app.drag else {
-            return;
-        };
-        if drag.id != event.pointer_id() {
-            return;
-        }
-        let current = Vec2::new(event.client_x() as f32, event.client_y() as f32);
-        if !drag.moved && current.distance(drag.start) <= 4.0 {
-            return;
-        }
-        let delta = current - drag.previous;
-        drag.previous = current;
-        drag.moved = true;
-        let pan = drag.pan;
-        if pan {
-            let rect = app.canvas.get_bounding_client_rect();
-            app.view
-                .pan_pixels(delta.x, delta.y, rect.width() as f32, rect.height() as f32);
-        } else {
-            app.view.rotate(delta.x, delta.y);
-        }
-        app.camera_changed();
-        drop(app);
-        schedule(&s);
-    })?;
-    let s = state.clone();
-    listen(&canvas, "pointerup", move |event: PointerEvent| {
-        let mut app = s.borrow_mut();
-        if app.drag.as_ref().map(|d| d.id) != Some(event.pointer_id()) {
-            return;
-        }
-        let Some(drag) = app.drag.take() else {
-            return;
-        };
-        if drag.moved || drag.pan || drag.document != app.current_job {
-            return;
-        }
-        let rect = app.canvas.get_bounding_client_rect();
-        if rect.width() < 1.0 || rect.height() < 1.0 {
-            return;
-        }
-        let x = ((f64::from(event.client_x()) - rect.left()) * 2.0 / rect.width() - 1.0) as f32;
-        let y = (1.0 - (f64::from(event.client_y()) - rect.top()) * 2.0 / rect.height()) as f32;
-        if app.editor.pending
-            || app.editor.refresh
-            || app.trajectory.as_ref().is_some_and(|t| t.loading)
-        {
-            return;
-        }
-        if DensityPanel::click(&mut app, &rect, Vec2::new(x, y)) {
-            return;
-        }
-        let Some(frame) = app.pick_frame.as_ref().filter(|_| !app.gpu.is_lost()) else {
-            return;
-        };
-        let stamp = app.pick_stamp();
-        let identities = app.atom_identities();
-        match frame.atom_at(
-            stamp,
-            [app.canvas.width(), app.canvas.height()],
-            Vec2::new(x, y),
-            &app.display.points,
-            identities,
-        ) {
-            PickOutcome::Stale => return,
-            PickOutcome::Miss => app.set_selection(None),
-            PickOutcome::Atom(hit) => {
-                if let Some(slot) = hit.resolve(stamp, identities) {
-                    app.set_selection(Some(slot));
-                }
-            }
-        }
-        drop(app);
-        schedule(&s);
-    })?;
-    for event in ["lostpointercapture", "pointercancel"] {
-        let s = state.clone();
-        listen(&canvas, event, move |event: PointerEvent| {
-            let mut app = s.borrow_mut();
-            if app.drag.as_ref().map(|d| d.id) == Some(event.pointer_id()) {
-                app.drag = None;
-            }
-        })?;
-    }
-    let s = state.clone();
-    listen(&canvas, "wheel", move |event: WheelEvent| {
-        event.prevent_default();
-        let unit = match event.delta_mode() {
-            1 => 16.0,
-            2 => 250.0,
-            _ => 1.0,
-        };
-        let mut app = s.borrow_mut();
-        app.view.zoom((event.delta_y() * unit) as f32);
-        app.camera_changed();
-        drop(app);
-        schedule(&s);
-    })?;
-    let s = state.clone();
-    listen(&canvas, "keydown", move |event: KeyboardEvent| {
-        let mut app = s.borrow_mut();
-        match event.key().as_str() {
-            "ArrowLeft" => app.view.rotate(-12.0, 0.0),
-            "ArrowRight" => app.view.rotate(12.0, 0.0),
-            "ArrowUp" => app.view.rotate(0.0, -12.0),
-            "ArrowDown" => app.view.rotate(0.0, 12.0),
-            "+" | "=" => app.view.zoom(-90.0),
-            "-" => app.view.zoom(90.0),
-            "Escape" => app.set_selection(None),
-            _ => return,
-        }
-        event.prevent_default();
-        app.camera_changed();
-        drop(app);
-        schedule(&s);
-    })?;
-
-    let s = state.clone();
-    let resize = Closure::<dyn FnMut()>::new(move || {
-        s.borrow_mut().camera_changed();
-        schedule(&s);
-    });
-    let observer = ResizeObserver::new(resize.as_ref().unchecked_ref())?;
-    observer.observe(&canvas);
-    // The DOM observer and callback live with this single-page viewer.
+    gesture_browser::bind(&state, &canvas, &document)?;
     let s = state.clone();
     let window = state.borrow().window.clone();
     let edit_guard = state.clone();
@@ -2214,7 +2104,6 @@ pub async fn start() -> Result<(), JsValue> {
     listen(&window, "pagehide", move |_: Event| {
         cancel_import(&mut s.borrow_mut());
     })?;
-    resize.forget();
     schedule(&state);
     Ok(())
 }
