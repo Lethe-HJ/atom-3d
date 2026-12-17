@@ -794,7 +794,8 @@ try {
     await set('edit-replace','C');
     await set('edit-offset','0.25 -0.5 1');
     await click('edit-batch');
-    await poll(contains(editorStatus,'99999 个源原子'));
+    // The edit status can update before the Worker sends the refreshed snapshot.
+    await poll(contains(editorStatus,'99999 个源原子')+' && '+editable+' && !'+el('edit-undo')+'.disabled');
     await click('edit-undo');
     await poll('!'+el('edit-redo')+'.disabled && '+editable);
     await click('edit-redo');
