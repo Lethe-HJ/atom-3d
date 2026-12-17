@@ -1125,6 +1125,117 @@ try {
     assert.ok(!(await metrics()).densityState,'density state leaked into new structure');
   }
 
+  if (process.env.ATOM3D_DENSITY_INDEX === '1') {
+    const file = resolve(process.env.ATOM3D_DENSITY_FILE);
+    await js(`(()=>{const x=document.createElement('input');x.id='index-fixture';x.type='file';
+      x.hidden=true;document.body.append(x);})()`);
+    await choose(file, '#index-fixture');
+    const probe = async real => {
+      const worker = new Worker('./density-worker.js', {type:'module'});
+      const document = 103, instance = 9;
+      const scope = {document,instance};
+      const make = (kind,seq,other={}) => ({kind,seq,...scope,...other});
+      const ask = packet => new Promise((ok,bad) => {
+        const timer=setTimeout(()=>{worker.onmessage=null; bad(Error('density index response timeout'));},20000);
+        worker.onerror=event=>{clearTimeout(timer);bad(Error(event.message));};
+        worker.onmessage=({data})=>{clearTimeout(timer);ok(data);};
+        worker.postMessage(packet);
+      });
+      const check = (test,label)=>{if(!test) throw Error(label);};
+      try {
+        const fixture = ['Skew','1.0','4 0 0','1 5 0','0.5 0.25 3','Si','1','Direct','0.375 0.2 0.3',...['','4 3 2'],...Array(6).fill('0 60 120 180')].join('\n')+'\n';
+        const file = real ? window.document.querySelector('#index-fixture').files[0] : new File([fixture],'analytic CHGCAR');
+        const ready=await ask(make('open',0,{file}));
+        check(ready.kind==='ready' && ready.document===document && ready.instance===instance,'ready identity');
+        const frame = new Float64Array([1.1,0.9,0.8,0.55]);
+        const iso=real ? .2 : 1.5;
+        const data = await ask(make('surface',1,{iso,frame}));
+        check(data.kind==='surface' && data.indices.length>=3,'drawable mesh');
+        const [cx,cy,cz,scale]=frame;
+        const xyz=(a,b,c)=>{
+          const q=ready.lattice;
+          return [(q[0]*a+q[3]*b+q[6]*c-cx)*scale,(q[1]*a+q[4]*b+q[7]*c-cy)*scale,
+                  (q[2]*a+q[5]*b+q[8]*c-cz)*scale];
+        };
+        const analyticRay=dir=>new Float64Array([...xyz(dir===1 ? -.3 : 1.3,.42,.52),dir,0,0,0,12]);
+        const c = ready.lattice.slice(6,9), norm = Math.hypot(...c);
+        const alongC = Array.from(c, x=>x/norm);
+        const through = pt=>new Float64Array([...pt.map((x,i)=>x+6*alongC[i]), ...alongC.map(x=>-x),0,12]);
+        const centerOf = ordinal=>[0,1,2].map(axis=>[0,1,2].reduce((v,k)=>
+          v+data.positions[3*data.indices[3*ordinal+k]+axis]/3,0));
+        const ray = real ? through(centerOf(29)) : analyticRay(1);
+        const closest=(mesh,ray)=>{
+          const [ox,oy,oz,dx,dy,dz,lo,hi]=ray;
+          let best=hi, found=false;
+          const p=mesh.positions, ix=mesh.indices;
+          for(let i=0;i<ix.length;i+=3){
+            const a=ix[i]*3,b=ix[i+1]*3,c=ix[i+2]*3;
+            const ex=p[b]-p[a],ey=p[b+1]-p[a+1],ez=p[b+2]-p[a+2];
+            const fx=p[c]-p[a],fy=p[c+1]-p[a+1],fz=p[c+2]-p[a+2];
+            const hx=dy*fz-dz*fy,hy=dz*fx-dx*fz,hz=dx*fy-dy*fx;
+            const det=ex*hx+ey*hy+ez*hz; if(Math.abs(det)<1e-12)continue;
+            const sx=ox-p[a],sy=oy-p[a+1],sz=oz-p[a+2];
+            const u=(sx*hx+sy*hy+sz*hz)/det; if(u<0||u>1)continue;
+            const qx=sy*ez-sz*ey,qy=sz*ex-sx*ez,qz=sx*ey-sy*ex;
+            const v=(dx*qx+dy*qy+dz*qz)/det;if(v<0||u+v>1)continue;
+            const t=(fx*qx+fy*qy+fz*qz)/det;if(t>=lo&&t<=best){found=true;best=t;}
+          }
+          return found ? best : null;
+        };
+        const assertHit=(mesh,r,reply)=>{
+          check(reply.kind==='surface-hit' && reply.document===document && reply.instance===instance,'active ray reply');
+          const t=closest(mesh,r);
+          if(t===null){check(reply.hit.length===0,'oracle miss');return false;}
+          check(reply.hit.length===4 && Math.abs(t-reply.hit[0])<1e-7,'brute-force distance');
+          const converted=xyz(...reply.hit.slice(1));
+          check(converted.every((p,i)=>Math.abs(p-r[i]-r[i+3]*t)<1e-7),'fractional-to-view round trip');
+          return true;
+        };
+        const stale=await ask(make('surface-ray',2,{ray,query:1}));
+        check(stale.kind==='surface-ray-stale'&&stale.query===1,'wrong revision');
+        // Even a matching numeric seq from another document must not produce a reply.
+        worker.postMessage(make('surface-ray',1,{ray,document:document-1,query:123}));
+        const cold=await ask(make('surface-ray',1,{ray,query:2}));
+        check(cold.query===2 && cold.buildMs!==null && cold.indexBytes>0,'lazy cold index');
+        const hadHit=assertHit(data,ray,cold);
+        if(!real){
+          check(hadHit && Math.abs(cold.hit[1]-.375)<1e-6,'analytic first plane');
+          const reverse=analyticRay(-1);
+          const back=await ask(make('surface-ray',1,{ray:reverse,query:3}));
+          check(back.buildMs===null && assertHit(data,reverse,back) && Math.abs(back.hit[1]-.875)<1e-6,
+            'analytic two-sided closest plane and index reuse');
+        }
+        const start=performance.now();
+        let hits=0;
+        for(let i=0;i<(real?32:8);i++){
+          const r = real ? through(i===0 ? [500,500,500] : i%2 ? centerOf((i*1103)%(data.indices.length/3)) :
+            xyz(.12+(i*7%31)/40,.15+(i*13%29)/42,.5)) : ray;
+          const reply=await ask(make('surface-ray',1,{ray:r,query:10+i}));
+          check(reply.buildMs===null&&reply.indexBytes===cold.indexBytes&&reply.query===10+i,'warm index reused');
+          hits+=Number(assertHit(data,r,reply));
+        }
+        const warmWithOracleMs=performance.now()-start;
+        if(real)check(hits>8 && hits<32,'real silicon probes include both hits and misses');
+        const next=await ask(make('surface',2,{iso:real?.38:2.4,frame}));
+        check(next.kind==='surface','new version');
+        check((await ask(make('surface-ray',1,{ray,query:70}))).kind==='surface-ray-stale','previous index ruled out');
+        const refreshed=await ask(make('surface-ray',2,{ray,query:71}));
+        check(refreshed.buildMs!==null,'next revision rebuilds on demand');
+        assertHit(next,ray,refreshed);
+        const failed=await ask(make('surface',3,{iso,frame:new Float64Array([0,0,0,-1])}));
+        check(failed.kind==='surface-error','reject invalid frame');
+        check((await ask(make('surface-ray',3,{ray,query:80}))).kind==='surface-ray-stale','failed revision is not pickable');
+        return {real,triangles:data.indices.length/3,indexBytes:cold.indexBytes,firstBuildMs:cold.buildMs,
+          nextBuildMs:refreshed.buildMs,hitRays:hits,warmWithOracleMs};
+      } finally {
+        worker.terminate();
+      }
+    };
+    const analyticIndex = await js('('+probe+')(false)');
+    const realIndex = await js('('+probe+')(true)');
+    console.log(JSON.stringify({surfaceIndex:{analytic:analyticIndex,real:realIndex}}));
+  }
+
   if (process.env.ATOM3D_FPS === '1') {
     const hud = 'document.querySelector("#fps-hud")';
     const toggle = 'document.querySelector("#fps-switch")';

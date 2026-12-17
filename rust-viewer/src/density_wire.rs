@@ -1,6 +1,7 @@
 use crate::{
     chgcar::{parse_chgcar, ChargeGrid},
     density_mesh::surface_nets,
+    surface_bvh::{Ray, SurfaceBvh},
 };
 use glam::{DMat3, DVec3};
 use wasm_bindgen::prelude::*;
@@ -80,6 +81,29 @@ impl DensityVolume {
             indices: mesh.indices,
         })
     }
+
+    /// An explicit request only: the ordinary rendering path neither retains
+    /// mesh copies nor allocates an index. Reuse exactly the same mesh builder
+    /// and rounding as the rendered product, then consume its geometry.
+    pub fn surface_index(&self, iso: f32, frame: &[f64]) -> Result<DensitySurfaceIndex, JsValue> {
+        let DensitySurface {
+            positions, indices, ..
+        } = self.surface(iso, frame)?;
+        let [x, y, z, scale]: [f64; 4] = frame
+            .try_into()
+            .map_err(|_| JsValue::from_str("拾取坐标系错误"))?;
+        let [a, b, c] = self.0.cell;
+        let inverse_cell = DMat3::from_cols(a, b, c).inverse();
+        if !inverse_cell.is_finite() {
+            return Err(JsValue::from_str("等值面晶胞变换不可逆。"));
+        }
+        Ok(DensitySurfaceIndex {
+            accel: SurfaceBvh::build(positions, indices).map_err(JsValue::from_str)?,
+            inverse_cell,
+            center: DVec3::new(x, y, z),
+            scale,
+        })
+    }
 }
 
 #[wasm_bindgen]
@@ -101,5 +125,36 @@ impl DensitySurface {
 
     pub fn take_indices(&mut self) -> Box<[u32]> {
         std::mem::take(&mut self.indices).into_boxed_slice()
+    }
+}
+
+#[wasm_bindgen]
+pub struct DensitySurfaceIndex {
+    accel: SurfaceBvh,
+    inverse_cell: DMat3,
+    center: DVec3,
+    scale: f64,
+}
+
+#[wasm_bindgen]
+impl DensitySurfaceIndex {
+    pub fn index_bytes(&self) -> usize {
+        self.accel.resident_bytes()
+    }
+
+    /// [distance in viewer units, fractional a, b, c], or empty for a miss.
+    pub fn hit(&self, input: &[f64]) -> Result<Box<[f64]>, JsValue> {
+        let bad = || JsValue::from_str("等值面拾取射线无效。");
+        let [ox, oy, oz, dx, dy, dz, near, far]: [f64; 8] = input.try_into().map_err(|_| bad())?;
+        let ray =
+            Ray::new(DVec3::new(ox, oy, oz), DVec3::new(dx, dy, dz), near, far).ok_or_else(bad)?;
+        let Some(hit) = self.accel.nearest(ray) else {
+            return Ok(Box::new([]));
+        };
+        let frac = self.inverse_cell * (hit.point / self.scale + self.center);
+        if !frac.is_finite() {
+            return Err(JsValue::from_str("等值面拾取坐标超出范围。"));
+        }
+        Ok(Box::new([hit.distance, frac.x, frac.y, frac.z]))
     }
 }
