@@ -2,9 +2,9 @@
 
 日期：2026-12-17
 
-状态（2026-12-17 更新）：B0/B1 已封存；R1–R4、原子拖动、编译期注册和独立插件组合已完成分批验证。[B1 基线](../rust-viewer/benchmarks/results/M5-PRE-REFACTOR-HEADLESS.md)、[V1 对照](../rust-viewer/benchmarks/results/M5-V1-REFACTOR-AB.md)、[注册验证](../rust-viewer/benchmarks/results/FEATURE-REGISTRY.md)、[R6 验证和独立预览](../rust-viewer/benchmarks/results/OPTIONAL-EXTENSIONS.md)。
+状态（2026-12-17 更新）：**本轮分层重构通过验收。** B0/B1 基线已封存；运行与引擎边界、原子拖动/拾取、编译期注册和独立插件组合已完成。最终默认 R6 在 M5 原生无窗口 Chrome 与初始 B1 做完整同轮 A/B，未见稳定性能回退，16 对密度画布截图和保真导出逐字节一致。
 
-**最后验收未结束：** 默认 R6 构建已通过原生无窗口比较；不编入推断或密度时，内置文件键、原子拾取和编辑不依赖它们。仍须在 M5 用最终默认 R6 和冻结 B1 做完整同轮复跑。正式入口、主分支和正式 tag 不变。
+[最终验收报告](../rust-viewer/benchmarks/results/M5-R6-FINAL-REFACTOR-AB.md) · [原始基线](../rust-viewer/benchmarks/results/M5-PRE-REFACTOR-HEADLESS.md) · [独立预览](https://81.71.84.163/atom-3d/versions/r6-extensions-6eb1f58b/)。这是本轮分层与回归范围的结项，不等于整个产品路线完工或正式发布。正式入口、主分支与正式 tag 不变。
 
 ## 0. 范围和关口
 
