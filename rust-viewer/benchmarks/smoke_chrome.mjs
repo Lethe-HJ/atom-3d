@@ -23,12 +23,14 @@ const serverCode = 'from http.server import ThreadingHTTPServer,SimpleHTTPReques
   'print(s.server_port,flush=True)\ns.serve_forever()';
 const remoteUrl = process.env.ATOM3D_TEST_URL;
 const native = process.env.ATOM3D_NATIVE_CHROME === '1';
-const headed = native && process.env.ATOM3D_HEADED === '1';
+// Automation must never activate a test window on the user's desktop.
+const headed = native && process.env.ATOM3D_MANUAL_FOREGROUND === '1';
+if (process.env.ATOM3D_HEADED === '1' && !headed) throw Error('Use headless automation; foreground is manual-only.');
 const server = remoteUrl ? null : spawn('python3', ['-u', '-c', serverCode],
   { cwd: fileURLToPath(new URL('../dist/', import.meta.url)), stdio: ['ignore', 'pipe', 'ignore'] });
 const baselineOutput = process.env.ATOM3D_BASELINE_RESULT;
 if (baselineOutput) {
-  assert(headed && process.platform === 'darwin', 'Baseline requires foreground native Chrome on macOS.');
+  assert(native && process.platform === 'darwin', 'Baseline requires native Chrome on macOS.');
   assert(process.env.ATOM3D_SOURCE_SHA && process.env.ATOM3D_ARTIFACT_SHA && process.env.ATOM3D_FIXTURE_SHA);
 }
 let chrome, socket, stopRss, densityVisual = null, trajectoryBenchmark = null;
@@ -112,7 +114,6 @@ try {
 
   await send('Page.enable');
   if (headed) {
-    await send('Page.bringToFront');
     await send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:1,mobile:false});
     await poll('document.visibilityState === "visible" && document.hasFocus()');
   }
@@ -1049,6 +1050,28 @@ try {
     assert.ok(!(await metrics()).densityState,'density state leaked into new structure');
   }
 
+  if (process.env.ATOM3D_FPS === '1') {
+    const hud = 'document.querySelector("#fps-hud")';
+    const toggle = 'document.querySelector("#fps-switch")';
+    assert.equal(await js(hud+'.hidden'), true);
+    await js(toggle+'.click()');
+    await poll(hud+'.textContent === "绘制 0.0 FPS"');
+    const measured = await js(`new Promise(resolve=>{
+      const canvas=document.querySelector('#scene'),hud=document.querySelector('#fps-hud');
+      let n=0,peak=0;
+      const step=()=>{
+        canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+        peak=Math.max(peak,Number(hud.textContent.match(/[0-9]+[.][0-9]+/)?.[0]??0));
+        if(++n<190)requestAnimationFrame(step);else resolve(peak);
+      };requestAnimationFrame(step);
+    })`);
+    assert(measured>1, 'viewer did not count active draws');
+    await poll(hud+'.textContent === "绘制 0.0 FPS"');
+    await js(toggle+'.click()');
+    assert.equal(await js(hud+'.hidden'), true);
+    console.log(JSON.stringify({fpsHud:{active:measured,idle:0,hiddenAfterToggle:true}}));
+  }
+
   const truncated = join(root, 'bad.xyz');
   await writeFile(truncated, '4\ntruncated\nH 0 0 0\n');
   await choose(truncated);
@@ -1140,13 +1163,13 @@ try {
       assert.deepEqual(m.canvas,[1920,1080]);
       assert.equal(m.dpr,1);
       assert.equal(m.visibility,'visible');
-      assert.equal(m.focused,true,'foreground Chrome lost focus');
+      if (headed) assert.equal(m.focused,true,'foreground Chrome lost focus');
       assert.equal(m.rawIntervalsMs.length,180);
     }
     await writeFile(resolve(baselineOutput),JSON.stringify({
       schema:1,source:process.env.ATOM3D_SOURCE_SHA,artifact:process.env.ATOM3D_ARTIFACT_SHA,
       fixture:process.env.ATOM3D_FIXTURE_SHA,environment:macEnvironment(),chrome:await send('Browser.getVersion'),
-      timestamp:new Date().toISOString(),adapter,full,cadence,periodic,bondScale,trajectoryBenchmark,densityTimings,densityVisual,processRss,
+      timestamp:new Date().toISOString(),surfaceMode:headed ? 'manual-foreground' : 'native-headless',adapter,full,cadence,periodic,bondScale,trajectoryBenchmark,densityTimings,densityVisual,processRss,
       methodology:'rAF not presentation; process-tree RSS sums shared pages and is sampled, not exact high water; fresh browser profile, filesystem cache uncontrolled',
     },null,2)+'\n',{flag:'wx'});
   }

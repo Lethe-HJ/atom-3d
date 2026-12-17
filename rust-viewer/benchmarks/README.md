@@ -65,8 +65,11 @@ substitute it for the file test.
 Run the isolated browser against a deployed build with `ATOM3D_TEST_URL` and its
 HTTPS URL; omit it to serve the local `dist`. Set `ATOM3D_NATIVE_CHROME=1` to use
 the native (non-fallback) adapter and measure a fixed camera turn at 1920×1080.
-With `ATOM3D_HEADED=1`, keep the test window in the foreground for the whole
-measurement. The script reports rAF cadence, not GPU or physical display time.
+Mac automation is headless and does not activate the user's workspace. A human
+who wants a separately tagged foreground session may explicitly set
+`ATOM3D_MANUAL_FOREGROUND=1` and manage focus themselves. Do not compare
+headless and foreground numbers as if they were the same environment.
+The script reports rAF cadence, not GPU or physical display time.
 
 ~~~sh
 ATOM3D_TEST_URL='https://example.org/atom-3d/' ATOM3D_NATIVE_CHROME=1 \
@@ -115,8 +118,9 @@ sh rust-viewer/benchmarks/run_refactor_baseline.sh /tmp/atom3d-baseline \
 
 Use a new output directory. The runner starts five clean Chrome profiles per
 scenario, verifies data hashes and records raw frame intervals and sampled
-Chrome process-tree RSS. It opens a foreground Chrome test window temporarily;
-do not use another app during a measured segment. These are fresh-profile
+Chrome process-tree RSS. Automated runs use native headless Chrome and open no desktop window.
+For manual on-screen observation, enable 显示 FPS in the viewer while rotating.
+The overlay counts submitted viewer draws, not rAF callbacks or display refresh. These are fresh-profile
 repeats, not a controlled cold filesystem cache or a warm same-process run.
 Per-run measurements report rAF and application milestones, not physical
 presentation or GPU time. The first-pick metric includes CDP polling and

@@ -26,3 +26,8 @@ pub(crate) const FIXTURE: &str = include_str!("../../public/structures/LiFePO4.j
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod gpu;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod frame_rate;
+#[cfg(target_arch = "wasm32")]
+mod fps_browser;

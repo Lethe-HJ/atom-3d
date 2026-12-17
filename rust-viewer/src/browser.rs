@@ -12,6 +12,7 @@ use web_sys::{
 };
 
 use crate::{
+    fps_browser::FpsHud,
     gpu::Gpu,
     periodic::ReplicaGrid,
     stream_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
@@ -331,6 +332,7 @@ struct App {
     status: Element,
     details: Element,
     gpu: Gpu,
+    fps_hud: FpsHud,
     structure: Structure,
     display: DisplayModel,
     view: View,
@@ -1027,13 +1029,16 @@ impl App {
         }
         self.gpu.resize(width, height);
         match self.gpu.draw(&self.view, self.selected, self.radius) {
-            Ok(true) if self.progressive_view && !self.display.points.is_empty() => {
-                let now = self.now();
-                if let Some(load) = &mut self.progressive {
-                    if !load.first_preview {
-                        load.first_preview = true;
-                        let elapsed = now - load.started_ms;
-                        self.metric("data-import-first-preview-ms", elapsed);
+            Ok(true) => {
+                self.fps_hud.submitted();
+                if self.progressive_view && !self.display.points.is_empty() {
+                    let now = self.now();
+                    if let Some(load) = &mut self.progressive {
+                        if !load.first_preview {
+                            load.first_preview = true;
+                            let elapsed = now - load.started_ms;
+                            self.metric("data-import-first-preview-ms", elapsed);
+                        }
                     }
                 }
             }
@@ -1984,6 +1989,8 @@ pub async fn start() -> Result<(), JsValue> {
         .map_err(|e| JsValue::from_str(&e))?;
     let structure = parse_crystal_json(FIXTURE).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let display = DisplayModel::new(&structure);
+    let fps_switch = required::<HtmlInputElement>(&document, "fps-switch")?;
+    let fps_hud = FpsHud::new(window.clone(), document.clone(), required(&document, "fps-hud")?);
     let state = Rc::new(RefCell::new(App {
         window,
         canvas: canvas.clone(),
@@ -1991,6 +1998,7 @@ pub async fn start() -> Result<(), JsValue> {
         status,
         details,
         gpu,
+        fps_hud,
         structure,
         display,
         view: View::default(),
@@ -2056,6 +2064,18 @@ pub async fn start() -> Result<(), JsValue> {
             }
         })?;
     }
+    fps_switch.set_checked(false);
+    fps_switch.set_disabled(false);
+    let fps_control = fps_switch.clone();
+    let fps_state = state.clone();
+    listen(&fps_switch, "change", move |_: Event| {
+        let mut app = fps_state.borrow_mut();
+        if app.fps_hud.enable(fps_control.checked()).is_err() {
+            fps_control.set_checked(false);
+            let _ = app.fps_hud.enable(false);
+            app.set_status("无法开启 FPS 计数器。");
+        }
+    })?;
     density_browser::bind(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_samples(&state, &document)?;

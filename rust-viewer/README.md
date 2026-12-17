@@ -118,3 +118,7 @@ Three independent clocks are available on the canvas: `data-import-first-preview
 (first WebGPU preview frame submitted), `data-import-first-pick-ms` (first valid
 user selection), and `data-import-complete-ms`. The [benchmark guide](benchmarks/README.md)
 documents the exact file and the M5 acceptance procedure. See the [current roadmap status](../docs/ROADMAP-STATUS.md) for the separate M5 hardware and periodic runs and the remaining gates.
+
+### 查看绘制帧率
+
+在顶部勾选 **显示 FPS**。画布右上角显示每秒成功提交的绘制帧数；拖动旋转或播放轨迹时观察。静止时按需绘制，读数会降到 0。这不是 GPU 耗时或显示器实际刷新率。

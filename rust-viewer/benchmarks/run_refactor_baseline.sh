@@ -27,7 +27,8 @@ au_sha=$(sha "$au"); exact_sha=$(sha "$exact"); density_sha=$(sha "$density"); t
 test "$au_sha" = c77ab5e122a20e1a307e41b23313258ffd8f74eb0fb580085529b0efc85c294f
 test "$exact_sha" = 953f02d6e07aa3857ca6397da55e05e3c8d3ef34f437769a751a8c85ef9efbe9
 test "$density_sha" = 9591e79afab3bac0e9d10b18b19890baf733e4ebd428fd5bfec8c7e0d9e2c427
-export ATOM3D_NATIVE_CHROME=1 ATOM3D_HEADED=1
+export ATOM3D_NATIVE_CHROME=1
+unset ATOM3D_HEADED ATOM3D_MANUAL_FOREGROUND
 export ATOM3D_TEST_URL ATOM3D_ARTIFACT_SHA ATOM3D_SOURCE_SHA
 run() {
   tag=$1; shift

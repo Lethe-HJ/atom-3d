@@ -17,11 +17,13 @@
       <button id="repeat-8" disabled>LiFePO₄ · 8³</button>
       <button id="repeat-71" disabled>LiFePO₄ · 71³</button>
       <button id="reset" disabled>重置 / 适应完整范围</button>
+      <label class="fps-toggle"><input id="fps-switch" type="checkbox" aria-controls="fps-hud" disabled> 显示 FPS</label>
     </nav>
   </header>
   <main>
     <section aria-label="三维视图">
       <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消选中。"></canvas>
+      <output id="fps-hud" aria-live="off" hidden title="每秒提交给浏览器的绘制帧数。静止时按需绘制，读数会降到 0；不代表显示器刷新率。"></output>
       <p class="hint">拖动旋转 · Shift + 拖动平移 · 滚轮缩放 · 点击原子查看坐标</p>
     </section>
     <aside aria-label="结构信息">
