@@ -1,6 +1,6 @@
 // Isolated Chrome/WebGPU smoke with real file picker input via DevTools.
 // Usage: node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell [10M.xyz]
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -104,8 +104,84 @@ try {
 
   await send('Runtime.enable');
   await send('Network.enable');
+  const realTrajectory = process.env.ATOM3D_REAL_TRAJECTORY;
+  let probeSource;
+  if (realTrajectory) {
+    const probe = () => {
+      const OriginalWorker = window.Worker;
+      window.trajectoryProbe = { requests: [], ready: [], index: [], errors: [], opening: 0 };
+      window.Worker = class extends OriginalWorker {
+        constructor(path, options) {
+          if (!String(path).endsWith('/trajectory-worker.js')) { super(path, options); return; }
+          const functionBody = (url => {
+            let memory;
+            for (const method of ['instantiate', 'instantiateStreaming']) {
+              const original = WebAssembly[method].bind(WebAssembly);
+              WebAssembly[method] = async (...args) => {
+                const result = await original(...args);
+                memory ??= (result.instance ?? result).exports.memory;
+                return result;
+              };
+            }
+            const originalPost = self.postMessage.bind(self);
+            self.postMessage = (message, ...rest) =>
+              originalPost({ ...message, wasmBytes: memory?.buffer.byteLength ?? 0 }, ...rest);
+            const early = [];
+            const queue = event => early.push(event.data);
+            self.addEventListener('message', queue);
+            import(url).then(() => {
+              self.removeEventListener('message', queue);
+              for (const data of early) self.dispatchEvent(new MessageEvent('message', {data}));
+            }).catch(error => originalPost({kind:'error', error:String(error)}));
+          }).toString();
+          const url = new URL(path, location.href).href;
+          const boot = URL.createObjectURL(new Blob(['(' + functionBody + ')(' + JSON.stringify(url) + ')'],
+            {type:'text/javascript'}));
+          super(boot, options);
+          this.isTrajectory = true;
+          this.blobUrl = boot;
+          this.frames = new Map();
+          this.addEventListener('message', ({data}) => {
+            const p = window.trajectoryProbe, now = performance.now();
+            URL.revokeObjectURL(this.blobUrl);
+            if (data.kind === 'index') p.index.push({...data, now});
+            if (data.kind.includes('error')) p.errors.push({...data, now});
+            if (data.kind === 'frame') this.frames.set(data.generation, {now, cacheHit:data.cacheHit});
+            if (data.kind !== 'snapshot') return;
+            const generation = data.generation;
+            setTimeout(() => {
+              const c = document.querySelector('#scene');
+              if (c?.dataset.trajectoryState !== 'ready' ||
+                  Number(c.dataset.trajectoryFrame) !== data.frame ||
+                  !this.frames.has(generation) || p.ready.some(row => row.generation === generation)) return;
+              const request = p.requests.find(r => r.generation === generation);
+              if (!request) return;
+              const metadata = this.frames.get(generation);
+              p.ready.push({frame:data.frame, generation, now:performance.now(), started:request.now,
+                metadata:metadata.now, cacheHit:metadata.cacheHit, wasmBytes: data.wasmBytes});
+              this.frames.delete(generation);
+            });
+          });
+        }
+        postMessage(message, ...args) {
+          if (this.isTrajectory) {
+            const p = window.trajectoryProbe, now = performance.now();
+            if (message.kind === 'open') p.opening = now;
+            if (message.kind === 'seek') p.requests.push({frame:message.frame,generation:message.generation,now});
+          }
+          return super.postMessage(message, ...args);
+        }
+        terminate() {
+          if (this.blobUrl) URL.revokeObjectURL(this.blobUrl);
+          return super.terminate();
+        }
+      };
+    };
+    probeSource = '(' + probe.toString() + ')()';
+  }
   await send('Page.navigate', { url });
   await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
+  if (probeSource) await js(probeSource);
   assert.match(await js('document.querySelector("#structure").textContent'), /28/);
   const adapterInfo = "(async()=>{const a=await navigator.gpu.requestAdapter();return a&&{vendor:a.info.vendor,architecture:a.info.architecture,description:a.info.description,device:a.info.device,fallback:a.info.isFallbackAdapter}})()";
   let adapter;
@@ -116,6 +192,94 @@ try {
   assert(adapter, 'No WebGPU adapter available');
   if (native) assert.equal(adapter.fallback, false, 'selected a fallback adapter');
   console.log(JSON.stringify({ adapter, mode: headed ? 'foreground candidate' : 'headless' }));
+
+  if (realTrajectory) {
+    const expected = Number(process.env.ATOM3D_TRAJECTORY_FRAMES || 201);
+    const original = process.env.ATOM3D_ORIGINAL_TRAJECTORY;
+    if (original) {
+      await choose(resolve(original), '#trajectory-file');
+      await poll('trajectoryProbe.errors.some(x => x.kind === "seek-error")', 30000);
+      const failure = await js('trajectoryProbe.errors[0].error');
+      assert.match(failure, /Atoms\.|invalid metadata key/);
+      console.log(JSON.stringify({ originalQuippyRejected: failure }));
+      await send('Page.reload', {ignoreCache:false});
+      await poll('document.querySelector("#trajectory-file") && !document.querySelector("#trajectory-file").disabled && !window.trajectoryProbe');
+      await js(probeSource);
+    }
+    const rss = () => {
+      const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], {encoding:'utf8'}).trim().split('\n')
+        .map(line => line.trim().split(/\s+/).map(Number));
+      const all = new Set([chrome.pid]);
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const [pid, parent] of rows) if (all.has(parent) && !all.has(pid)) { all.add(pid); changed = true; }
+      }
+      return rows.filter(row => all.has(row[0])).reduce((sum, row) => sum + row[2], 0);
+    };
+    const sample = (count, offset) => Array.from({length:count}, (_, index) => (index * 77 + offset) % expected);
+    const collect = async (frame, gen) => {
+      await js('(()=>{const slider=document.querySelector("#trajectory-slider");slider.value=' + frame +
+        ';slider.dispatchEvent(new Event("input",{bubbles:true}));return true})()');
+      await poll('trajectoryProbe.ready.some(x=>x.generation===' + gen + ') || trajectoryProbe.errors.length');
+      const packet = await js('trajectoryProbe.ready.find(x=>x.generation===' + gen + ')');
+      assert(packet, JSON.stringify(await js('trajectoryProbe.errors')));
+      assert.equal(packet.frame,frame);
+      return packet;
+    };
+    const quantile = values => {
+      const v = [...values].sort((a,b)=>a-b);
+      return {n:v.length,p50:v[Math.ceil(v.length*.5)-1],p95:v[Math.ceil(v.length*.95)-1],max:v.at(-1)};
+    };
+    const whole = [rss()];
+    await choose(resolve(realTrajectory), '#trajectory-file');
+    await poll('trajectoryProbe.ready.length && trajectoryProbe.index.some(x=>x.done) || trajectoryProbe.errors.length', 60000);
+    assert.deepEqual(await js('trajectoryProbe.errors'), []);
+    const initial = await js('({open:trajectoryProbe.opening, index:trajectoryProbe.index.find(x=>x.done), ready:trajectoryProbe.ready[0]})');
+    assert.equal(initial.index.frames, expected);
+    assert.equal(initial.ready.frame, 0);
+    let g=1;
+    const hits=[], misses=[], churn=[];
+    await collect(1,++g); // cache frames 0 and 1
+    for (let i=0;i<24;i++) hits.push(await collect(i%2,++g));
+    assert(hits.every(x=>x.cacheHit));
+    for (const frame of sample(24,5)) misses.push(await collect(frame,++g));
+    assert(misses.every(x=>!x.cacheHit));
+    whole.push(rss());
+    const count = Number(process.env.ATOM3D_SEEK_CHURN || 120);
+    for (const frame of sample(count,151)) {
+      churn.push(await collect(frame,++g));
+      if (churn.length % 20 === 0) whole.push(rss());
+    }
+    const from = expected - 12;
+    await collect(from,++g);
+    await js('document.querySelector("#trajectory-play").click()');
+    await poll('trajectoryProbe.ready.some(x=>x.frame===' + (expected-1) + ' && x.generation>' + g + ')',30000);
+    const playback = await js('trajectoryProbe.ready.filter(x=>x.generation>' + g + ')');
+    assert.equal(playback.length,11);
+    const spacing = key => quantile(playback.slice(1).map((x,i)=>x[key]-playback[i][key]));
+    await js('document.querySelector("#demo").click()');
+    await sleep(1000);
+    const afterClose = rss();
+    await send('Page.reload', {ignoreCache:false});
+    await poll('document.querySelector("#trajectory-file") && !document.querySelector("#trajectory-file").disabled && !window.trajectoryProbe');
+      await js(probeSource);
+    await choose(resolve(realTrajectory), '#trajectory-file');
+    await poll('trajectoryProbe.ready.length');
+    const afterReopen = rss();
+    console.log(JSON.stringify({
+      trajectoryBenchmark: {frames:expected, firstReadyMs:initial.ready.now-initial.open,
+        indexCompleteMs:initial.index.now-initial.open,
+        cacheHitToReadyMs:quantile(hits.map(x=>x.now-x.started)),
+        cacheMissToReadyMs:quantile(misses.map(x=>x.now-x.started)),
+        missToMetadataMs:quantile(misses.map(x=>x.metadata-x.started)),
+        playbackReadyIntervalsMs:spacing('now'), playbackStartIntervalsMs:spacing('started'),
+        wasmHighWaterMiB: Math.max(...[initial.ready,...hits,...misses,...churn].map(x=>x.wasmBytes))/1048576,
+        wasmChurnMiB:churn.filter((_,i)=>i%20===19).map(x=>x.wasmBytes/1048576),
+        processTreeRssMiB:whole.map(x=>Math.round(x/1024)),
+        afterCloseRssMiB:Math.round(afterClose/1024),afterReopenRssMiB:Math.round(afterReopen/1024)},
+      caveat:'ready means the canvas sample is installed, not physical presentation; RSS summed across isolated Chrome tree includes shared pages.'
+    },null,2));
+  }
 
   let periodic = null;
   if (process.env.ATOM3D_PERIODIC === '1') {
