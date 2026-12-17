@@ -21,11 +21,14 @@ struct SurfaceVertex {
     );
 }
 
+@fragment fn density_depth_fs() -> @location(0) vec4<f32> {
+    return vec4(0.0);
+}
+
 @fragment fn density_fs(surface: SurfaceVertex) -> @location(0) vec4<f32> {
     let n = surface.normal * inverseSqrt(max(dot(surface.normal, surface.normal), 1e-12));
-    // Orient the light-facing side in view space regardless of mesh winding.
-    let facing = select(-n, n, n.z >= 0.0);
+    // Continuous two-sided lighting: no abrupt flip at grazing angles.
     let light = normalize(vec3(-0.4, 0.6, 1.0));
-    let shade = 0.30 + 0.70 * max(dot(facing, light), 0.0);
+    let shade = 0.30 + 0.70 * abs(dot(n, light));
     return vec4(vec3(0.16, 0.82, 0.67) * shade, camera.params.y);
 }

@@ -59,10 +59,12 @@ The Rust/WASM Worker retains the x-fastest total-density grid, normalizes
 the VASP samples by cell volume, and generates indexed Surface Nets triangles.
 Mesh positions use the crystal basis and the viewer’s atom transform;
 normals use the inverse-transpose basis. The preview is one unit cell, with
-seam faces clipped at its boundaries. Only the first (total density) block is
+periodic neighbors used to build complete seam faces before clipping exactly to the cell. Only the first (total density) block is
 shown; augmentation occupancies and magnetic density blocks are not rendered.
-This displays existing density, not a new calculation. Transparent triangles
-use alpha blending, not order-independent transparency.
+This displays existing density, not a new calculation. Transparency blends only
+the nearest visible density shell over the atom scene, so rear layers do not
+accumulate in triangle order. Visible density enables 4× MSAA up to 8,388,608
+canvas pixels; the atom-only path remains single-sampled.
 
 The [pyRho silicon example](https://github.com/materialsproject/pyrho/blob/415d6fe1657a8e0abb3faad9098373660662cd8c/test_files/CHGCAR.uc.vasp)
 has two Si atoms and a 60 × 60 × 60 grid. Whole-file SHA-256:

@@ -37,11 +37,17 @@ const MAX_DRAW_INDEXED_BONDS: usize = 262_144;
 const ATOM_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
+const SAMPLE_COUNTS: [u32; 2] = [1, 4];
+// Bound the temporary MSAA color/depth allocation to roughly 256 MiB at 4K.
+const MAX_DENSITY_MSAA_PIXELS: u64 = 8_388_608;
+
 const DENSITY_LAYOUT: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
 
 pub struct Gpu {
-    density_pipeline: wgpu::RenderPipeline,
+    density_pipeline: [wgpu::RenderPipeline; 2],
+    density_depth_pipeline: [wgpu::RenderPipeline; 2],
+    density_msaa: Option<(wgpu::TextureView, wgpu::TextureView)>,
     density_vertices: Option<wgpu::Buffer>,
     density_indices: Option<wgpu::Buffer>,
     density_count: u32,
@@ -52,9 +58,9 @@ pub struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
-    atoms: wgpu::RenderPipeline,
-    cell: wgpu::RenderPipeline,
-    indexed_bonds: wgpu::RenderPipeline,
+    atoms: [wgpu::RenderPipeline; 2],
+    cell: [wgpu::RenderPipeline; 2],
+    indexed_bonds: [wgpu::RenderPipeline; 2],
     atom_storage_layout: wgpu::BindGroupLayout,
     atom_storage: Option<wgpu::BindGroup>,
     atom_storage_slots: u32,
@@ -119,7 +125,7 @@ impl Gpu {
             .get_default_config(&adapter, 1, 1)
             .ok_or("WebGPU 设备不支持此画布。")?;
         surface.configure(&device, &config);
-        let depth = depth_target(&device, 1, 1);
+        let depth = depth_target(&device, 1, 1, 1);
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera"),
             size: std::mem::size_of::<Camera>() as u64,
@@ -181,7 +187,8 @@ impl Gpu {
                                fragment,
                                buffers: &[wgpu::VertexBufferLayout<'_>],
                                topology,
-                               active_layout: &wgpu::PipelineLayout| {
+                               active_layout: &wgpu::PipelineLayout,
+                               sample_count| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(active_layout),
@@ -202,7 +209,10 @@ impl Gpu {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fragment),
@@ -213,86 +223,121 @@ impl Gpu {
                 cache: None,
             })
         };
-        let atoms = create_pipeline(
-            "atoms",
-            "atoms_vs",
-            "atoms_fs",
-            &[wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Instance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &ATOM_LAYOUT,
-            }],
-            wgpu::PrimitiveTopology::TriangleList,
-            &layout,
-        );
-        let cell = create_pipeline(
-            "cell",
-            "cell_vs",
-            "cell_fs",
-            &[wgpu::VertexBufferLayout {
-                array_stride: 12,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &CELL_LAYOUT,
-            }],
-            wgpu::PrimitiveTopology::LineList,
-            &layout,
-        );
-        let indexed_bonds = create_pipeline(
-            "indexed bond impostors",
-            "indexed_bonds_vs",
-            "bonds_fs",
-            &[wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[u32; 2]>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &INDEXED_BOND_LAYOUT,
-            }],
-            wgpu::PrimitiveTopology::TriangleList,
-            &indexed_layout,
-        );
+        let atoms = SAMPLE_COUNTS.map(|samples| {
+            create_pipeline(
+                "atoms",
+                "atoms_vs",
+                "atoms_fs",
+                &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Instance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &ATOM_LAYOUT,
+                }],
+                wgpu::PrimitiveTopology::TriangleList,
+                &layout,
+                samples,
+            )
+        });
+        let cell = SAMPLE_COUNTS.map(|samples| {
+            create_pipeline(
+                "cell",
+                "cell_vs",
+                "cell_fs",
+                &[wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &CELL_LAYOUT,
+                }],
+                wgpu::PrimitiveTopology::LineList,
+                &layout,
+                samples,
+            )
+        });
+        let indexed_bonds = SAMPLE_COUNTS.map(|samples| {
+            create_pipeline(
+                "indexed bond impostors",
+                "indexed_bonds_vs",
+                "bonds_fs",
+                &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<[u32; 2]>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &INDEXED_BOND_LAYOUT,
+                }],
+                wgpu::PrimitiveTopology::TriangleList,
+                &indexed_layout,
+                samples,
+            )
+        });
         let density_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("density surface shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("density.wgsl").into()),
         });
-        let density_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("density isosurface"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &density_shader,
-                entry_point: Some("density_vs"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 24,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &DENSITY_LAYOUT,
-                }],
-                compilation_options: Default::default(),
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &density_shader,
-                entry_point: Some("density_fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let make_density_pipeline = |prepass, sample_count| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if prepass {
+                    "density nearest depth"
+                } else {
+                    "density isosurface color"
+                }),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &density_shader,
+                    entry_point: Some("density_vs"),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: 24,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &DENSITY_LAYOUT,
+                    }],
+                    compilation_options: Default::default(),
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: prepass,
+                    depth_compare: if prepass {
+                        wgpu::CompareFunction::LessEqual
+                    } else {
+                        wgpu::CompareFunction::Equal
+                    },
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &density_shader,
+                    entry_point: Some(if prepass {
+                        "density_depth_fs"
+                    } else {
+                        "density_fs"
+                    }),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: config.format,
+                        blend: (!prepass).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: if prepass {
+                            wgpu::ColorWrites::empty()
+                        } else {
+                            wgpu::ColorWrites::ALL
+                        },
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let density_pipeline = SAMPLE_COUNTS.map(|samples| make_density_pipeline(false, samples));
+        let density_depth_pipeline =
+            SAMPLE_COUNTS.map(|samples| make_density_pipeline(true, samples));
         if let Some(error) = device.pop_error_scope().await {
             return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
         }
         Ok(Self {
             density_pipeline,
+            density_depth_pipeline,
+            density_msaa: None,
             density_vertices: None,
             density_indices: None,
             density_count: 0,
@@ -340,7 +385,8 @@ impl Gpu {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        self.depth = depth_target(&self.device, width, height);
+        self.depth = depth_target(&self.device, width, height, 1);
+        self.density_msaa = None;
     }
 
     pub fn is_lost(&self) -> bool {
@@ -584,6 +630,31 @@ impl Gpu {
         let color = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let draw_density = self.density_opacity > 0.0 && self.density_count > 0;
+        let [w, h] = [self.config.width, self.config.height];
+        let aa = draw_density && u64::from(w) * u64::from(h) <= MAX_DENSITY_MSAA_PIXELS;
+        if aa {
+            self.density_msaa.get_or_insert_with(|| {
+                (
+                    texture_target(
+                        &self.device,
+                        w,
+                        h,
+                        SAMPLE_COUNTS[1],
+                        self.config.format,
+                        "density MSAA color",
+                    ),
+                    depth_target(&self.device, w, h, SAMPLE_COUNTS[1]),
+                )
+            });
+        } else {
+            self.density_msaa = None;
+        }
+        let mode = usize::from(aa);
+        let (pass_color, pass_depth, resolve) = match &self.density_msaa {
+            Some((c, d)) => (c, d, Some(&color)),
+            None => (&color, &self.depth, None),
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -593,8 +664,8 @@ impl Gpu {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("structure frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color,
-                    resolve_target: None,
+                    view: pass_color,
+                    resolve_target: resolve,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: 0.035,
@@ -602,11 +673,15 @@ impl Gpu {
                             b: 0.08,
                             a: 1.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store: if aa {
+                            wgpu::StoreOp::Discard
+                        } else {
+                            wgpu::StoreOp::Store
+                        },
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
+                    view: pass_depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -618,7 +693,7 @@ impl Gpu {
             });
             pass.set_bind_group(0, &self.bindings, &[]);
             if let Some(lines) = &self.cell_vertices {
-                pass.set_pipeline(&self.cell);
+                pass.set_pipeline(&self.cell[mode]);
                 pass.set_vertex_buffer(0, lines.slice(..));
                 pass.draw(0..self.cell_count, 0..1);
             }
@@ -626,25 +701,33 @@ impl Gpu {
                 if let (Some(edges), Some(positions)) =
                     (&self.indexed_bond_vertices, &self.atom_storage)
                 {
-                    pass.set_pipeline(&self.indexed_bonds);
+                    pass.set_pipeline(&self.indexed_bonds[mode]);
                     pass.set_bind_group(1, positions, &[]);
                     pass.set_vertex_buffer(0, edges.slice(..));
                     pass.draw(0..6 * self.bond_lane_count, 0..self.bond_count);
                 }
             }
             if let Some(atoms) = self.atom_vertices.as_ref().filter(|_| self.atom_count != 0) {
-                pass.set_pipeline(&self.atoms);
+                pass.set_pipeline(&self.atoms[mode]);
                 pass.set_vertex_buffer(0, atoms.slice(..));
                 pass.draw(0..6, 0..self.atom_count);
             }
-            if self.density_opacity > 0.0 && self.density_count > 0 {
+            if draw_density {
                 if let (Some(vertices), Some(indices)) =
                     (&self.density_vertices, &self.density_indices)
                 {
-                    pass.set_pipeline(&self.density_pipeline);
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..self.density_count, 0, 0..1);
+                    // Blend only the nearest visible shell against the atom scene.
+                    // Without this, transparent back-facing triangles accumulate in
+                    // mesh order and show through at grazing angles.
+                    for pipeline in [
+                        &self.density_depth_pipeline[mode],
+                        &self.density_pipeline[mode],
+                    ] {
+                        pass.set_pipeline(pipeline);
+                        pass.draw_indexed(0..self.density_count, 0, 0..1);
+                    }
                 }
             }
         }
@@ -654,19 +737,30 @@ impl Gpu {
     }
 }
 
-fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+fn depth_target(device: &wgpu::Device, width: u32, height: u32, samples: u32) -> wgpu::TextureView {
+    texture_target(device, width, height, samples, DEPTH, "frame depth")
+}
+
+fn texture_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    samples: u32,
+    format: wgpu::TextureFormat,
+    label: &str,
+) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
-            label: Some("frame depth"),
+            label: Some(label),
             size: wgpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
-            format: DEPTH,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
