@@ -1,5 +1,9 @@
 pub mod bond_order;
 pub mod bonds;
+pub mod chgcar;
+pub mod density_mesh;
+#[cfg(target_arch = "wasm32")]
+mod density_wire;
 #[cfg(any(target_arch = "wasm32", test))]
 mod editor;
 pub mod extxyz;

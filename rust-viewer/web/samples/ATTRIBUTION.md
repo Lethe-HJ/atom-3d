@@ -17,3 +17,8 @@
   201 帧玻璃轨迹来自原始 `glassGAP7K.xyz`，只移除了每帧旧版
   Quippy 的 `Atoms. ` 前缀，坐标及剩余列不变。此衍生文件同样采用
   [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。
+
+- 电荷密度面板的硅样本：Materials Project [pyRho 的 CHGCAR.uc.vasp](https://github.com/materialsproject/pyrho/blob/415d6fe1657a8e0abb3faad9098373660662cd8c/test_files/CHGCAR.uc.vasp) 原文件，
+  [上游许可](https://github.com/materialsproject/pyrho/blob/415d6fe1657a8e0abb3faad9098373660662cd8c/LICENSE)；
+  服务器同目录有原许可副本 `CHGCAR-pyrho-Si.LICENSE.txt`。60 × 60 × 60 网格，
+  SHA-256 `9591e79afab3bac0e9d10b18b19890baf733e4ebd428fd5bfec8c7e0d9e2c427`。

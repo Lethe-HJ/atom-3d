@@ -46,6 +46,30 @@ or certified for the new geometry. Position edits and deletions rebuild the
 bounded spatial index in the Worker; appends reuse it. The 10M viewer path
 stays read-only.
 
+## CHGCAR electron-density isosurfaces
+
+Open a local **VASP 5 CHGCAR** or choose the public silicon fixture in the
+**电荷密度 · CHGCAR** panel. The number input and slider set the isovalue in
+electrons/Å³. The surface can be hidden or made more transparent without
+regenerating its mesh. The uncompressed local limit is 128 MiB, with at most
+16,777,216 scalar samples, 500,000 mesh vertices and 1,000,000 triangles.
+Mesh requests are serialized and slider churn coalesces to the latest value.
+
+The Rust/WASM Worker retains the x-fastest total-density grid, normalizes
+the VASP samples by cell volume, and generates indexed Surface Nets triangles.
+Mesh positions use the crystal basis and the viewer’s atom transform;
+normals use the inverse-transpose basis. The preview is one unit cell, with
+seam faces clipped at its boundaries. Only the first (total density) block is
+shown; augmentation occupancies and magnetic density blocks are not rendered.
+This displays existing density, not a new calculation. Transparent triangles
+use alpha blending, not order-independent transparency.
+
+The [pyRho silicon example](https://github.com/materialsproject/pyrho/blob/415d6fe1657a8e0abb3faad9098373660662cd8c/test_files/CHGCAR.uc.vasp)
+has two Si atoms and a 60 × 60 × 60 grid. Whole-file SHA-256:
+`9591e79afab3bac0e9d10b18b19890baf733e4ebd428fd5bfec8c7e0d9e2c427`.
+See the [upstream license](https://github.com/materialsproject/pyrho/blob/415d6fe1657a8e0abb3faad9098373660662cd8c/LICENSE)
+and [VASP format documentation](https://vasp.at/wiki/index.php/CHGCAR#Format).
+
 ## Streaming and precision
 
 - The Worker uses one persistent local file stream with a reusable BYOB buffer

@@ -22,6 +22,10 @@ use crate::{
 
 type State = Rc<RefCell<App>>;
 
+#[path = "density_browser.rs"]
+mod density_browser;
+use density_browser::DensityPanel;
+
 struct Import {
     worker: Worker,
     _message: Closure<dyn FnMut(MessageEvent)>,
@@ -354,6 +358,7 @@ struct App {
     bond_pairs: Vec<([u32; 2], u8)>,
     bond_control: HtmlInputElement,
     editor: EditorControls,
+    density: DensityPanel,
 }
 
 impl App {
@@ -1089,6 +1094,7 @@ fn listen<T: JsCast + 'static>(
 }
 
 fn cancel_import(app: &mut App) {
+    DensityPanel::clear(app);
     app.current_job = app.current_job.wrapping_add(1);
     app.import = None;
 }
@@ -2012,6 +2018,7 @@ pub async fn start() -> Result<(), JsValue> {
         bond_pairs: Vec::new(),
         bond_control: required::<HtmlInputElement>(&document, "bonds")?,
         editor: EditorControls::new(&document)?,
+        density: DensityPanel::new(&document)?,
     }));
     {
         let mut app = state.borrow_mut();
@@ -2049,6 +2056,7 @@ pub async fn start() -> Result<(), JsValue> {
             }
         })?;
     }
+    density_browser::bind(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_samples(&state, &document)?;
     bind_bonds(&state, required::<HtmlInputElement>(&document, "bonds")?)?;

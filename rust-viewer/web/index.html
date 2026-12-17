@@ -40,6 +40,29 @@
         <a id="sample-download" hidden>下载文件</a>
         <a href="./samples/ATTRIBUTION.md">来源与许可</a>
       </fieldset>
+      <details id="density-panel" open>
+        <summary>电荷密度 · CHGCAR</summary>
+        <div class="density-body">
+          <label class="density-file">打开本地 CHGCAR
+            <input id="density-file" type="file" disabled>
+          </label>
+          <div class="density-sample">
+            <button id="density-sample" type="button" disabled>加载硅样本</button>
+            <a href="/atom-3d/sample-data/v1/CHGCAR-pyrho-Si.vasp" download>下载样本</a>
+          </div>
+          <fieldset id="density-controls" disabled>
+            <legend>等值面设置</legend>
+            <label><input id="density-visible" type="checkbox" checked> 显示等值面</label>
+            <label for="density-iso">等值面阈值（电子/Å³）</label>
+            <input id="density-iso" type="number" step="any">
+            <input id="density-slider" type="range" min="0" max="1" step="any" aria-label="等值面阈值">
+            <label for="density-opacity">不透明度 <output id="density-opacity-label">58%</output></label>
+            <input id="density-opacity" type="range" min="0" max="100" value="58" aria-label="等值面不透明度">
+          </fieldset>
+          <p id="density-info" class="fine" hidden></p>
+          <p id="density-status" class="fine" role="status">打开 CHGCAR 或加载样本。文件只在浏览器中处理。</p>
+        </div>
+      </details>
       <details id="editor">
         <summary>编辑与导出（单帧 XYZ / ExtXYZ）</summary>
         <p class="fine" id="edit-status" role="status">支持已完整加载、最多 10 万原子的单帧基础 XYZ；部分本地 ExtXYZ 支持保真编辑。</p>

@@ -32,3 +32,14 @@ h1 { margin-top: 0; font-size: 18px; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 
 .edit-group[hidden] { display: none; }
+
+#density-panel { margin: 10px 0; border: 1px solid #35495a; border-radius: 5px; }
+#density-panel summary { cursor: pointer; padding: 6px 8px; }
+.density-body { padding: 4px 8px; }
+.density-file, .density-file input { display: block; max-width: 100%; }
+.density-sample { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 7px 0; }
+#density-controls { margin: 0; padding: 6px; min-width: 0; }
+#density-controls label, #density-controls input:not([type=checkbox]) { display: block; }
+#density-controls input:not([type=checkbox]) { width: 100%; }
+#density-iso { color: inherit; background: #101824; border: 1px solid #4b6375; border-radius: 4px; padding: 3px; font: inherit; }
+#density-info, #density-status { margin: 4px 0; }

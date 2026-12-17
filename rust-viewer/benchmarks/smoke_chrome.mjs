@@ -911,6 +911,91 @@ try {
     console.log('ExtXYZ edit: selected exact i64 row, undo/redo, native export with only three tokens changed (CRLF/no final newline), reopen and original-results guard passed.');
   }
 
+  if (process.env.ATOM3D_DENSITY_FILE || process.env.ATOM3D_DENSITY_SAMPLE === '1') {
+    const is = name => canvas+'.dataset.density'+name;
+    const density = async () => {
+      await poll(is('State')+' === "ready" && '+is('Grid')+' === "60x60x60"',90000);
+      const start=await metrics();
+      assert.equal(start.densityIntegral, '8.000000');
+      assert.equal(Number(start.densityIso),0.2);
+      assert.ok(+start.densityTriangles>1000);
+      await js(`(()=>{const slider=document.querySelector('#density-slider');
+        for (const n of [.21,.33,.14,.38]) {slider.value=n;slider.dispatchEvent(new Event('input'));}})()`);
+      await poll(is('State')+' === "ready" && Number('+is('Iso')+') === 0.38');
+      const second=await metrics();
+      assert.ok(+second.densityTriangles>1000);
+      assert.notEqual(start.densityTriangles,second.densityTriangles);
+      const capture = async () => {
+        if (!process.env.ATOM3D_DENSITY_PIXELS) return undefined;
+        await sleep(150);
+        const clip=await js('(()=>{const r='+canvas+'.getBoundingClientRect(); return {x:Math.ceil(r.left),y:Math.ceil(r.top),width:Math.floor(r.width)-2,height:Math.floor(r.height)-2,scale:1}})()');
+        return Buffer.from((await send('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:true})).data,'base64');
+      };
+      await js(`(()=>{const x=document.querySelector('#density-opacity');x.value='100';x.dispatchEvent(new Event('input'));})()`);
+      const surface=await capture();
+      await js(`document.querySelector('#density-visible').click()`);
+      await poll(is('Visible')+' === "false"');
+      assert.equal((await metrics()).densityTriangles,second.densityTriangles);
+      const hidden=await capture();
+      if (surface && hidden) {
+        await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,'density.png'),surface);
+        await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,'hidden.png'),hidden);
+        assert.notDeepEqual(surface,hidden,'density visibility did not change canvas pixels');
+      }
+      await js(`document.querySelector('#density-visible').click()`);
+      console.log(JSON.stringify({density:{grid:start.densityGrid,integral:start.densityIntegral,
+        baseline:{iso:0.2,triangles:+start.densityTriangles,ms:+start.densityMs},
+        final:{iso:.38,triangles:+second.densityTriangles,ms:+second.densityMs},pixels:!!surface}}));
+    };
+    if (process.env.ATOM3D_DENSITY_FILE) {
+      await choose(resolve(process.env.ATOM3D_DENSITY_FILE),'#density-file');
+      await density();
+    }
+    if (process.env.ATOM3D_DENSITY_SAMPLE === '1') {
+      await js(`document.querySelector('#density-sample').click()`);
+      await density();
+    }
+    const analytic = await js(`new Promise((ok,bad)=>{
+      const worker=new Worker('./density-worker.js',{type:'module'});
+      worker.onerror=e=>bad(Error(e.message));
+      const source=['Skew','1.0','4 0 0','1 5 0','0.5 0.25 3','Si','1','Direct','0.375 0.5 0.5','','4 3 2',...Array(6).fill('0 60 120 180')].join('\\n')+'\\n';
+      worker.onmessage=({data})=>{
+        if (data.kind.endsWith('error')) { worker.terminate(); return bad(Error(data.error)); }
+        if (data.kind==='ready') {
+          if (String(data.dims)!=='4,3,2' || String(data.statistics)!=='0,3,90') {
+            worker.terminate(); return bad(Error('analytic grid, unit or integral mismatch'));
+          }
+          worker.postMessage({kind:'surface',iso:1.5,seq:1,frame:new Float64Array([0,0,0,1])});
+        } else if(data.kind==='surface'){
+          const points=[], normals=[];
+          for(const i of new Set(data.indices)){
+            const [x,y,z]=data.positions.subarray(3*i,3*i+3);
+            const w=z/3, v=(y-.25*w)/5;
+            points.push((x-v-.5*w)/4);
+            normals.push([...data.normals.subarray(3*i,3*i+3)]);
+          }
+          worker.terminate(); ok({points,normals});
+        }
+      };
+      worker.postMessage({kind:'open',file:new File([source],'CHGCAR')});
+    })`);
+    assert.ok(analytic.points.some(x=>Math.abs(x-.375)<1e-5) && analytic.points.some(x=>Math.abs(x-.875)<1e-5));
+    const [cx,cy,cz]=[15,-3,-2.25];
+    for (let k=0;k<analytic.points.length;k++) {
+      const [x,y,z]=analytic.normals[k], f=analytic.points[k];
+      assert.ok(Math.min(Math.abs(f-.375),Math.abs(f-.875))<1e-5);
+      const dot=(x*cx+y*cy+z*cz)/Math.hypot(cx,cy,cz);
+      assert.ok((f<.5 ? -dot : dot)>.99999, 'incorrect physical normal in skew cell');
+    }
+    const malformed=join(root,'short-CHGCAR');
+    await writeFile(malformed,'Si\n1\n');
+    await choose(malformed,'#density-file');
+    await poll(is('State')+' === "error"');
+    await choose(single);
+    await poll(state('importState')+' === "complete" && '+state('importFirstPreviewMs'));
+    assert.ok(!(await metrics()).densityState,'density state leaked into new structure');
+  }
+
   const truncated = join(root, 'bad.xyz');
   await writeFile(truncated, '4\ntruncated\nH 0 0 0\n');
   await choose(truncated);

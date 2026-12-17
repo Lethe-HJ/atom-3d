@@ -37,7 +37,16 @@ const MAX_DRAW_INDEXED_BONDS: usize = 262_144;
 const ATOM_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
+const DENSITY_LAYOUT: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+
 pub struct Gpu {
+    density_pipeline: wgpu::RenderPipeline,
+    density_vertices: Option<wgpu::Buffer>,
+    density_indices: Option<wgpu::Buffer>,
+    density_count: u32,
+    density_staging: Vec<[[f32; 3]; 2]>,
+    density_opacity: f32,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -240,10 +249,55 @@ impl Gpu {
             wgpu::PrimitiveTopology::TriangleList,
             &indexed_layout,
         );
+        let density_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("density surface shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("density.wgsl").into()),
+        });
+        let density_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("density isosurface"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &density_shader,
+                entry_point: Some("density_vs"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &DENSITY_LAYOUT,
+                }],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &density_shader,
+                entry_point: Some("density_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview: None,
+            cache: None,
+        });
         if let Some(error) = device.pop_error_scope().await {
             return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
         }
         Ok(Self {
+            density_pipeline,
+            density_vertices: None,
+            density_indices: None,
+            density_count: 0,
+            density_staging: Vec::new(),
+            density_opacity: 0.0,
             surface,
             device,
             queue,
@@ -414,6 +468,87 @@ impl Gpu {
         }
     }
 
+    pub fn clear_density_mesh(&mut self) {
+        self.density_vertices = None;
+        self.density_indices = None;
+        self.density_count = 0;
+        self.density_staging = Vec::new();
+    }
+
+    pub fn set_density_opacity(&mut self, opacity: f32) {
+        self.density_opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Reuse staging and GPU allocations as the isovalue changes.
+    pub fn set_density_mesh(
+        &mut self,
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        indices: &[u32],
+        opacity: f32,
+    ) -> bool {
+        self.density_count = 0;
+        self.set_density_opacity(opacity);
+        if indices.is_empty() {
+            return true;
+        }
+        let cap = self.device.limits().max_buffer_size.min(128 * 1024 * 1024);
+        if self.is_lost()
+            || positions.is_empty()
+            || positions.len() != normals.len()
+            || indices.len() % 3 != 0
+            || positions.len() as u64 * 24 > cap
+            || indices.len() as u64 * 4 > cap
+            || indices.iter().any(|&i| i as usize >= positions.len())
+            || positions
+                .iter()
+                .chain(normals)
+                .flatten()
+                .any(|x| !x.is_finite())
+        {
+            return false;
+        }
+        self.density_staging.clear();
+        self.density_staging.extend(
+            positions
+                .iter()
+                .copied()
+                .zip(normals.iter().copied())
+                .map(|(point, normal)| [point, normal]),
+        );
+        let upload = |buffer: &mut Option<wgpu::Buffer>, label, role, bytes: &[u8]| {
+            let needed = bytes.len() as u64;
+            if buffer.as_ref().map_or(true, |b| b.size() < needed) {
+                *buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: needed.next_power_of_two().min(cap),
+                    usage: role | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            self.queue
+                .write_buffer(buffer.as_ref().expect("density buffer"), 0, bytes);
+        };
+        upload(
+            &mut self.density_vertices,
+            "density vertices",
+            wgpu::BufferUsages::VERTEX,
+            bytemuck::cast_slice(&self.density_staging),
+        );
+        upload(
+            &mut self.density_indices,
+            "density indices",
+            wgpu::BufferUsages::INDEX,
+            bytemuck::cast_slice(indices),
+        );
+        self.density_count = indices.len() as u32;
+        true
+    }
+
     pub fn draw(
         &mut self,
         view: &View,
@@ -442,7 +577,7 @@ impl Gpu {
             bytemuck::bytes_of(&Camera {
                 view: view.to_cols_array_2d(),
                 projection: projection.to_cols_array_2d(),
-                params: [radius, 0.0, 0.0, 0.0],
+                params: [radius, self.density_opacity, 0.0, 0.0],
                 selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
             }),
         );
@@ -501,6 +636,16 @@ impl Gpu {
                 pass.set_pipeline(&self.atoms);
                 pass.set_vertex_buffer(0, atoms.slice(..));
                 pass.draw(0..6, 0..self.atom_count);
+            }
+            if self.density_opacity > 0.0 && self.density_count > 0 {
+                if let (Some(vertices), Some(indices)) =
+                    (&self.density_vertices, &self.density_indices)
+                {
+                    pass.set_pipeline(&self.density_pipeline);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..self.density_count, 0, 0..1);
+                }
             }
         }
         self.queue.submit([encoder.finish()]);
