@@ -3,6 +3,7 @@ use crate::{
     periodic_preview,
     stream_scene::{LodRequest, StreamScene},
     structure::{parse_crystal_json, Element, Structure},
+    trajectory::TrajectoryIndex,
     xyz_stream::XyzStream,
 };
 use glam::{DVec3, Quat};
@@ -11,6 +12,37 @@ use wasm_bindgen::prelude::*;
 pub(crate) const RECORD_BYTES: usize = 29;
 pub(crate) const SNAPSHOT_BUDGET: usize = 24_576;
 pub(crate) const MAX_FILE_BYTES: f64 = 2_147_483_648.0;
+
+#[wasm_bindgen]
+pub struct TrajectoryIndexer(TrajectoryIndex);
+
+#[wasm_bindgen]
+impl TrajectoryIndexer {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self(TrajectoryIndex::default())
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.0.feed(bytes).map_err(js_error)
+    }
+
+    pub fn finish(&mut self) -> Result<(), JsValue> {
+        self.0.finish().map_err(js_error)
+    }
+
+    pub fn frame_count(&self) -> u32 {
+        self.0.frames().len() as u32
+    }
+
+    pub fn frame(&self, index: u32) -> Box<[u32]> {
+        self.0
+            .frames()
+            .get(index as usize)
+            .map(|s| Box::<[u32]>::from([s.start, s.end, s.atoms]))
+            .unwrap_or_default()
+    }
+}
 
 #[wasm_bindgen]
 pub struct StreamingXyz {
@@ -104,6 +136,18 @@ impl StreamingXyz {
             .and_then(|h| h.pbc)
             .map(|v| Box::<[u8]>::from(v.map(u8::from)))
             .unwrap_or_default()
+    }
+
+    /// Decimal transport keeps adjacent 64-bit IDs distinct across JS.
+    /// -2 means no ID schema, -1 means absent, and >=0 is a canonical row.
+    pub fn find_file_id(&self, id: &str) -> Result<i32, JsValue> {
+        let id = id.parse::<i64>().map_err(js_error)?;
+        if !self.parser.has_ids() {
+            return Ok(-2);
+        }
+        Ok((0..self.parser.parsed())
+            .find(|&row| self.parser.source_id(row) == Some(id))
+            .map_or(-1, |row| row as i32))
     }
 
     pub fn row_range(&self, row: u32) -> Box<[u32]> {

@@ -3,6 +3,7 @@ pub mod periodic;
 pub mod periodic_preview;
 pub mod stream_scene;
 pub mod structure;
+pub mod trajectory;
 pub mod view;
 pub mod xyz_stream;
 

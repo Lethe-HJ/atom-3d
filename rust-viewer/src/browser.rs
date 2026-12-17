@@ -187,6 +187,17 @@ struct Drag {
     pan: bool,
 }
 
+#[derive(Default)]
+struct Trajectory {
+    count: u32,
+    generation: u32,
+    requested: u32,
+    shown: Option<u32>,
+    loading: bool,
+    playing: bool,
+    key: Option<i64>,
+}
+
 struct App {
     window: Window,
     canvas: HtmlCanvasElement,
@@ -210,6 +221,11 @@ struct App {
     pending: bool,
     current_job: u32,
     import: Option<Import>,
+    trajectory: Option<Trajectory>,
+    timeline: Element,
+    slider: HtmlInputElement,
+    play: Element,
+    frame_label: Element,
 }
 
 impl App {
@@ -219,6 +235,61 @@ impl App {
 
     fn now(&self) -> f64 {
         self.window.performance().map_or(0.0, |perf| perf.now())
+    }
+
+    fn sync_timeline(&self) {
+        let Some(t) = &self.trajectory else {
+            let _ = self.timeline.set_attribute("hidden", "");
+            let _ = self.canvas.remove_attribute("data-trajectory-state");
+            let _ = self.canvas.remove_attribute("data-trajectory-frame");
+            return;
+        };
+        let _ = self.timeline.remove_attribute("hidden");
+        self.slider.set_max(&t.count.saturating_sub(1).to_string());
+        self.slider.set_value(&t.requested.to_string());
+        self.slider.set_disabled(t.count < 2);
+        if t.count < 2 {
+            let _ = self.play.set_attribute("disabled", "");
+        } else {
+            let _ = self.play.remove_attribute("disabled");
+        }
+        self.play
+            .set_text_content(Some(if t.playing { "暂停" } else { "播放" }));
+        let shown = t.shown.map_or(0, |f| f + 1);
+        self.frame_label.set_text_content(Some(&if t.loading {
+            format!("第 {} 帧加载中 · 已索引 {}", t.requested + 1, t.count)
+        } else {
+            format!("第 {shown}/{} 帧", t.count)
+        }));
+    }
+
+    fn seek(&mut self, frame: u32) -> Result<(), JsValue> {
+        let (Some(t), Some(worker)) = (&mut self.trajectory, &self.import) else {
+            return Ok(());
+        };
+        if frame >= t.count {
+            return Ok(());
+        }
+        let generation = t.generation.wrapping_add(1);
+        let message = Object::new();
+        set_field(&message, "kind", "seek".into())?;
+        set_field(&message, "generation", generation.into())?;
+        set_field(&message, "frame", frame.into())?;
+        worker.worker.post_message(&message)?;
+        t.generation = generation;
+        t.requested = frame;
+        t.loading = true;
+        self.selected = None;
+        self.selected_id = None;
+        if let Some(load) = &mut self.progressive {
+            load.in_flight = None;
+            load.dirty = false;
+        }
+        let _ = self
+            .canvas
+            .set_attribute("data-trajectory-state", "loading");
+        self.sync_timeline();
+        Ok(())
     }
 
     fn metric(&self, key: &str, ms: f64) {
@@ -247,6 +318,15 @@ impl App {
     }
 
     fn set_selection(&mut self, index: Option<usize>) {
+        let new_key = index.and_then(|i| self.explicit_ids.as_ref().map(|ids| ids[i]));
+        if let Some(t) = &mut self.trajectory {
+            if t.key != new_key {
+                t.key = new_key;
+                if let Some(load) = &mut self.progressive {
+                    load.dirty = true;
+                }
+            }
+        }
         self.selected = index;
         self.selected_id = index.map(|i| self.source_ids.as_ref().map_or(i as u32, |ids| ids[i]));
         if let Some(i) = index {
@@ -325,6 +405,8 @@ impl App {
 
     fn abandon_partial(&mut self) {
         self.progressive = None;
+        self.trajectory = None;
+        self.sync_timeline();
         self.progressive_view = false;
         if let Some(backup) = self.backup.take() {
             self.gpu.set_model(&backup.structure, &backup.display);
@@ -460,7 +542,15 @@ impl App {
         load.sequence = load.sequence.wrapping_add(1);
         Reflect::set(&request, &"kind".into(), &"view".into())?;
         Reflect::set(&request, &"params".into(), &params)?;
-        Reflect::set(&request, &"seq".into(), &JsValue::from(load.sequence))?;
+        if let Some(t) = &self.trajectory {
+            set_field(&request, "generation", t.generation.into())?;
+            set_field(&request, "view", load.sequence.into())?;
+            if let Some(id) = t.key {
+                set_field(&request, "fileId", id.to_string().into())?;
+            }
+        } else {
+            set_field(&request, "seq", load.sequence.into())?;
+        }
         import.worker.post_message(&request)?;
         load.dirty = false;
         load.in_flight = Some((load.sequence, load.frame_epoch));
@@ -566,6 +656,138 @@ fn nonnegative(message: &JsValue, key: &str) -> Option<f64> {
 fn number(message: &JsValue, key: &str) -> Option<u32> {
     let n = nonnegative(message, key)?;
     (n <= f64::from(u32::MAX) && n.fract() == 0.0).then_some(n as u32)
+}
+
+fn set_field(target: &Object, key: &str, value: JsValue) -> Result<(), JsValue> {
+    if Reflect::set(target, &key.into(), &value)? {
+        Ok(())
+    } else {
+        Err(JsValue::from_str(key))
+    }
+}
+
+fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
+    let get = |k: &str| Reflect::get(message, &k.into()).unwrap_or(JsValue::UNDEFINED);
+    let kind = get("kind").as_string();
+    let invalid = || "无效的轨迹 Worker 消息。".to_string();
+    let Some(t) = &mut app.trajectory else {
+        return Ok(());
+    };
+    if kind.as_deref() == Some("index") {
+        t.count = number(message, "frames").ok_or_else(invalid)?;
+        if t.generation == 0 && t.count > 0 {
+            app.seek(0).map_err(|_| invalid())?;
+        }
+        app.sync_timeline();
+        return Ok(());
+    }
+    if kind.as_deref() == Some("error") {
+        return Err(get("error").as_string().unwrap_or_else(invalid));
+    }
+    if Some(t.generation) != number(message, "generation") {
+        return Ok(());
+    }
+    if kind.as_deref() == Some("seek-error") {
+        t.loading = false;
+        t.playing = false;
+        if let Some(load) = &mut app.progressive {
+            load.in_flight = None;
+            load.dirty = false;
+        }
+        let _ = app.canvas.set_attribute("data-trajectory-state", "error");
+        app.set_status(&get("error").as_string().unwrap_or_else(invalid));
+        app.sync_timeline();
+        return Ok(());
+    }
+    if Some(t.requested) != number(message, "frame") {
+        return Err(invalid());
+    }
+    match kind.as_deref() {
+        Some("frame") => {
+            let meta = Object::new();
+            for k in ["lattice", "pbc", "hasIds"] {
+                set_field(&meta, k, get(k)).map_err(|_| invalid())?;
+            }
+            let progress = Object::new();
+            let atoms = number(message, "atoms").ok_or_else(invalid)?;
+            for (k, value) in [
+                ("kind", "progress".into()),
+                ("parsed", atoms.into()),
+                ("declared", atoms.into()),
+                ("done", true.into()),
+                ("bounds", get("bounds")),
+                ("metadata", meta.into()),
+            ] {
+                set_field(&progress, k, value).map_err(|_| invalid())?;
+            }
+            if let Some(load) = &mut app.progressive {
+                load.parsed = 0;
+                load.extended_info = None;
+                load.frame_epoch = load.frame_epoch.wrapping_add(1);
+                load.in_flight = None;
+            }
+            import_update(app, &progress)
+        }
+        Some("snapshot") => {
+            let view = number(message, "view").ok_or_else(invalid)?;
+            if app
+                .progressive
+                .as_ref()
+                .and_then(|p| p.in_flight)
+                .map(|(v, _)| v)
+                != Some(view)
+            {
+                return Ok(());
+            }
+            let row = get("row")
+                .as_f64()
+                .filter(|r| r.fract() == 0.0 && *r >= -2.0 && *r < u32::MAX as f64);
+            let echoed_key = get("fileId").as_string();
+            let key = t.key;
+            if echoed_key != key.map(|id| id.to_string()) {
+                if let Some(load) = &mut app.progressive {
+                    load.in_flight = None;
+                    load.dirty = true;
+                }
+                return Ok(());
+            }
+            let requested = t.requested;
+            t.shown = Some(requested);
+            t.loading = false;
+            if key.is_some() {
+                app.selected_id = row.filter(|r| *r >= 0.0).map(|r| r as u32);
+            }
+            let snapshot = Object::new();
+            for (k, value) in [
+                ("kind", "snapshot".into()),
+                ("seq", view.into()),
+                ("bytes", get("bytes")),
+            ] {
+                set_field(&snapshot, k, value).map_err(|_| invalid())?;
+            }
+            import_update(app, &snapshot)?;
+            if let Some(i) = app.selected {
+                app.set_selection(Some(i));
+            } else if let Some(id) = key {
+                let reason = match row.map(|v| v as i64) {
+                    Some(-2) => "此帧没有文件 ID，无法确认同一原子",
+                    Some(-1) => "此 ID 不在当前帧",
+                    _ => "此原子在当前帧，但未绘制",
+                };
+                app.details
+                    .set_text_content(Some(&format!("文件 ID {id} · {reason}")));
+            } else {
+                app.details.set_text_content(Some("未选中原子"));
+            }
+            let _ = app.canvas.set_attribute("data-trajectory-state", "ready");
+            let _ = app
+                .canvas
+                .set_attribute("data-trajectory-frame", &requested.to_string());
+            app.sync_timeline();
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
 }
 
 fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
@@ -752,9 +974,17 @@ fn start_worker(state: &State, request: &Object, filename: String, periodic: Opt
 }
 
 fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValue> {
+    let trajectory = state.borrow().trajectory.is_some();
     let options = WorkerOptions::new();
     options.set_type(WorkerType::Module);
-    let worker = match Worker::new_with_options("./xyz-worker.js", &options) {
+    let worker = match Worker::new_with_options(
+        if trajectory {
+            "./trajectory-worker.js"
+        } else {
+            "./xyz-worker.js"
+        },
+        &options,
+    ) {
         Ok(worker) => worker,
         Err(_) => {
             return Err(JsValue::from_str("无法启动本地结构 Worker。"));
@@ -769,7 +999,12 @@ fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValu
         if app.current_job != job || app.progressive.is_none() {
             return;
         }
-        if let Err(error) = import_update(&mut app, &event.data()) {
+        let result = if trajectory {
+            trajectory_update(&mut app, &event.data())
+        } else {
+            import_update(&mut app, &event.data())
+        };
+        if let Err(error) = result {
             app.fail_import(&error);
         }
         drop(app);
@@ -825,6 +1060,107 @@ fn bind_file(state: &State, input: HtmlInputElement) -> Result<(), JsValue> {
     })
 }
 
+fn bind_trajectory(
+    state: &State,
+    input: HtmlInputElement,
+    slider: HtmlInputElement,
+    play: Element,
+) -> Result<(), JsValue> {
+    let s = state.clone();
+    let file_input = input.clone();
+    listen(&input, "change", move |_: Event| {
+        let Some(file) = file_input.files().and_then(|f| f.get(0)) else {
+            return;
+        };
+        file_input.set_value("");
+        if !(0.0 < file.size() && file.size() <= MAX_FILE_BYTES) {
+            s.borrow()
+                .set_status("支持非空、至多 2 GiB 的本地轨迹文件。");
+            return;
+        }
+        let request = Object::new();
+        if set_field(&request, "kind", "open".into()).is_err()
+            || set_field(&request, "file", file.clone().into()).is_err()
+            || set_field(
+                &request,
+                "extended",
+                file.name().to_ascii_lowercase().ends_with(".extxyz").into(),
+            )
+            .is_err()
+        {
+            return;
+        }
+        let job = {
+            let mut app = s.borrow_mut();
+            cancel_import(&mut app);
+            app.abandon_partial();
+            app.begin_import(file.name(), None);
+            app.trajectory = Some(Trajectory::default());
+            let _ = app.canvas.remove_attribute("data-trajectory-frame");
+            let _ = app
+                .canvas
+                .set_attribute("data-trajectory-state", "indexing");
+            app.set_status("正在 Worker 顺序索引轨迹…");
+            app.sync_timeline();
+            app.current_job
+        };
+        if attach_worker(&s, &request, job).is_err() {
+            s.borrow_mut().fail_import("无法启动轨迹 Worker。");
+        }
+    })?;
+    input.set_disabled(false);
+    let s = state.clone();
+    let slider_input = slider.clone();
+    listen(&slider, "input", move |_: Event| {
+        let mut app = s.borrow_mut();
+        if let Some(t) = &mut app.trajectory {
+            t.playing = false;
+        }
+        if let Ok(frame) = slider_input.value().parse() {
+            if app.seek(frame).is_err() {
+                app.set_status("无法跳转到所选轨迹帧。");
+            }
+        }
+    })?;
+    let s = state.clone();
+    listen(&play, "click", move |_: Event| {
+        let mut app = s.borrow_mut();
+        if let Some(t) = &mut app.trajectory {
+            t.playing = !t.playing;
+        }
+        app.sync_timeline();
+    })?;
+    let s = state.clone();
+    let timer = Closure::<dyn FnMut()>::new(move || {
+        let mut app = s.borrow_mut();
+        let Some(t) = &app.trajectory else {
+            return;
+        };
+        if !t.playing || t.loading {
+            return;
+        }
+        let Some(frame) = t.shown else {
+            return;
+        };
+        if frame + 1 < t.count && app.seek(frame + 1).is_ok() {
+            return;
+        }
+        if let Some(t) = &mut app.trajectory {
+            t.playing = false;
+        }
+        app.sync_timeline();
+    });
+    state
+        .borrow()
+        .window
+        .set_interval_with_callback_and_timeout_and_arguments_0(
+            timer.as_ref().unchecked_ref(),
+            250,
+        )?;
+    timer.forget();
+    Ok(())
+}
+
 fn bind_periodic(state: &State, button: &Element, repeat: u32) -> Result<(), JsValue> {
     let s = state.clone();
     listen(button, "click", move |_: Event| {
@@ -863,6 +1199,8 @@ pub async fn start() -> Result<(), JsValue> {
     let details = required::<Element>(&document, "selection")?;
     let reset = required::<Element>(&document, "reset")?;
     let demo = required::<Element>(&document, "demo")?;
+    let slider = required::<HtmlInputElement>(&document, "trajectory-slider")?;
+    let play = required::<Element>(&document, "trajectory-play")?;
     let gpu = Gpu::new(canvas.clone())
         .await
         .map_err(|e| JsValue::from_str(&e))?;
@@ -891,6 +1229,11 @@ pub async fn start() -> Result<(), JsValue> {
         pending: false,
         current_job: 0,
         import: None,
+        trajectory: None,
+        timeline: required::<Element>(&document, "timeline")?,
+        slider: slider.clone(),
+        play: play.clone(),
+        frame_label: required::<Element>(&document, "trajectory-label")?,
     }));
     {
         let mut app = state.borrow_mut();
@@ -909,6 +1252,12 @@ pub async fn start() -> Result<(), JsValue> {
     }
 
     bind_file(&state, input.clone())?;
+    bind_trajectory(
+        &state,
+        required::<HtmlInputElement>(&document, "trajectory-file")?,
+        slider,
+        play,
+    )?;
     bind_periodic(&state, &required::<Element>(&document, "repeat-8")?, 8)?;
     bind_periodic(&state, &required::<Element>(&document, "repeat-71")?, 71)?;
     input.set_disabled(false);
@@ -998,6 +1347,9 @@ pub async fn start() -> Result<(), JsValue> {
         }
         let x = ((f64::from(event.client_x()) - rect.left()) * 2.0 / rect.width() - 1.0) as f32;
         let y = (1.0 - (f64::from(event.client_y()) - rect.top()) * 2.0 / rect.height()) as f32;
+        if app.trajectory.as_ref().is_some_and(|t| t.loading) {
+            return;
+        }
         let hit = app.view.pick_with_radius(
             &app.display.points,
             rect.width() as f32 / rect.height() as f32,

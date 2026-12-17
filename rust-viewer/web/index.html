@@ -12,6 +12,7 @@
     <div><span class="mark">atom-3d</span><span class="tag">M1 · WebGPU</span></div>
     <nav aria-label="结构操作">
       <label class="open">打开 XYZ / ExtXYZ <input id="file" type="file" accept=".xyz,.extxyz" disabled></label>
+      <label class="open">打开轨迹 <input id="trajectory-file" type="file" accept=".xyz,.extxyz" disabled></label>
       <button id="demo" disabled>LiFePO₄ 样本</button>
       <button id="repeat-8" disabled>LiFePO₄ · 8³</button>
       <button id="repeat-71" disabled>LiFePO₄ · 71³</button>
@@ -26,6 +27,11 @@
     <aside aria-label="结构信息">
       <h1 id="structure">结构查看器</h1>
       <p id="selection" aria-live="polite">未选中原子</p>
+      <div id="timeline" hidden>
+        <button id="trajectory-play" type="button" disabled>播放</button>
+        <label>跳帧 <input id="trajectory-slider" type="range" min="0" max="0" value="0" disabled></label>
+        <p id="trajectory-label" aria-live="polite"></p>
+      </div>
       <p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
       <p class="fine">本地分块读取单帧 XYZ / ExtXYZ，不上传文件。大结构按视口采样。内置晶体可虚拟复制；点选显示源原子编号、晶胞偏移和 Å 坐标。</p>
     </aside>

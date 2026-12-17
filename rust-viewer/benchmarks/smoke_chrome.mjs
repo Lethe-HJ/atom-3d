@@ -81,7 +81,7 @@ try {
   };
   const js = async expression => {
     const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (response.exceptionDetails) throw new Error(expression + ': ' + response.result.description);
+    if (response.exceptionDetails) throw new Error(expression + ': ' + (response.result.description ?? response.exceptionDetails.exception?.description ?? response.exceptionDetails.text));
     return response.result.value;
   };
   const poll = async (expression, timeout = 15000) => {
@@ -93,9 +93,9 @@ try {
     throw new Error('Timed out: ' + expression + ' ; ' +
       JSON.stringify(await js('({status:document.querySelector("#status")?.textContent,metrics:{...document.querySelector("#scene")?.dataset}})')));
   };
-  const choose = async path => {
+  const choose = async (path, selector = "#file") => {
     const { root: doc } = await send('DOM.getDocument');
-    const { nodeId } = await send('DOM.querySelector', { nodeId: doc.nodeId, selector: '#file' });
+    const { nodeId } = await send('DOM.querySelector', { nodeId: doc.nodeId, selector });
     await send('DOM.setFileInputFiles', { nodeId, files: [path] });
   };
   const canvas = 'document.querySelector("#scene")';
@@ -203,6 +203,108 @@ try {
     await js('document.querySelector("#reset").click()');
     await poll(state('snapshotSequence') + ' > ' + (before + snapshots));
     if (native) await js(canvas + '.removeAttribute("style")');
+  }
+
+  if (process.env.ATOM3D_TRAJECTORY === '1') {
+    const fileId = '9007199254740993';
+    const frames = [
+      '2\r\nProperties=species:S:1:pos:R:3:id:I:1 label="α" step=0\r\nLi 1.1 0 0 9007199254740992\r\nLi 5.9 0 0 9007199254740993\r\n',
+      '2\nProperties=id:I:1:pos:R:3:species:S:1 step=5\n9007199254740993 6.9 0 0 Li\n9007199254740992 2.1 0 0 Li\n',
+      '1\nProperties=species:S:1:pos:R:3:id:I:1 step=10\nLi 3.1 0 0 9007199254740992',
+    ];
+    const trajectory = await js(`new Promise((resolve, reject) => {
+      const url = new URL('./trajectory-worker.js', location.href).href;
+      // Introduce a deterministic slow read for frame 2 to exercise an actual
+      // in-flight obsolete seek. Read stream bytes are still the original File.
+      const boot = 'const stream = Blob.prototype.stream; ' +
+        'Blob.prototype.stream = function() { ' +
+        ' if (this.size !== 75) return stream.call(this);' +
+        ' const input = stream.call(this).getReader();' +
+        ' return new ReadableStream({type:"bytes", async pull(c) {' +
+        '   await new Promise(r => setTimeout(r, 100));' +
+        '   const item = await input.read();' +
+        '   if (item.done) c.close(); else c.enqueue(item.value);' +
+        ' }, cancel() { return input.cancel(); }});' +
+        '}; await import(' + JSON.stringify(url) + '); postMessage({kind:"boot"});';
+      const workerURL = URL.createObjectURL(new Blob([boot], {type:'text/javascript'}));
+      const worker = new Worker(workerURL, {type:'module'});
+      const cut = () => { worker.terminate(); URL.revokeObjectURL(workerURL); };
+      const timer = setTimeout(() => { cut(); reject(new Error('trajectory test timeout')); }, 10000);
+      const packets = [];
+      const meta = new Map();
+      const seek = (frame, generation, centered = false) => worker.postMessage({
+        kind:'seek', frame, generation, fileId:${JSON.stringify(fileId)},
+        params: new Float64Array([0,0,0,0.1,0,0,0,1,centered ? 0.2 : 10,10]),
+      });
+      worker.onerror = e => { clearTimeout(timer); cut(); reject(new Error(e.message)); };
+      worker.onmessage = ({data}) => {
+        if (data.kind === 'boot') worker.postMessage({
+          kind:'open', extended:true, file:new File(${JSON.stringify(frames)},'trajectory.extxyz'),
+        });
+        if (data.kind === 'index' && data.done && data.frames === 3) seek(0, 1);
+        if (data.kind === 'error' || data.kind === 'seek-error') {
+          clearTimeout(timer); cut(); reject(new Error(data.error));
+        }
+        if (data.kind === 'frame') meta.set(data.generation, data);
+        if (data.kind !== 'snapshot') return;
+        const raw = new DataView(data.bytes.buffer, data.bytes.byteOffset, data.bytes.byteLength);
+        const sample = [];
+        for (let at=0; at<raw.byteLength; at+=37)
+          sample.push([raw.getUint32(at,true), raw.getFloat64(at+4,true), raw.getBigInt64(at+29,true).toString()]);
+        packets.push({generation:data.generation, frame:data.frame, row:data.row, sample,
+          cacheHit:meta.get(data.generation).cacheHit});
+        if (data.generation === 1) { seek(2, 2); setTimeout(() => seek(1, 3, true), 20); }
+        if (data.generation === 3) seek(2, 4);
+        if (data.generation === 4) seek(1, 5);
+        if (data.generation === 5) {
+          clearTimeout(timer); cut(); resolve({packets, metadata:[...meta.keys()]});
+        }
+      };
+    })`);
+    assert.deepEqual(trajectory.metadata, [1,3,4,5], 'obsolete generation published metadata');
+    const [first, hidden, absent, cached] = trajectory.packets;
+    assert.equal(first.row, 1);
+    assert.deepEqual(first.sample.find(row => row[2] === fileId), [1, 5.9, fileId]);
+    assert.equal(hidden.row, 0);
+    assert(!hidden.sample.some(row => row[2] === fileId), 'narrow view should hide selected point');
+    assert.equal(absent.row, -1);
+    assert.equal(absent.sample[0][2], '9007199254740992');
+    assert(cached.cacheHit, 'returning frame should use the bounded cache');
+    assert.deepEqual(cached.sample.find(row => row[2] === fileId), [0, 6.9, fileId]);
+    console.log('Trajectory Worker: mixed newline index, reordered 64-bit IDs, hidden/absent, obsolete seek and cache verified.');
+    const file = join(root, 'trajectory.extxyz');
+    await writeFile(file, frames.join(''));
+    await choose(file, '#trajectory-file');
+    const ready = frame => state('trajectoryState') + ' === "ready" && ' + state('trajectoryFrame') + ' === "' + frame + '"';
+    await poll(ready(0) + ' && !document.querySelector("#trajectory-slider").disabled');
+    const coords = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height}})()');
+    const height = 1.1 / Math.min(coords.w / coords.h, 1);
+    const width = height * coords.w / coords.h;
+    const px = coords.x + Math.cos(-0.42) * 0.9 * coords.w / (2 * width);
+    const py = coords.y - Math.sin(0.32) * Math.sin(-0.42) * 0.9 * coords.h / (2 * height);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x:px, y:py, button:'left', clickCount:1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x:px, y:py, button:'left', clickCount:1 });
+    await poll('document.querySelector("#selection").textContent.includes("9007199254740993")');
+    await js('document.querySelector("#trajectory-play").click()');
+    await poll(ready(2));
+    await poll('document.querySelector("#selection").textContent.includes("此 ID 不在当前帧")');
+    const input = frame => js('(()=>{const slider=document.querySelector("#trajectory-slider");slider.value=' + frame +
+      ';slider.dispatchEvent(new Event("input",{bubbles:true}));return true})()');
+    await input(1);
+    await poll(ready(1));
+    await poll('document.querySelector("#selection").textContent.includes("9007199254740993") && document.querySelector("#selection").textContent.includes("6.9000")');
+    const plain = join(root, 'trajectory.xyz');
+    await writeFile(plain, '1\nfirst\nH 0 0 0\n1\nsecond\nHe 0 0 0');
+    await choose(plain, '#trajectory-file');
+    await poll(ready(0) + ' && !document.querySelector("#trajectory-slider").disabled');
+    const center = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...center, button:'left', clickCount:1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...center, button:'left', clickCount:1 });
+    await poll('document.querySelector("#selection").textContent.includes(" · H · ")');
+    await input(1);
+    await poll(ready(1));
+    await poll('document.querySelector("#selection").textContent === "未选中原子"');
+    console.log('Trajectory UI: real local file picker, play, back seek and safe no-ID selection verified.');
   }
 
   const single = join(root, 'exact-one.xyz');
