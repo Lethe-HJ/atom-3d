@@ -96,3 +96,32 @@ The resulting XYZ is 254,992,270 bytes, SHA-256
 `c77ab5e122a20e1a307e41b23313258ffd8f74eb0fb580085529b0efc85c294f`.
 It preserves the coordinate text (Å). The original 816 Å box and simulation site
 IDs stay in the source dump; XYZ pick ordinals are not the original site IDs.
+
+### Frozen baseline for the layered refactor
+
+See [the acceptance plan](../../docs/LAYERED-REFACTOR-PLAN.md). The browser
+suite supports independent flags for trajectory, bonds, plain and extended
+XYZ, static samples and charge density. Combine those flags for correctness
+checks; keep the performance runs isolated by scenario. Use Node 24 and the
+same Chrome, builds and inputs for the before/after runs.
+
+```sh
+node --test rust-viewer/benchmarks/baseline_metrics.test.mjs
+ATOM3D_TEST_URL=https://example.org/atom-3d/versions/pinned/ \
+ATOM3D_SOURCE_SHA=FULL_VIEWER_SOURCE_SHA ATOM3D_ARTIFACT_SHA=WASM_SHA256 \
+sh rust-viewer/benchmarks/run_refactor_baseline.sh /tmp/atom3d-baseline \
+  /tmp/au.xyz /tmp/exact10m.xyz /tmp/CHGCAR /tmp/cambridge-prepared.extxyz
+```
+
+Use a new output directory. The runner starts five clean Chrome profiles per
+scenario, verifies data hashes and records raw frame intervals and sampled
+Chrome process-tree RSS. It opens a foreground Chrome test window temporarily;
+do not use another app during a measured segment. These are fresh-profile
+repeats, not a controlled cold filesystem cache or a warm same-process run.
+Per-run measurements report rAF and application milestones, not physical
+presentation or GPU time. The first-pick metric includes CDP polling and
+scripted selection after import, so it is not a lower bound on when the user
+could first click successfully. The visual run saves six angles for each
+sample entry and checks a density visibility toggle; manually review the
+angles for crystal boundaries and grazing transparency. Do not commit the
+large inputs or overwrite a frozen result in place.

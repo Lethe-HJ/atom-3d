@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { macEnvironment, startRssSampler } from './baseline_metrics.mjs';
 
 const executable = process.argv[2];
 assert(executable, 'Supply a Chrome or Chrome for Testing headless binary.');
@@ -25,7 +26,14 @@ const native = process.env.ATOM3D_NATIVE_CHROME === '1';
 const headed = native && process.env.ATOM3D_HEADED === '1';
 const server = remoteUrl ? null : spawn('python3', ['-u', '-c', serverCode],
   { cwd: fileURLToPath(new URL('../dist/', import.meta.url)), stdio: ['ignore', 'pipe', 'ignore'] });
-let chrome, socket;
+const baselineOutput = process.env.ATOM3D_BASELINE_RESULT;
+if (baselineOutput) {
+  assert(headed && process.platform === 'darwin', 'Baseline requires foreground native Chrome on macOS.');
+  assert(process.env.ATOM3D_SOURCE_SHA && process.env.ATOM3D_ARTIFACT_SHA && process.env.ATOM3D_FIXTURE_SHA);
+}
+let chrome, socket, stopRss, densityVisual = null, trajectoryBenchmark = null;
+const densityTimings = [];
+const processRss = {};
 const services = [];
 try {
   const [port] = server ? await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => {
@@ -102,8 +110,22 @@ try {
   const state = key => canvas + '.dataset.' + key;
   const metrics = () => js('({...'+ canvas + '.dataset})');
 
+  await send('Page.enable');
+  if (headed) {
+    await send('Page.bringToFront');
+    await send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:1,mobile:false});
+    await poll('document.visibilityState === "visible" && document.hasFocus()');
+  }
   await send('Runtime.enable');
   await send('Network.enable');
+  const beginRss = () => { if (baselineOutput) stopRss = startRssSampler(chrome.pid); };
+  const finishRss = async name => {
+    if (stopRss) {
+      processRss[name] = await stopRss();
+      assert(processRss[name].samples.length, 'no Chrome RSS samples');
+      stopRss = undefined;
+    }
+  };
   const realTrajectory = process.env.ATOM3D_REAL_TRAJECTORY;
   let probeSource;
   if (realTrajectory) {
@@ -194,6 +216,7 @@ try {
   console.log(JSON.stringify({ adapter, mode: headed ? 'foreground candidate' : 'headless' }));
 
   if (realTrajectory) {
+    beginRss();
     const expected = Number(process.env.ATOM3D_TRAJECTORY_FRAMES || 201);
     const original = process.env.ATOM3D_ORIGINAL_TRAJECTORY;
     if (original) {
@@ -270,8 +293,7 @@ try {
     await choose(resolve(realTrajectory), '#trajectory-file');
     await poll('trajectoryProbe.ready.length');
     const afterReopen = rss();
-    console.log(JSON.stringify({
-      trajectoryBenchmark: {frames:expected, firstReadyMs:initial.ready.now-initial.open,
+    trajectoryBenchmark = {frames:expected, firstReadyMs:initial.ready.now-initial.open,
         indexCompleteMs:initial.index.now-initial.open,
         cacheHitToReadyMs:quantile(hits.map(x=>x.now-x.started)),
         cacheMissToReadyMs:quantile(misses.map(x=>x.now-x.started)),
@@ -280,13 +302,16 @@ try {
         wasmHighWaterMiB: Math.max(...[initial.ready,...hits,...misses,...churn].map(x=>x.wasmBytes))/1048576,
         wasmChurnMiB:churn.filter((_,i)=>i%20===19).map(x=>x.wasmBytes/1048576),
         processTreeRssMiB:whole.map(x=>Math.round(x/1024)),
-        afterCloseRssMiB:Math.round(afterClose/1024),afterReopenRssMiB:Math.round(afterReopen/1024)},
+        afterCloseRssMiB:Math.round(afterClose/1024),afterReopenRssMiB:Math.round(afterReopen/1024)};
+    console.log(JSON.stringify({trajectoryBenchmark,
       caveat:'ready means the canvas sample is installed, not physical presentation; RSS summed across isolated Chrome tree includes shared pages.'
     },null,2));
+    await finishRss('trajectory');
   }
 
   let periodic = null;
   if (process.env.ATOM3D_PERIODIC === '1') {
+    beginRss();
     // Skewed synthetic cell in a real isolated Worker, then exercise the public
     // buttons and exact pointer picking with the independently loaded source data.
     const skew = await js(`new Promise((resolve, reject) => {
@@ -364,13 +389,14 @@ try {
     }
     const before = Number((await metrics()).snapshotSequence);
     const cadence = await js('new Promise(resolve=>{const ds=[];let last=0;let n=0;const c=' + canvas +
-      ';const step=t=>{if(last && n>=30)ds.push(t-last);last=t;c.dispatchEvent(new KeyboardEvent("keydown",{key:n%120<60?"ArrowRight":"ArrowLeft",bubbles:true}));if(++n<210){requestAnimationFrame(step)}else{ds.sort((a,b)=>a-b);resolve({frames:ds.length,p50:ds[Math.floor(ds.length/2)],p95:ds[Math.ceil(ds.length*.95)-1],max:ds.at(-1),canvas:[c.width,c.height],dpr:devicePixelRatio,visibility:document.visibilityState})}};requestAnimationFrame(step)})');
+      ';const step=t=>{if(last && n>=30)ds.push(t-last);last=t;c.dispatchEvent(new KeyboardEvent("keydown",{key:n%120<60?"ArrowRight":"ArrowLeft",bubbles:true}));if(++n<210){requestAnimationFrame(step)}else{const sorted=[...ds].sort((a,b)=>a-b);resolve({frames:ds.length,rawIntervalsMs:ds,p50:sorted[Math.floor(ds.length/2)],p95:sorted[Math.ceil(ds.length*.95)-1],max:sorted.at(-1),canvas:[c.width,c.height],dpr:devicePixelRatio,visibility:document.visibilityState,focused:document.hasFocus()})}};requestAnimationFrame(step)})');
     const snapshots = Number((await metrics()).snapshotSequence) - before;
     assert(snapshots > 8, 'camera movement did not refresh Worker samples');
     periodic = { skew: '12 coordinates checked in WASM Worker', results, cadence, snapshots };
     await js('document.querySelector("#reset").click()');
     await poll(state('snapshotSequence') + ' > ' + (before + snapshots));
     if (native) await js(canvas + '.removeAttribute("style")');
+    await finishRss('periodic');
   }
 
   if (process.env.ATOM3D_TRAJECTORY === '1') {
@@ -913,7 +939,8 @@ try {
 
   if (process.env.ATOM3D_DENSITY_FILE || process.env.ATOM3D_DENSITY_SAMPLE === '1') {
     const is = name => canvas+'.dataset.density'+name;
-    const density = async () => {
+    const density = async label => {
+      beginRss();
       await poll(is('State')+' === "ready" && '+is('Grid')+' === "60x60x60"',90000);
       const start=await metrics();
       assert.equal(start.densityIntegral, '8.000000');
@@ -931,6 +958,29 @@ try {
         const clip=await js('(()=>{const r='+canvas+'.getBoundingClientRect(); return {x:Math.ceil(r.left),y:Math.ceil(r.top),width:Math.floor(r.width)-2,height:Math.floor(r.height)-2,scale:1}})()');
         return Buffer.from((await send('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:true})).data,'base64');
       };
+      if (process.env.ATOM3D_DENSITY_PIXELS) {
+        await js(`(()=>{const x=document.querySelector('#density-opacity');x.value='58';x.dispatchEvent(new Event('input'));})()`);
+        await js(`(()=>{const el=document.querySelector('#density-iso');el.value=.2;el.dispatchEvent(new Event('change'));})()`);
+        await poll(is('State')+' === "ready" && Number('+is('Iso')+') === 0.2');
+        const rect=await js('(()=>{const r='+canvas+'.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+        await send('Input.dispatchMouseEvent',{type:'mouseWheel',...rect,deltaX:0,deltaY:-220});
+        let last;
+        for(const [angle,[dx,dy]] of [[0,0],[117,52],[-42,86],[92,-105],[-114,34],[59,-48]].entries()){
+          const {x,y}=rect;
+          if(angle){
+            await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,x,y});
+            await send('Input.dispatchMouseEvent',{type:'mouseMoved',button:'left',buttons:1,x:x+dx,y:y+dy});
+            await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x:x+dx,y:y+dy});
+          }
+          const pic=await capture();
+          if(last) assert.notDeepEqual(last,pic,'rotation did not change density pixels');
+          await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,label+'-angle-'+angle+'.png'),pic);
+          last=pic;
+        }
+        densityVisual = {angles:6,isovalue:0.2,opacity:58};
+        await js(`(()=>{const el=document.querySelector('#density-iso');el.value=.38;el.dispatchEvent(new Event('change'));})()`);
+        await poll(is('State')+' === "ready" && Number('+is('Iso')+') === 0.38');
+      }
       await js(`(()=>{const x=document.querySelector('#density-opacity');x.value='100';x.dispatchEvent(new Event('input'));})()`);
       const surface=await capture();
       await js(`document.querySelector('#density-visible').click()`);
@@ -938,22 +988,25 @@ try {
       assert.equal((await metrics()).densityTriangles,second.densityTriangles);
       const hidden=await capture();
       if (surface && hidden) {
-        await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,'density.png'),surface);
-        await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,'hidden.png'),hidden);
+        await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,label+'-density.png'),surface);
+        await writeFile(join(process.env.ATOM3D_DENSITY_PIXELS,label+'-hidden.png'),hidden);
         assert.notDeepEqual(surface,hidden,'density visibility did not change canvas pixels');
       }
       await js(`document.querySelector('#density-visible').click()`);
-      console.log(JSON.stringify({density:{grid:start.densityGrid,integral:start.densityIntegral,
-        baseline:{iso:0.2,triangles:+start.densityTriangles,ms:+start.densityMs},
-        final:{iso:.38,triangles:+second.densityTriangles,ms:+second.densityMs},pixels:!!surface}}));
+      const measured={label,grid:start.densityGrid,integral:start.densityIntegral,
+        baseline:{iso:0.2,triangles:+start.densityTriangles,ms:+start.densityMs,uploadMs:+start.densityUploadMs},
+        final:{iso:.38,triangles:+second.densityTriangles,ms:+second.densityMs,uploadMs:+second.densityUploadMs},pixels:!!surface};
+      densityTimings.push(measured);
+      console.log(JSON.stringify({density:measured}));
+      await finishRss('density-'+label);
     };
     if (process.env.ATOM3D_DENSITY_FILE) {
       await choose(resolve(process.env.ATOM3D_DENSITY_FILE),'#density-file');
-      await density();
+      await density('local');
     }
     if (process.env.ATOM3D_DENSITY_SAMPLE === '1') {
       await js(`document.querySelector('#density-sample').click()`);
-      await density();
+      await density('static');
     }
     const analytic = await js(`new Promise((ok,bad)=>{
       const worker=new Worker('./density-worker.js',{type:'module'});
@@ -1012,6 +1065,8 @@ try {
     await sleep(250);
     assert.equal((await metrics()).importParsed, '1', 'canceled import sent a stale result');
 
+    beginRss();
+    const fileSelectionAt = performance.now();
     await choose(fullFile);
     await poll(state('importState') + ' === "reading" && ' + state('importFirstPreviewMs'), 60000);
     await poll(state('importState') + ' === "complete" && ' + state('importParsed') + ' === ' + JSON.stringify(expectedRows), Number(process.env.ATOM3D_TIMEOUT_MS || 180000));
@@ -1032,6 +1087,7 @@ try {
       }
       if (picked) break;
     }
+    const firstVerifiedCandidateMs = performance.now() - fileSelectionAt;
     assert(picked, 'no visible atom picked on the 10M fixture');
     let physical = 0, reference;
     const lines = createInterface({ input: createReadStream(fullFile), crlfDelay: Infinity });
@@ -1042,16 +1098,19 @@ try {
     assert.equal(picked[2], reference[0]);
     for (const [i, n] of picked[3].split(',').map(Number).entries())
       assert(Math.abs(n - Number(reference[i+1])) <= 0.000051, 'picked original coordinate differs');
-    full = { ...await metrics(), verifiedSourceRow: Number(picked[1]) };
+    full = { ...await metrics(), verifiedSourceRow: Number(picked[1]), fileChooserToFirstSuccessfulScriptedPickMs:firstVerifiedCandidateMs };
     if (native) {
       await js('(()=>{const c=' + canvas + ';c.style.cssText="position:fixed;left:0;top:0;width:1920px;height:1080px";return true})()');
       await poll(canvas + '.width === 1920 && ' + canvas + '.height === 1080');
       cadence = await js('new Promise(resolve=>{const ds=[];let last=0;let n=0;const c=' + canvas +
-        ';const step=t=>{if(last && n>=30)ds.push(t-last);last=t;c.dispatchEvent(new KeyboardEvent("keydown",{key:n%120<60?"ArrowRight":"ArrowLeft",bubbles:true}));if(++n<210){requestAnimationFrame(step)}else{ds.sort((a,b)=>a-b);resolve({frames:ds.length,p50:ds[Math.floor(ds.length/2)],p95:ds[Math.ceil(ds.length*.95)-1],max:ds.at(-1),canvas:[c.width,c.height],dpr:devicePixelRatio,visibility:document.visibilityState})}};requestAnimationFrame(step)})');
+        ';const step=t=>{if(last && n>=30)ds.push(t-last);last=t;c.dispatchEvent(new KeyboardEvent("keydown",{key:n%120<60?"ArrowRight":"ArrowLeft",bubbles:true}));if(++n<210){requestAnimationFrame(step)}else{const sorted=[...ds].sort((a,b)=>a-b);resolve({frames:ds.length,rawIntervalsMs:ds,p50:sorted[Math.floor(ds.length/2)],p95:sorted[Math.ceil(ds.length*.95)-1],max:sorted.at(-1),canvas:[c.width,c.height],dpr:devicePixelRatio,visibility:document.visibilityState,focused:document.hasFocus()})}};requestAnimationFrame(step)})');
     }
 
   }
+  await finishRss('file');
+  let bondScale = null;
   if (fullFile && process.env.ATOM3D_BOND_SCALE === '1') {
+    beginRss();
     const before=await metrics();
     assert.equal(before.importState,'complete');
     await js('document.querySelector("#bond-mode").value="coordination";document.querySelector("#bond-mode").dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#bonds").click()');
@@ -1063,23 +1122,41 @@ try {
     const count=+after.bondCount, bytes=+after.bondInstanceBytes;
     assert.equal(bytes,count*8);
     assert(count<=49152 && +after.importDrawn<=24576);
-    console.log(JSON.stringify({bondScale:{actualRows:Number(expectedRows),sample:+after.importDrawn,
+    bondScale = {actualRows:Number(expectedRows),sample:+after.importDrawn,
         coldBonds:+first.bondCount,coldChecks:+first.bondCandidates,coldWorkerMs:+first.bondMs,
         lastBonds:count,lastChecks:+after.bondCandidates,lastWorkerMs:+after.bondMs,
         instanceBytes:bytes,viewPackets:+after.snapshotPayloads,reused:+after.snapshotReused,
-        truncated:after.bondTruncated==='1'}}));
+        truncated:after.bondTruncated==='1'};
+    console.log(JSON.stringify({bondScale}));
+    await finishRss('bond');
     await js('document.querySelector("#bonds").click()');
   }
   await js('document.querySelector("#demo").click()');
   await poll('document.querySelector("#structure").textContent.includes("LiFePO")');
   assert.equal(unexpected.length, 0, unexpected.join('\n'));
   assert(services.every(x => x.startsWith(origin + '/')), 'unexpected off-origin request');
+  if (baselineOutput) {
+    for (const m of [cadence,periodic?.cadence].filter(Boolean)){
+      assert.deepEqual(m.canvas,[1920,1080]);
+      assert.equal(m.dpr,1);
+      assert.equal(m.visibility,'visible');
+      assert.equal(m.focused,true,'foreground Chrome lost focus');
+      assert.equal(m.rawIntervalsMs.length,180);
+    }
+    await writeFile(resolve(baselineOutput),JSON.stringify({
+      schema:1,source:process.env.ATOM3D_SOURCE_SHA,artifact:process.env.ATOM3D_ARTIFACT_SHA,
+      fixture:process.env.ATOM3D_FIXTURE_SHA,environment:macEnvironment(),chrome:await send('Browser.getVersion'),
+      timestamp:new Date().toISOString(),adapter,full,cadence,periodic,bondScale,trajectoryBenchmark,densityTimings,densityVisual,processRss,
+      methodology:'rAF not presentation; process-tree RSS sums shared pages and is sampled, not exact high water; fresh browser profile, filesystem cache uncontrolled',
+    },null,2)+'\n',{flag:'wx'});
+  }
   console.log(JSON.stringify({
     smoke: 'LiFePO4 + file picker + exact source pick + malformed rollback' + (full ? ' + cancel + ' + expectedRows + ' rows' : ''),
     full, cadence, periodic, adapter,
     caveat: native ? 'rAF pacing, not physical presentation or GPU time' : 'Headless SwiftShader; no M5 performance claim',
   }, null, 2));
 } finally {
+  if (stopRss) await stopRss();
   socket?.close();
   if (chrome?.exitCode == null) chrome?.kill('SIGKILL');
   if (server && server.exitCode == null) server.kill();

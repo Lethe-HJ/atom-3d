@@ -185,6 +185,31 @@ mod tests {
         assert_eq!(view.pick(&points, 2.0, Vec2::ONE), None);
     }
     #[test]
+    fn picks_the_front_sphere_surface_not_the_nearest_center() {
+        let mut view = View {
+            yaw: 0.0,
+            pitch: 0.0,
+            half_height: 1.0,
+            pan: Vec2::ZERO,
+        };
+        let points = [Vec3::new(0.195, 0.0, 0.1), Vec3::new(0.0, 0.0, 0.08)];
+        assert_eq!(
+            view.pick_with_radius(&points, 2.0, Vec2::ZERO, 0.2),
+            Some(1)
+        );
+        view.yaw = std::f32::consts::PI;
+        assert_eq!(
+            view.pick_with_radius(&points, 2.0, Vec2::ZERO, 0.2),
+            Some(1)
+        );
+        assert_eq!(
+            view.pick_with_radius(&points, 2.0, Vec2::ZERO, 0.05),
+            Some(1)
+        );
+        assert_eq!(view.pick_with_radius(&points, 2.0, Vec2::Y, 0.2), None);
+    }
+
+    #[test]
     fn panning_moves_the_drawn_point_and_its_exact_pick_together() {
         let mut view = View {
             yaw: 0.0,
