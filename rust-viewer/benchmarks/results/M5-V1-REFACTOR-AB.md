@@ -6,10 +6,10 @@
 
 ## 条件与验收
 
-- Apple M5 / 32 GB、macOS 26.6.2、Google Chrome 159.0.8154.59 原生 Metal-3；自动化全程无窗口，单进程批次串行，不激活用户窗口。
-- 基线是冻结的 [B1 源码 b7d690c6](https://github.com/Lethe-HJ/atom-3d/commit/b7d690c60628cc272f40a2e72890909a9e16888c)，候选是 [R4 源码 58b9d572](https://github.com/Lethe-HJ/atom-3d/commit/58b9d572f7cec0ebd56925cc1838fca870f7d550)。旧预览的关键资源下载后和既存副本逐个对照，新预览取自 GitHub 固定产物。旧、新 WASM SHA-256 分别为 `0178d9ea85e8139bc65b38e3184b02220dc1fd777d20f0942fa04d26fd58894e` / `ef2b3231eb2c4753cd8e796463a1e42896e283b7232fbc2a3ae7b4c48b391f8f`。
+- Apple M5 / 32 GB、macOS 26.6.2、Google Chrome 159.0.8154.59 原生 Metal-3；自动化全程无窗口，浏览器会话逐个串行，不激活用户窗口。
+- 基线是冻结的 [B1 源码 b7d690c6](https://github.com/Lethe-HJ/atom-3d/commit/b7d690c60628cc272f40a2e72890909a9e16888c)，候选是 [R4 源码 58b9d572](https://github.com/Lethe-HJ/atom-3d/commit/58b9d572f7cec0ebd56925cc1838fca870f7d550)。旧预览的 HTML、CSS、WASM、绑定、三个 Worker、样本读取与快照缓存脚本均从公网旧入口下载后与本机副本逐字节对照。新预览来自 [GitHub 固定产物](https://github.com/Lethe-HJ/atom-3d/tree/167eba6c8bf8f3cd4a1bf0388bca8a9f5ef48470/deploy/r4-bond-feature-package)，ZIP SHA-256 为 `311462b0c2a69146fad858cd6b96e5ec28448b5d9ccc4277f77451a16866744a`，解包后校验发布清单。旧、新 WASM SHA-256 分别为 `0178d9ea85e8139bc65b38e3184b02220dc1fd777d20f0942fa04d26fd58894e` / `ef2b3231eb2c4753cd8e796463a1e42896e283b7232fbc2a3ae7b4c48b391f8f`。
 - 两份构建在本机 loopback 的两个路径使用同一缓存策略、同一测试脚本、同一输入 SHA、同一科学坐标与显示预算。五类场景各做 5 组交错 A/B，共 50 次独立新 Chrome 配置；另有 5 个两端功能及候选新增项的测试会话。固定相机路径为 1920×1080、DPR 1。
-- 按键路径的 rAF 仅是浏览器回调节奏，不是显示器实帧、HUD 绘制频率或 GPU 时间。RSS 是采样到的 Chrome 进程树 RSS 加总，可能重复计入共享页，不等于驱动显存；未测物理呈现、GPU 时间和实际显存。系统文件缓存未重置，和冻结批次的绝对墙钟时间及 RSS 不直接算收益。
+- 固定旋转由脚本按键驱动，rAF 仅是浏览器回调节奏，不是显示器实帧、HUD 绘制频率或 GPU 时间。大文件拾取脚本等待完整导入后才验证可见原子，不测渐进预览中最早可点时刻；也没有测鼠标拖动到下一帧的延迟。RSS 是采样到的 Chrome 进程树 RSS 加总，可能重复计入共享页，不等于驱动显存；未测物理呈现、GPU 时间和实际显存。系统文件缓存未重置，和冻结批次的绝对墙钟时间及 RSS 不直接算收益。
 
 ## 性能明细
 
