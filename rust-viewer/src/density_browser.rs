@@ -7,7 +7,7 @@ const FILE_LIMIT: f64 = 128. * 1024. * 1024.;
 
 struct DensityJob {
     name: String,
-    worker: Import,
+    worker: WorkerEndpoint,
     volume: Option<DensityMeta>,
     next_seq: u32,
     running: Option<(u32, f32)>,
@@ -131,7 +131,7 @@ fn request_surface(app: &mut App) -> Result<(), JsValue> {
     set_field(&req, "seq", token.into())?;
     set_field(&req, "iso", f64::from(job.wanted).into())?;
     set_field(&req, "frame", Float64Array::from(frame.as_slice()).into())?;
-    job.worker.worker.post_message(&req)?;
+    job.worker.send(&req)?;
     job.next_seq = token;
     job.running = Some((token, job.wanted));
     set_state(app, "computing");
@@ -372,44 +372,34 @@ fn open(state: &State, name: String, file: Option<web_sys::File>) -> Result<(), 
         app.density.status("正在读取并解析 CHGCAR…");
         app.current_job
     };
-    let options = WorkerOptions::new();
-    options.set_type(WorkerType::Module);
-    let worker = Worker::new_with_options("./density-worker.js", &options)?;
     let weak = Rc::downgrade(state);
-    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-        let Some(state) = weak.upgrade() else {
-            return;
-        };
-        let mut app = state.borrow_mut();
-        if app.current_job != job || app.density.job.is_none() {
-            return;
-        }
-        if let Err(error) = message(&mut app, event.data()) {
-            fail_open(&mut app, &error);
-        }
-        drop(app);
-        schedule(&state);
-    });
-    let weak = Rc::downgrade(state);
-    let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
-        let Some(state) = weak.upgrade() else {
-            return;
-        };
-        let mut app = state.borrow_mut();
-        if app.current_job == job && app.density.job.is_some() {
-            fail_open(
-                &mut app,
-                &format!("电荷密度 Worker 错误：{}", event.message()),
-            );
-        }
-    });
-    worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-    worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-    let owner = Import {
-        worker,
-        _message: on_message,
-        _error: on_error,
-    };
+    let error_owner = Rc::downgrade(state);
+    let owner = WorkerEndpoint::launch(
+        WorkerProgram::Density,
+        move |data| {
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            let mut app = state.borrow_mut();
+            if app.current_job != job || app.density.job.is_none() {
+                return;
+            }
+            if let Err(error) = message(&mut app, data) {
+                fail_open(&mut app, &error);
+            }
+            drop(app);
+            schedule(&state);
+        },
+        move |error| {
+            let Some(state) = error_owner.upgrade() else {
+                return;
+            };
+            let mut app = state.borrow_mut();
+            if app.current_job == job && app.density.job.is_some() {
+                fail_open(&mut app, &format!("电荷密度 Worker 错误：{error}"));
+            }
+        },
+    )?;
     let request = Object::new();
     set_field(&request, "kind", "open".into())?;
     if let Some(file) = file {
@@ -417,7 +407,7 @@ fn open(state: &State, name: String, file: Option<web_sys::File>) -> Result<(), 
     } else {
         set_field(&request, "sample", true.into())?;
     }
-    owner.worker.post_message(&request)?;
+    owner.send(&request)?;
     state.borrow_mut().density.job = Some(DensityJob {
         name,
         worker: owner,

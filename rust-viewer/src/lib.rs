@@ -27,7 +27,10 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 mod gpu;
 
-#[cfg(any(target_arch = "wasm32", test))]
-mod frame_rate;
 #[cfg(target_arch = "wasm32")]
 mod fps_browser;
+#[cfg(any(target_arch = "wasm32", test))]
+mod frame_rate;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod runtime;

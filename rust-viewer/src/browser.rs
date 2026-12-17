@@ -6,15 +6,15 @@ use std::{
 };
 use wasm_bindgen::{prelude::*, JsCast};
 use web_sys::{
-    Blob, Document, Element, ErrorEvent, Event, HtmlAnchorElement, HtmlCanvasElement,
-    HtmlInputElement, KeyboardEvent, MessageEvent, PointerEvent, ResizeObserver, Url, WheelEvent,
-    Window, Worker, WorkerOptions, WorkerType,
+    Blob, Document, Element, Event, HtmlAnchorElement, HtmlCanvasElement, HtmlInputElement,
+    KeyboardEvent, PointerEvent, ResizeObserver, Url, WheelEvent, Window,
 };
 
 use crate::{
     fps_browser::FpsHud,
     gpu::Gpu,
     periodic::ReplicaGrid,
+    runtime::{WorkerEndpoint, WorkerProgram},
     stream_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
     structure::{parse_crystal_json, Structure},
     view::{cell_corners, cell_lines, DisplayModel, View, ATOM_RADIUS},
@@ -26,20 +26,6 @@ type State = Rc<RefCell<App>>;
 #[path = "density_browser.rs"]
 mod density_browser;
 use density_browser::DensityPanel;
-
-struct Import {
-    worker: Worker,
-    _message: Closure<dyn FnMut(MessageEvent)>,
-    _error: Closure<dyn FnMut(ErrorEvent)>,
-}
-
-impl Drop for Import {
-    fn drop(&mut self) {
-        self.worker.set_onmessage(None);
-        self.worker.set_onerror(None);
-        self.worker.terminate();
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -348,7 +334,7 @@ struct App {
     drag: Option<Drag>,
     pending: bool,
     current_job: u32,
-    import: Option<Import>,
+    import: Option<WorkerEndpoint>,
     trajectory: Option<Trajectory>,
     timeline: Element,
     slider: HtmlInputElement,
@@ -454,7 +440,7 @@ impl App {
             .import
             .as_ref()
             .ok_or_else(|| JsValue::from_str("结构 Worker 不可用。"))?;
-        worker.worker.post_message(&request)?;
+        worker.send(&request)?;
         self.editor.pending = true;
         self.editor.status(if command == "export-xyz" {
             "正在编码下载…"
@@ -542,7 +528,7 @@ impl App {
         set_field(&message, "kind", "seek".into())?;
         set_field(&message, "generation", generation.into())?;
         set_field(&message, "frame", frame.into())?;
-        worker.worker.post_message(&message)?;
+        worker.send(&message)?;
         t.generation = generation;
         t.requested = frame;
         t.loading = true;
@@ -1003,7 +989,7 @@ impl App {
         } else {
             set_field(&request, "seq", load.sequence.into())?;
         }
-        import.worker.post_message(&request)?;
+        import.send(&request)?;
         load.dirty = false;
         load.in_flight = Some((load.sequence, load.frame_epoch));
         Ok(())
@@ -1614,63 +1600,48 @@ fn start_worker(state: &State, request: &Object, filename: String, periodic: Opt
 
 fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValue> {
     let trajectory = state.borrow().trajectory.is_some();
-    let options = WorkerOptions::new();
-    options.set_type(WorkerType::Module);
-    let worker = match Worker::new_with_options(
-        if trajectory {
-            "./trajectory-worker.js"
-        } else {
-            "./xyz-worker.js"
-        },
-        &options,
-    ) {
-        Ok(worker) => worker,
-        Err(_) => {
-            return Err(JsValue::from_str("无法启动本地结构 Worker。"));
-        }
+    let program = if trajectory {
+        WorkerProgram::Trajectory
+    } else {
+        WorkerProgram::Structure
     };
-    let weak: Weak<RefCell<App>> = Rc::downgrade(&state);
-    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-        let Some(state) = weak.upgrade() else {
-            return;
-        };
-        let mut app = state.borrow_mut();
-        if app.current_job != job || app.progressive.is_none() {
-            return;
-        }
-        let result = if trajectory {
-            trajectory_update(&mut app, &event.data())
-        } else {
-            import_update(&mut app, &event.data())
-        };
-        if let Err(error) = result {
-            app.fail_import(&error);
-        }
-        drop(app);
-        schedule(&state);
-    });
-    let weak = Rc::downgrade(&state);
-    let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
-        if let Some(state) = weak.upgrade() {
+    let weak: Weak<RefCell<App>> = Rc::downgrade(state);
+    let error_owner = Rc::downgrade(state);
+    let worker = WorkerEndpoint::launch(
+        program,
+        move |message| {
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
             let mut app = state.borrow_mut();
-            if app.current_job == job {
-                app.fail_import(&format!("结构 Worker 错误：{}", event.message()));
-                drop(app);
-                schedule(&state);
+            if app.current_job != job || app.progressive.is_none() {
+                return;
             }
-        }
-    });
-    worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-    worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-    if let Err(error) = worker.post_message(request) {
-        worker.terminate();
-        return Err(error);
-    }
-    state.borrow_mut().import = Some(Import {
-        worker,
-        _message: on_message,
-        _error: on_error,
-    });
+            let result = if trajectory {
+                trajectory_update(&mut app, &message)
+            } else {
+                import_update(&mut app, &message)
+            };
+            if let Err(error) = result {
+                app.fail_import(&error);
+            }
+            drop(app);
+            schedule(&state);
+        },
+        move |error| {
+            if let Some(state) = error_owner.upgrade() {
+                let mut app = state.borrow_mut();
+                if app.current_job == job {
+                    app.fail_import(&format!("结构 Worker 错误：{error}"));
+                    drop(app);
+                    schedule(&state);
+                }
+            }
+        },
+    )
+    .map_err(|_| JsValue::from_str("无法启动本地结构 Worker。"))?;
+    worker.send(request)?;
+    state.borrow_mut().import = Some(worker);
     Ok(())
 }
 
@@ -1990,7 +1961,11 @@ pub async fn start() -> Result<(), JsValue> {
     let structure = parse_crystal_json(FIXTURE).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let display = DisplayModel::new(&structure);
     let fps_switch = required::<HtmlInputElement>(&document, "fps-switch")?;
-    let fps_hud = FpsHud::new(window.clone(), document.clone(), required(&document, "fps-hud")?);
+    let fps_hud = FpsHud::new(
+        window.clone(),
+        document.clone(),
+        required(&document, "fps-hud")?,
+    );
     let state = Rc::new(RefCell::new(App {
         window,
         canvas: canvas.clone(),
