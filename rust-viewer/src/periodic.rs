@@ -3,6 +3,9 @@ use crate::structure::{Element, Structure};
 use glam::DVec3;
 use std::fmt;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) const MAX_PERIODIC_ATOMS: u64 = 20_000_000;
+
 const MIN_RELATIVE_VOLUME: f64 = 1.0e-12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +72,25 @@ impl PeriodicCell {
 
     pub fn basis(&self) -> [DVec3; 3] {
         self.basis
+    }
+
+    /// Cell lengths (Å), interaxial angles α(b,c), β(c,a), γ(a,b) (degrees),
+    /// and unsigned volume (Å³). Work with scaled vectors for stable angles.
+    pub fn parameters(&self) -> Option<([f64; 3], [f64; 3], f64)> {
+        let [a, b, c] = std::array::from_fn(|i| divide(self.basis[i], self.scale[i]));
+        let lengths = [a, b, c].map(DVec3::length);
+        let angle = |u: DVec3, v: DVec3| u.cross(v).length().atan2(u.dot(v)).to_degrees();
+        let angles = [angle(b, c), angle(c, a), angle(a, b)];
+        let lengths = std::array::from_fn(|i| lengths[i] * self.scale[i]);
+        let volume = self.basis[0].dot(self.basis[1].cross(self.basis[2])).abs();
+        (lengths.iter().all(|v| v.is_finite()) && volume.is_finite() && volume > 0.0)
+            .then_some((lengths, angles, volume))
+    }
+
+    /// Cartesian basis of a displayed supercell, not a mutation of the source basis.
+    pub fn supercell_basis(&self, grid: ReplicaGrid) -> [DVec3; 3] {
+        let repeats = grid.repeats();
+        std::array::from_fn(|i| self.basis[i] * f64::from(repeats[i]))
     }
 
     /// Coordinates are not wrapped. Values outside [0,1) are kept as supplied.
@@ -282,6 +304,47 @@ impl<'a> PeriodicView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lattice_parameters_and_supercell_preserve_basis_conventions() {
+        let cell = PeriodicCell::new([
+            DVec3::new(2.0, 0.0, 0.0),
+            DVec3::new(1.0, 3.0, 0.0),
+            DVec3::new(-1.0, 1.0, 4.0),
+        ])
+        .unwrap();
+        let (lengths, angles, volume) = cell.parameters().unwrap();
+        for (actual, expected) in lengths
+            .into_iter()
+            .zip([2.0, 10.0_f64.sqrt(), 18.0_f64.sqrt()])
+        {
+            assert!((actual - expected).abs() < 1e-12);
+        }
+        for (actual, cosine) in angles.into_iter().zip([
+            2.0 / 180.0_f64.sqrt(),
+            -1.0 / 18.0_f64.sqrt(),
+            1.0 / 10.0_f64.sqrt(),
+        ]) {
+            assert!((actual - cosine.acos().to_degrees()).abs() < 1e-12);
+        }
+        assert_eq!(volume, 24.0);
+        let grid = ReplicaGrid::new([2, 3, 4]).unwrap();
+        let supercell = PeriodicCell::new(cell.supercell_basis(grid)).unwrap();
+        assert_eq!(supercell.parameters().unwrap().2, 576.0);
+        let image = [1, 2, 3];
+        let world = DVec3::new(1.0, 2.0, 2.0) + cell.translation(image).unwrap();
+        assert!(cell
+            .cartesian_to_fractional(world)
+            .unwrap()
+            .abs_diff_eq(DVec3::new(1.5, 2.5, 3.5), 1e-12));
+    }
+
+    #[test]
+    fn left_handed_basis_keeps_positive_cell_volume() {
+        let cell = PeriodicCell::new([DVec3::X, DVec3::Y, -DVec3::Z]).unwrap();
+        assert_eq!(cell.parameters(), Some(([1.0; 3], [90.0; 3], 1.0)));
+    }
+
     use crate::structure::{parse_crystal_json, parse_xyz};
 
     const EXAMPLE: &str = r#"{

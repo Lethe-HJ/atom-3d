@@ -423,9 +423,6 @@ pub struct PeriodicCrystal {
 }
 
 #[cfg(feature = "wasm-structure")]
-const MAX_PERIODIC_ATOMS: u64 = 20_000_000;
-
-#[cfg(feature = "wasm-structure")]
 #[wasm_bindgen]
 impl PeriodicCrystal {
     #[wasm_bindgen(constructor)]
@@ -433,10 +430,15 @@ impl PeriodicCrystal {
         Self::from_json(crate::FIXTURE, repeat, repeat, repeat)
     }
 
+    pub fn from_fixture(a: u32, b: u32, c: u32) -> Result<PeriodicCrystal, JsValue> {
+        Self::from_json(crate::FIXTURE, a, b, c)
+    }
+
     pub fn from_json(json: &str, a: u32, b: u32, c: u32) -> Result<PeriodicCrystal, JsValue> {
         let source = parse_crystal_json(json).map_err(js_error)?;
         let repeats = [a, b, c];
-        let model = PeriodicView::new(&source, repeats, MAX_PERIODIC_ATOMS).map_err(js_error)?;
+        let model = PeriodicView::new(&source, repeats, crate::periodic::MAX_PERIODIC_ATOMS)
+            .map_err(js_error)?;
         if !periodic_preview::full_bounds(&model).is_some_and(|b| b.iter().all(|x| x.is_finite())) {
             return Err(JsValue::from_str("周期结构范围无效。"));
         }
@@ -499,7 +501,12 @@ impl PeriodicCrystal {
 #[cfg(feature = "wasm-structure")]
 impl PeriodicCrystal {
     fn model(&self) -> PeriodicView<'_> {
-        PeriodicView::new(&self.source, self.repeats, MAX_PERIODIC_ATOMS).expect("validated cell")
+        PeriodicView::new(
+            &self.source,
+            self.repeats,
+            crate::periodic::MAX_PERIODIC_ATOMS,
+        )
+        .expect("validated cell")
     }
 }
 

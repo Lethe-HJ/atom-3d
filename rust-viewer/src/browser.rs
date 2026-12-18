@@ -14,7 +14,7 @@ use crate::{
     feature_registry::DocumentEvent,
     fps_browser::FpsHud,
     gpu::Gpu,
-    periodic::ReplicaGrid,
+    periodic::{PeriodicCell, ReplicaGrid},
     picking::{AtomIdentities, SceneStamp, SubmittedPickFrame},
     runtime::{WorkerEndpoint, WorkerProgram},
     snapshot_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
@@ -41,6 +41,9 @@ mod gesture_browser;
 use gesture_browser::CanvasGestures;
 #[path = "feature_browser.rs"]
 mod feature_browser;
+#[path = "lattice_browser.rs"]
+mod lattice_browser;
+use lattice_browser::{LatticeInfo, LatticePanel};
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -120,8 +123,16 @@ impl ExtendedInfo {
         })
     }
 
-    fn fit_bounds(&self, mut bounds: [f64; 6]) -> [f64; 6] {
-        if let Some(lattice) = self.lattice {
+    fn display_basis(&self, grid: Option<ReplicaGrid>) -> Option<[DVec3; 3]> {
+        let basis = self.lattice?;
+        match grid {
+            Some(grid) => Some(PeriodicCell::new(basis).ok()?.supercell_basis(grid)),
+            None => Some(basis),
+        }
+    }
+
+    fn fit_bounds(&self, mut bounds: [f64; 6], grid: Option<ReplicaGrid>) -> [f64; 6] {
+        if let Some(lattice) = self.display_basis(grid) {
             for corner in cell_corners(lattice) {
                 for i in 0..3 {
                     bounds[i] = bounds[i].min(corner[i]);
@@ -143,6 +154,7 @@ struct Backup {
     radius: f32,
     summary: Option<String>,
     picked: Option<usize>,
+    lattice: Option<LatticeInfo>,
 }
 
 #[derive(Clone, Copy)]
@@ -355,6 +367,8 @@ struct App {
     summary: Element,
     status: Element,
     details: Element,
+    lattice: Option<LatticeInfo>,
+    lattice_panel: LatticePanel,
     gpu: Gpu,
     pick_frame: Option<SubmittedPickFrame>,
     fps_hud: FpsHud,
@@ -578,6 +592,7 @@ impl App {
         t.loading = true;
         self.selected = None;
         self.selected_id = None;
+        self.sync_lattice();
         if let Some(load) = &mut self.progressive {
             load.in_flight = None;
             load.dirty = false;
@@ -639,7 +654,7 @@ impl App {
         self.display = display;
     }
 
-    fn replace_model(&mut self, name: &str, structure: Structure) {
+    fn replace_model(&mut self, name: &str, structure: Structure, pbc: Option<[bool; 3]>) {
         self.backup = None;
         self.editable_backup = None;
         self.bond_feature.policy.begin();
@@ -654,6 +669,11 @@ impl App {
         };
         self.summary
             .set_text_content(Some(&format!("{name} · {} 个原子{cell}", structure.len())));
+        self.lattice = structure.cell.map(|basis| LatticeInfo {
+            basis,
+            pbc,
+            grid: None,
+        });
         self.structure = structure;
         self.display = display;
         self.view = View::default();
@@ -678,6 +698,14 @@ impl App {
             explicit_ids: self.explicit_ids.as_deref(),
             periodic: self.periodic_identity,
         }
+    }
+
+    fn sync_lattice(&mut self) {
+        let point = self
+            .selected
+            .and_then(|i| self.structure.positions().get(i))
+            .copied();
+        self.lattice_panel.sync(self.lattice, point);
     }
 
     fn set_selection(&mut self, index: Option<usize>) {
@@ -724,6 +752,7 @@ impl App {
         } else {
             self.details.set_text_content(Some("未选中原子"));
         }
+        self.sync_lattice();
         self.sync_editor_selection(true);
     }
 
@@ -738,6 +767,7 @@ impl App {
             radius: self.radius,
             summary: self.summary.text_content(),
             picked: self.selected,
+            lattice: self.lattice,
         }
     }
 
@@ -749,7 +779,10 @@ impl App {
         self.cancel_canvas_gesture();
         let saved = if self.editor.available
             && self.trajectory.is_none()
-            && self.progressive.as_ref().is_some_and(|load| load.done && load.declared <= crate::EDIT_LIMIT)
+            && self
+                .progressive
+                .as_ref()
+                .is_some_and(|load| load.done && load.declared <= crate::EDIT_LIMIT)
             && self.import.is_some()
         {
             Some(EditableImportBackup {
@@ -822,6 +855,7 @@ impl App {
             self.source_ids = backup.ids;
             self.explicit_ids = backup.explicit_ids;
             self.periodic_identity = backup.periodic_identity;
+            self.lattice = backup.lattice;
             self.view = backup.view;
             self.radius = backup.radius;
             self.summary.set_text_content(backup.summary.as_deref());
@@ -1018,7 +1052,12 @@ impl App {
             self.canvas.set_height(height);
         }
         self.gpu.resize(width, height);
-        match self.gpu.draw(&self.view, self.selected, self.radius) {
+        match self.gpu.draw(
+            &self.view,
+            self.selected,
+            self.radius,
+            self.lattice_panel.show_cell(),
+        ) {
             Ok(true) => {
                 self.pick_frame = (!preview).then(|| {
                     SubmittedPickFrame::new(
@@ -1375,7 +1414,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                         load.bounds = Some(
                             load.extended_info
                                 .as_ref()
-                                .map_or(bounds, |info| info.fit_bounds(bounds)),
+                                .map_or(bounds, |info| info.fit_bounds(bounds, load.periodic)),
                         );
                         load.declared = count;
                         load.parsed = count;
@@ -1393,6 +1432,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                         // slots still belong to the preceding revision.
                         app.selected = None;
                         app.details.set_text_content(Some("正在更新选中原子…"));
+                        app.sync_lattice();
                         app.clear_bonds();
                         app.editor
                             .status(&format!("已更新 {changed} 个源原子，可以导出当前结构。"));
@@ -1472,7 +1512,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             }
             let metadata = Reflect::get(message, &"metadata".into()).map_err(|_| invalid())?;
             if !metadata.is_undefined() {
-                if load.extended_info.is_some() || load.periodic.is_some() {
+                if load.extended_info.is_some() {
                     return Err(invalid());
                 }
                 load.extended_info =
@@ -1485,7 +1525,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 let bounds = load
                     .extended_info
                     .as_ref()
-                    .map_or(bounds, |info| info.fit_bounds(bounds));
+                    .map_or(bounds, |info| info.fit_bounds(bounds, load.periodic));
                 load.bounds = Some(bounds);
                 if load.frame.is_none() {
                     load.frame = Some(Frame::from_bounds(bounds));
@@ -1570,7 +1610,17 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 &bytes.to_vec(),
                 load.extended_info.as_ref().is_some_and(|info| info.has_ids),
             )?;
-            sample.cell = load.extended_info.as_ref().and_then(|info| info.lattice);
+            sample.cell = load
+                .extended_info
+                .as_ref()
+                .and_then(|info| info.display_basis(load.periodic));
+            let lattice = load.extended_info.as_ref().and_then(|info| {
+                Some(LatticeInfo {
+                    basis: info.lattice?,
+                    pbc: info.pbc,
+                    grid: load.periodic,
+                })
+            });
             if !ids.iter().all(|id| *id < load.declared) {
                 return Err("XYZ Worker 返回无效的原子编号。".into());
             }
@@ -1595,6 +1645,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 .selected_id
                 .and_then(|id| ids.iter().position(|candidate| *candidate == id));
             app.structure = sample;
+            app.lattice = lattice;
             app.display = display;
             app.source_ids = Some(ids);
             app.explicit_ids = explicit_ids;
@@ -1623,6 +1674,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                     app.sync_editor_selection(false);
                 }
             }
+            app.sync_lattice();
             if let Some(ms) = nonnegative(message, "sampleMs") {
                 app.metric("data-import-sample-ms", ms);
             }
@@ -1650,7 +1702,12 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
     }
 }
 
-fn start_worker(state: &State, request: &Object, filename: String, periodic: Option<ReplicaGrid>) -> bool {
+fn start_worker(
+    state: &State,
+    request: &Object,
+    filename: String,
+    periodic: Option<ReplicaGrid>,
+) -> bool {
     if !state.borrow().may_replace_structure() {
         return false;
     }
@@ -1894,7 +1951,8 @@ fn bind_samples(state: &State, document: &Document) -> Result<(), JsValue> {
         if Reflect::get(&event, &"newState".into())
             .ok()
             .and_then(|value| value.as_string())
-            .as_deref() == Some("open")
+            .as_deref()
+            == Some("open")
         {
             load();
         }
@@ -2062,13 +2120,8 @@ fn launch_crystal(state: &State) {
 fn bind_periodic(state: &State, button: &Element, repeat: u32) -> Result<(), JsValue> {
     let s = state.clone();
     listen(button, "click", move |_: Event| {
-        let request = Object::new();
         if let Ok(grid) = ReplicaGrid::new([repeat; 3]) {
-            if Reflect::set(&request, &"kind".into(), &"periodic".into()).is_ok()
-                && Reflect::set(&request, &"repeat".into(), &repeat.into()).is_ok()
-            {
-                start_worker(&s, &request, "LiFePO₄".into(), Some(grid));
-            }
+            lattice_browser::launch_repeat(&s, grid);
         }
     })?;
     button.remove_attribute("disabled")
@@ -2104,6 +2157,7 @@ pub async fn start() -> Result<(), JsValue> {
         .map_err(|e| JsValue::from_str(&e))?;
     let structure = parse_crystal_json(FIXTURE).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let display = DisplayModel::new(&structure);
+    let demo_source_count = structure.len() as u64;
     let fps_switch = required::<HtmlInputElement>(&document, "fps-switch")?;
     let fps_hud = FpsHud::new(
         window.clone(),
@@ -2116,6 +2170,12 @@ pub async fn start() -> Result<(), JsValue> {
         summary,
         status,
         details,
+        lattice: structure.cell.map(|basis| LatticeInfo {
+            basis,
+            pbc: Some([true; 3]),
+            grid: None,
+        }),
+        lattice_panel: LatticePanel::new(&document)?,
         gpu,
         pick_frame: None,
         fps_hud,
@@ -2162,6 +2222,7 @@ pub async fn start() -> Result<(), JsValue> {
             "LiFePO₄ · {} 个原子 · 晶胞",
             app.structure.len()
         )));
+        app.sync_lattice();
         app.set_status("WebGPU 已就绪。");
     }
 
@@ -2203,6 +2264,7 @@ pub async fn start() -> Result<(), JsValue> {
         }
     })?;
     feature_browser::bind(&state, &document)?;
+    lattice_browser::bind(&state, &document, demo_source_count)?;
     bind_file(&state, input.clone())?;
     bind_viewport_drop(&state, &canvas)?;
     bind_samples(&state, &document)?;
@@ -2237,7 +2299,7 @@ pub async fn start() -> Result<(), JsValue> {
         app.abandon_partial();
         match parse_crystal_json(FIXTURE) {
             Ok(model) => {
-                app.replace_model("LiFePO₄", model);
+                app.replace_model("LiFePO₄", model, Some([true; 3]));
                 app.set_status("已载入内置晶体。");
             }
             Err(e) => app.set_status(&e.to_string()),

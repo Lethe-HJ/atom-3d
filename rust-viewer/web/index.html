@@ -106,6 +106,26 @@
               <p id="selection" aria-live="polite">未选中原子</p>
             </div>
           </div>
+          <details class="inspector-card" id="lattice-panel" hidden>
+            <summary>晶格 <span>LATTICE</span></summary>
+            <div class="card-body">
+              <p id="lattice-parameters" class="fine lattice-values"></p>
+              <p id="lattice-basis" class="fine lattice-values"></p>
+              <p id="lattice-pbc" class="fine"></p>
+              <p id="lattice-fractional" class="fine" hidden></p>
+              <label class="control-row"><input id="lattice-visible" type="checkbox" checked> 显示晶胞边框</label>
+              <fieldset class="lattice-repeats">
+                <legend>复制内置 LiFePO₄ 晶胞</legend>
+                <div>
+                  <label>a <input id="lattice-repeat-a" type="number" min="1" step="1" value="1"></label>
+                  <label>b <input id="lattice-repeat-b" type="number" min="1" step="1" value="1"></label>
+                  <label>c <input id="lattice-repeat-c" type="number" min="1" step="1" value="1"></label>
+                </div>
+                <button id="lattice-apply" type="button">生成超胞</button>
+                <p id="lattice-feedback" class="fine" role="status"></p>
+              </fieldset>
+            </div>
+          </details>
           <details class="inspector-card" id="display-panel" open>
             <summary>显示 <span>VIEW</span></summary>
             <div class="card-body">

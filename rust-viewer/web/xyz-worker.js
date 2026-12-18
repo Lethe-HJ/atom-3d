@@ -291,12 +291,15 @@ self.onmessage = ({ data }) => {
     started = true;
     (async () => {
       await init();
-      scene = new PeriodicCrystal(data.kind === 'crystal' ? 1 : data.repeat);
+      scene = Array.isArray(data.repeats)
+        ? PeriodicCrystal.from_fixture(...data.repeats)
+        : new PeriodicCrystal(data.kind === 'crystal' ? 1 : data.repeat);
       self.postMessage({
         kind: 'progress', done: true, parsed: scene.source_count(),
         declared: scene.declared(), bounds: scene.bounds(),
-        metadata: data.kind === 'crystal'
-          ? {lattice: scene.lattice(), pbc: new Uint8Array(), hasIds: false}
+        // Older open tabs reject periodic metadata. Only send it when requested.
+        metadata: data.kind === 'crystal' || data.latticeInfo === true
+          ? {lattice: scene.lattice(), pbc: Uint8Array.of(1, 1, 1), hasIds: false}
           : undefined,
       });
     })().catch(fail);

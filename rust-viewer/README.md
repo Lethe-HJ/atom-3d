@@ -162,3 +162,15 @@ documents the exact file and the M5 acceptance procedure. See the [current roadm
 可用当前 Chrome 无窗口复查：
 `node benchmarks/smoke_sample_cache.mjs "$CHROME" ./dist`。如需跑千万原子的样本，
 为该命令设置 `ATOM3D_IDB_LARGE_PATH` 指向公开/合成测试文件。
+
+
+### 晶格检查器
+
+打开带晶胞的结构后，在右侧展开「晶格」。面板显示源晶胞矢量（Å）、边长、
+α(b,c)/β(c,a)/γ(a,b)（度）、体积（Å³）和文件提供的逐轴周期边界；
+没有标注 PBC 时不猜测。点选原子可查看相对源晶胞基底、未经折回的分数坐标。
+「显示晶胞边框」只影响绘制，不修改数据。普通 XYZ 没有晶胞，面板会隐藏。
+
+内置 LiFePO₄ 可按 a/b/c 分别设置复制倍数，生成最多 2,000 万虚拟原子的超胞，
+只存源原子并复用已有 LOD。超胞绘制外框；面板参数仍以源晶胞为准。
+导入的结构目前支持检查既有晶格，不在此面板编辑晶格或生成超胞。

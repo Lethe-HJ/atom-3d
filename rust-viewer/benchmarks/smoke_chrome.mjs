@@ -1,5 +1,6 @@
 // Isolated Chrome/WebGPU smoke with real file picker input via DevTools.
 // Usage: node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell [10M.xyz]
+// ATOM3D_LATTICE=1 adds crystal inspection, hide/show and anisotropic supercell checks.
 // ATOM3D_WORKBENCH_UI=1 checks real workbench controls; ATOM3D_UI_MOBILE=1 uses a narrow viewport.
 // Optional ATOM3D_UI_SCREENSHOTS is an existing local directory; SwiftShader may present a blank canvas in CDP captures.
 import { execFileSync, spawn } from 'node:child_process';
@@ -417,6 +418,84 @@ try {
       caveat:'ready means the canvas sample is installed, not physical presentation; RSS summed across isolated Chrome tree includes shared pages.'
     },null,2));
     await finishRss('trajectory');
+  }
+
+  if (process.env.ATOM3D_LATTICE === '1') {
+    const el = id => 'document.getElementById(' + JSON.stringify(id) + ')';
+    const text = id => js(el(id) + '.textContent');
+    await js(el('lattice-panel') + '.querySelector("summary").click()');
+    assert.equal(await js(el('lattice-panel') + '.open'), true);
+    assert.match(await text('lattice-parameters'), /α 90.000°/);
+    assert.match(await text('lattice-pbc'), /a 开 · b 开 · c 开/);
+
+    // Observe the real render pass. A cell box is a 24-vertex line list.
+    await js(`(() => {
+      window.latticeDraws = [];
+      const original = GPURenderPassEncoder.prototype.draw;
+      GPURenderPassEncoder.prototype.draw = function (...args) {
+        latticeDraws.push(args[0]); return original.apply(this, args);
+      };
+    })()`);
+    await js('latticeDraws.length=0;' + el('reset') + '.click()');
+    await poll('latticeDraws.includes(24)');
+    await js('latticeDraws.length=0;' + el('lattice-visible') + '.click()');
+    await poll('latticeDraws.length > 0');
+    assert.equal(await js('latticeDraws.includes(24)'), false);
+    await js('latticeDraws.length=0;' + el('lattice-visible') + '.click()');
+    await poll('latticeDraws.includes(24)');
+    await js('latticeDraws.length=0;' + el('lattice-repeat-a') + '.value=0;' + el('lattice-apply') + '.click()');
+    assert.match(await text('lattice-feedback'), /正整数/);
+    await js(el('lattice-repeat-a') + '.value=1000000;' + el('lattice-apply') + '.click()');
+    assert.match(await text('lattice-feedback'), /2,000 万/);
+    for (const [axis, val] of [['a',2],['b',3],['c',4]]) {
+      await js(el('lattice-repeat-' + axis) + '.value=' + val);
+    }
+    await js(el('lattice-apply') + '.click()');
+    await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
+    assert.equal((await metrics()).importDeclared, '672');
+    assert.equal((await metrics()).importParsed, '28');
+    assert.match(await text('lattice-basis'), /超胞 2 × 3 × 4 · 下列为源晶胞/);
+
+    const skew = join(root, 'lattice-skew.extxyz');
+    await writeFile(skew, '1\nLattice="2 0 0 1 3 0 -1 1 4" pbc="T F T" Properties=species:S:1:pos:R:3\nFe 1 2 2\n');
+    await choose(skew);
+    await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
+    assert.match(await text('lattice-parameters'), /a 2.00000 · b 3.16228 · c 4.24264 Å/);
+    assert.match(await text('lattice-parameters'), /体积 24.00000 Å³/);
+    assert.match(await text('lattice-pbc'), /a 开 · b 关 · c 开/);
+    const point = await js(`(() => {
+      const r = ${canvas}.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};
+    })()`);
+    await send('Input.dispatchMouseEvent', { type:'mousePressed', ...point, button:'left', clickCount:1 });
+    await send('Input.dispatchMouseEvent', { type:'mouseReleased', ...point, button:'left', clickCount:1 });
+    await poll('!' + el('lattice-fractional') + '.hidden');
+    assert.match(await text('lattice-fractional'), /\[0.500000, 0.500000, 0.500000\]/);
+
+    const plain = join(root, 'no-lattice.xyz');
+    await writeFile(plain, '1\nPlain XYZ\nH 0 0 0\n');
+    await choose(plain);
+    await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
+    assert.equal(await js(el('lattice-panel') + '.hidden'), true);
+    assert.equal(await js(el('lattice-fractional') + '.hidden'), true);
+    const trajectory = join(root, 'variable-lattice.extxyz');
+    await writeFile(trajectory, [2, 4].map(n =>
+      `1\nLattice="${n} 0 0 0 3 0 0 0 4" Properties=species:S:1:pos:R:3\nFe 1 1 1\n`).join(''));
+    await choose(trajectory, '#trajectory-file');
+    const frameReady = n => state('trajectoryState') + ' === "ready" && ' + state('trajectoryFrame') + ' === "' + n + '"';
+    await poll(frameReady(0));
+    assert.match(await text('lattice-parameters'), /体积 24.00000 Å³/);
+    assert.match(await text('lattice-pbc'), /未标注/);
+    await js(`(() => {
+      let s = ${el('trajectory-slider')}; s.value = 1;
+      s.dispatchEvent(new Event('input', {bubbles:true}));
+    })()`);
+    await poll(frameReady(1));
+    assert.match(await text('lattice-parameters'), /体积 48.00000 Å³/);
+    console.log('Lattice: WebGPU toggle, 2×3×4 replicas, skewed cell/PBC, fractional pick, XYZ reset and changing trajectory lattice passed.');
+    // Reset the scene and test hooks before running other smoke scenarios.
+    await send('Page.navigate', { url });
+    await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
+    if (probeSource) await js(probeSource);
   }
 
   let periodic = null;

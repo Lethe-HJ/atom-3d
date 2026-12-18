@@ -497,6 +497,7 @@ impl Gpu {
         view: &View,
         selected: Option<usize>,
         radius: f32,
+        show_cell: bool,
     ) -> Result<bool, String> {
         if self.is_lost() {
             return Err("WebGPU 设备已断开，请重新加载页面。".into());
@@ -550,12 +551,13 @@ impl Gpu {
             self.shell_msaa = None;
         }
         let mode = usize::from(aa);
+        let cell_vertices = self.cell_vertices.as_ref().filter(|_| show_cell);
         self.pipelines.ensure(
             &self.device,
             self.config.format,
             mode,
             self.atom_count > 0 && self.atom_vertices.is_some(),
-            self.cell_vertices.is_some(),
+            cell_vertices.is_some(),
             self.bond_count > 0
                 && self.indexed_bond_vertices.is_some()
                 && self.atom_storage.is_some(),
@@ -602,7 +604,7 @@ impl Gpu {
                 occlusion_query_set: None,
             });
             pass.set_bind_group(0, &self.bindings, &[]);
-            if let Some(lines) = &self.cell_vertices {
+            if let Some(lines) = cell_vertices {
                 pass.set_pipeline(self.pipelines.cell[mode].as_ref().expect("active pipeline"));
                 pass.set_vertex_buffer(0, lines.slice(..));
                 pass.draw(0..self.cell_count, 0..1);
