@@ -37,3 +37,32 @@ SVG icon was added after this A/B to remove that separate 404. The numeric
 timing and byte figures above are for the pre-icon HTML; the WASM and GPU
 paths are unchanged. These are browser measurements, not physical display
 or per-command GPU timings.
+
+## Final XYZ performance gate
+
+The final candidate separately speed-tunes the structure and trajectory Workers,
+uses SIMD newline scanning, and keeps a bit-exact path for short decimals. A native
+WASM test compared the actual point records between old and new for signed zero,
+short and long decimals, and exponent inputs under multiple chunk sizes. The Rust
+unit test also compares 40,000 decimal strings against the standard parser.
+
+Final packaged startup load (precompressed gzip): **204,751 bytes** across the
+same three required app requests. Native Chrome verified the inline favicon
+removes its extra request. The cold startup timing experiment above predates
+the final parser rebuild; the requested app resources and boot pipeline set are
+unchanged.
+
+Same 10,000,000-row local XYZ fixture and native Metal Chrome, A–B–B–A (two
+measurements per revision). In milliseconds:
+
+| Revision | Worker parse time | First preview | Complete import | Rotation rAF interval P95 |
+| --- | ---: | ---: | ---: | ---: |
+| v0.1.0 | 1676.0, 1702.7 | 300.9, 1011.7 | 1807.3, 2533.4 | 16.7–16.8 |
+| Final candidate | 1908.4, 1890.1 | 228.8, 232.8 | 1957.6, 1944.2 | 16.7–16.8 |
+
+The old build had variable file I/O (94–794 ms versus 12 ms in these candidate
+trials). Only the Worker parse timing supports a clear comparison in this small
+run: about **0.21 s slower** on the candidate. Exact source picking and all rows
+were verified; do not call the large-file path regression-free or use the
+noisy complete-import time as evidence of a speedup. This report does not imply
+production rollout.
