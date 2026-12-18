@@ -13,7 +13,6 @@ import shutil
 import stat
 import subprocess
 import tempfile
-import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -21,25 +20,43 @@ REPO = "Lethe-HJ/atom-3d"
 ASSET = "atom-3d-site.zip"
 MANIFEST = "atom-3d-manifest.json"
 MAX_BYTES = 64 * 1024 * 1024
-REQUIRED = {"index.html", "viewer.css", "xyz-worker.js", "pkg/atom3d.js", "pkg/atom3d_bg.wasm"}
 ROUTES = {
     "": ("index.html", "text/html"),
     "viewer.css": ("viewer.css", "text/css"),
     "xyz-worker.js": ("xyz-worker.js", "application/javascript"),
+    "trajectory-worker.js": ("trajectory-worker.js", "application/javascript"),
+    "density-worker.js": ("density-worker.js", "application/javascript"),
+    "sample-fetch.js": ("sample-fetch.js", "application/javascript"),
+    "snapshot-cache.js": ("snapshot-cache.js", "application/javascript"),
     "pkg/atom3d.js": ("pkg/atom3d.js", "application/javascript"),
     "pkg/atom3d_bg.wasm": ("pkg/atom3d_bg.wasm", "application/wasm"),
 }
+REQUIRED = {filename for filename, _ in ROUTES.values()}
 STAGE_PREFIX = ".atom-3d-stage-"
 LAYOUT = "single-live-v1"
 
 
 def get(url, cap):
-    request = urllib.request.Request(url, headers={"User-Agent": "atom-3d-myecs-release/1"})
-    with urllib.request.urlopen(request, timeout=25) as response:
-        data = response.read(cap + 1)
-    if len(data) > cap:
-        raise ValueError("GitHub response over size limit")
-    return data
+    # github.com redirects release files to its asset CDN. On this server
+    # the CDN can deliver slowly or stall on the first request. Bound both
+    # size and total subprocess time while allowing a fresh IPv4 retry.
+    with tempfile.TemporaryDirectory(prefix="atom3d-download-") as temp:
+        path = Path(temp) / "response"
+        result = subprocess.run(
+            ["/usr/bin/curl", "--ipv4", "--proto", "=https", "--proto-redir", "=https",
+             "--location", "--max-redirs", "5", "--fail", "--silent", "--show-error",
+             "--connect-timeout", "8", "--max-time", "90", "--retry", "1", "--retry-all-errors",
+             "--retry-max-time", "120", "--max-filesize", str(cap), "--user-agent",
+             "atom-3d-myecs-release/2", "--output", str(path), url],
+            capture_output=True, timeout=165,
+        )
+        if result.returncode != 0:
+            raise ValueError(f"GitHub download failed (curl {result.returncode})")
+        with path.open("rb") as response:
+            data = response.read(cap + 1)
+        if len(data) > cap:
+            raise ValueError("GitHub response over size limit")
+        return data
 
 
 def latest_release():
