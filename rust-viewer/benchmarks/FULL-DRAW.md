@@ -25,3 +25,17 @@ presentation FPS or per-frame GPU timing. The tester sweeps atom counts and
 repeats both sides of the boundary. The benchmark ceiling is 4,194,304 atoms.
 For an unmodified build, set `ATOM3D_FULL_DRAW_MODE=release-lod` and use small steps
 to verify the separate shipping 24,576-atom preview cap.
+
+## Offline regression check
+
+Run `node benchmarks/full_draw_gate.mjs` from `rust-viewer` for the frozen M5
+baseline, or pass a combined `{short, sustain}` results JSON as the first argument.
+For a stable capacity, three 4-second repeats and at least one 12-second
+confirmation at the same atom count must all hit the throughput and P95
+targets. Each run must fence GPU completion and leave no more than 33.33 ms
+of tail (two nominal 60 Hz periods). This tail budget is an explicit
+engineering gate, not GPU frame time or input latency. A longer window
+doesn't relax it. The original raw JSON and its `validatedGood` flags are
+unchanged; those flags apply only to their own sweep and are not the stable
+regression result. `node --test benchmarks/full_draw_gate.test.mjs` tests these
+distinctions without launching Chrome.
