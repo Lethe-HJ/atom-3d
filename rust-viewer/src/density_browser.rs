@@ -309,7 +309,11 @@ fn update_threshold(app: &mut App, value: f64) {
 }
 
 fn fail_open(app: &mut App, text: &str) {
-    DensityPanel::clear(app);
+    if app.editable_backup.is_some() {
+        app.rollback_replacement();
+    } else {
+        DensityPanel::clear(app);
+    }
     set_state(app, "error");
     app.density.status(text);
 }
@@ -607,14 +611,15 @@ fn open(state: &State, name: String, file: Option<web_sys::File>) -> Result<(), 
     }
     let scope = {
         let mut app = state.borrow_mut();
-        cancel_import(&mut app);
-        app.abandon_partial();
+        app.begin_replacement();
         set_state(&app, "reading");
         app.density.status("正在读取并解析 CHGCAR…");
         let document = app.current_job;
-        app.feature_mesh
-            .open(document)
-            .ok_or_else(|| JsValue::from_str("无法创建等值面会话。"))?
+        let Some(scope) = app.feature_mesh.open(document) else {
+            fail_open(&mut app, "无法创建等值面会话。");
+            return Err(JsValue::from_str("无法创建等值面会话。"));
+        };
+        scope
     };
     let weak = Rc::downgrade(state);
     let error_owner = Rc::downgrade(state);
@@ -679,8 +684,7 @@ fn open(state: &State, name: String, file: Option<web_sys::File>) -> Result<(), 
     })();
     if start.is_err() {
         let mut app = state.borrow_mut();
-        let app = &mut *app;
-        app.feature_mesh.close(&mut app.gpu, scope);
+        fail_open(&mut app, "无法启动电荷密度 Worker。");
     }
     schedule(state);
     start

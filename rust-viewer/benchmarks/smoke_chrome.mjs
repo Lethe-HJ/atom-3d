@@ -2011,6 +2011,76 @@ try {
   await poll(state('importState') + ' === "error"');
   assert.match(await js('document.querySelector("#structure").textContent'), /exact-one/);
 
+  if (process.env.ATOM3D_REPLACEMENT_ROLLBACK === '1') {
+    const selected = 'document.querySelector("#selection").textContent';
+    const enabled = '!document.querySelector("#edit-controls").disabled';
+    const has = value => selected + '.includes(' + JSON.stringify(value) + ')';
+    const click = id => js('document.getElementById(' + JSON.stringify(id) + ').click()');
+    const pickCenter = async () => {
+      await js('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)))');
+      const {x, y} = await js('(()=>{const r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+      await send('Input.dispatchMouseEvent', {type:'mousePressed', x, y, button:'left', clickCount:1});
+      await send('Input.dispatchMouseEvent', {type:'mouseReleased', x, y, button:'left', clickCount:1});
+    };
+    const local = join(root, 'rollback-fixture.xyz');
+    await writeFile(local, '1\nrollback fixture\nAu 2.5 -3.125 1.25\n');
+    await choose(local);
+    await poll(enabled + ' && document.querySelector("#structure").textContent.includes("rollback-fixture")');
+    await pickCenter();
+    await poll(has('Au · (2.5000'));
+    await js('document.querySelector("#editor").open=true;document.querySelector("#edit-element").value="Si";document.querySelector("#edit-position").value="2.6 -3.125 1.25";document.querySelector("#edit-apply").click()');
+    await poll(has('Si · (2.6000'));
+    await send('Browser.setDownloadBehavior', {behavior:'allow',downloadPath:root});
+    const exported = join(root, 'rollback-fixture-edited.xyz');
+    const exportBytes = async () => {
+      await rm(exported, {force:true});
+      await click('edit-export');
+      for (let i=0; i<100; i++) {
+        try { return await readFile(exported, 'utf8'); }
+        catch(e) { if(e.code!=='ENOENT') throw e; }
+        await sleep(50);
+      }
+      throw Error('restored editable session did not export');
+    };
+    const before = await exportBytes();
+    assert.match(before, /Si\s+2\.6/);
+    const preserved = async () => {
+      await poll(enabled + ' && ' + has('Si · (2.6000'));
+      assert.equal(await js('document.querySelector("#edit-undo").disabled'),false);
+      assert.equal(await exportBytes(),before);
+    };
+    for (let i=0; i<2; i++) {
+      await choose(truncated);
+      await poll(state('importState') + ' === "error"');
+      await preserved();
+    }
+    const invalidTrajectory=join(root,'bad-trajectory.xyz');
+    await writeFile(invalidTrajectory,'9\nbroken frame\nH 0 0 0\n');
+    await choose(invalidTrajectory,'#trajectory-file');
+    await poll(state('importState') + ' === "error"');
+    await preserved();
+    if (await js('!!document.querySelector("#density-file")')) {
+      const invalidDensity=join(root,'bad-charge-density.vasp');
+      await writeFile(invalidDensity,'Si\n1\n');
+      await choose(invalidDensity,'#density-file');
+      await poll(state('densityState') + ' === "error"');
+      await preserved();
+    }
+    await click('edit-undo');
+    await poll(has('Au · (2.5000'));
+    await click('edit-redo');
+    await poll(has('Si · (2.6000'));
+    assert.equal(await exportBytes(),before);
+    await choose(exported);
+    await poll(enabled + ' && document.querySelector("#structure").textContent.includes("rollback-fixture-edited")');
+    await pickCenter();
+    await poll(has('Si · (2.6000'));
+    assert.equal(await js('document.querySelector("#edit-undo").disabled'),true,'successful replacement inherited old undo history');
+    console.log('Replacement rollback: repeated malformed XYZ, trajectory, optional CHGCAR, exact selection and undo/redo/export/reopen.');
+    await choose(single);
+    await poll(enabled + ' && document.querySelector("#structure").textContent.includes("exact-one.xyz")');
+  }
+
   let full = null;
   let cadence = null;
   if (fullFile) {

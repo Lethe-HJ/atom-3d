@@ -208,6 +208,18 @@ struct Trajectory {
     key: Option<i64>,
 }
 
+// A completed editable XYZ session is bounded by the Worker editor limits.
+struct EditableImportBackup {
+    job: u32,
+    worker: WorkerEndpoint,
+    load: Progressive,
+    mode: u8,
+    can_undo: bool,
+    can_redo: bool,
+    dirty: bool,
+    drag_mode: bool,
+}
+
 struct EditorControls {
     group: Element,
     status: Element,
@@ -361,7 +373,9 @@ struct App {
     gestures: CanvasGestures,
     pending: bool,
     current_job: u32,
+    next_job: u32,
     import: Option<WorkerEndpoint>,
+    editable_backup: Option<EditableImportBackup>,
     trajectory: Option<Trajectory>,
     timeline: Element,
     slider: HtmlInputElement,
@@ -626,6 +640,8 @@ impl App {
     }
 
     fn replace_model(&mut self, name: &str, structure: Structure) {
+        self.backup = None;
+        self.editable_backup = None;
         self.bond_feature.policy.begin();
         self.bond_feature.sync(&self.canvas);
         self.clear_bonds();
@@ -711,9 +727,8 @@ impl App {
         self.sync_editor_selection(true);
     }
 
-    fn begin_import(&mut self, filename: String, periodic: Option<ReplicaGrid>) {
-        self.clear_bonds();
-        self.backup = Some(Backup {
+    fn capture_structure(&self) -> Backup {
+        Backup {
             structure: self.structure.clone(),
             display: self.display.clone(),
             ids: self.source_ids.clone(),
@@ -723,7 +738,46 @@ impl App {
             radius: self.radius,
             summary: self.summary.text_content(),
             picked: self.selected,
-        });
+        }
+    }
+
+    fn begin_replacement(&mut self) {
+        // Superseding a replacement keeps the same completed editable source.
+        if self.editable_backup.is_some() {
+            self.rollback_replacement();
+        }
+        self.cancel_canvas_gesture();
+        let saved = if self.editor.available
+            && self.trajectory.is_none()
+            && self.progressive.as_ref().is_some_and(|load| load.done && load.declared <= 100_000)
+            && self.import.is_some()
+        {
+            Some(EditableImportBackup {
+                job: self.current_job,
+                worker: self.import.take().expect("checked worker"),
+                load: self.progressive.take().expect("checked import"),
+                mode: self.editor.mode,
+                can_undo: self.editor.can_undo,
+                can_redo: self.editor.can_redo,
+                dirty: self.editor.dirty,
+                drag_mode: self.editor.drag_mode.checked(),
+            })
+        } else {
+            None
+        };
+        cancel_import(self);
+        self.abandon_partial();
+        if saved.is_some() {
+            self.backup = Some(self.capture_structure());
+        }
+        self.editable_backup = saved;
+    }
+
+    fn begin_import(&mut self, filename: String, periodic: Option<ReplicaGrid>) {
+        self.clear_bonds();
+        if self.backup.is_none() {
+            self.backup = Some(self.capture_structure());
+        }
         let mut load = Progressive::new(filename, self.now());
         load.periodic = periodic;
         self.progressive = Some(load);
@@ -775,8 +829,30 @@ impl App {
         }
     }
 
-    fn fail_import(&mut self, error: &str) {
+    fn rollback_replacement(&mut self) {
+        let saved = self.editable_backup.take();
+        cancel_import(self);
         self.abandon_partial();
+        if let Some(mut saved) = saved {
+            // Any previous in-flight response may have been ignored while staged.
+            // A subsequent user action can request a new snapshot with a new sequence.
+            saved.load.in_flight = None;
+            saved.load.dirty = false;
+            self.current_job = saved.job;
+            self.import = Some(saved.worker);
+            self.progressive = Some(saved.load);
+            self.progressive_view = true;
+            self.editor.set_mode(saved.mode);
+            self.editor.can_undo = saved.can_undo;
+            self.editor.can_redo = saved.can_redo;
+            self.editor.dirty = saved.dirty;
+            self.editor.drag_mode.set_checked(saved.drag_mode);
+            self.sync_editor_selection(true);
+        }
+    }
+
+    fn fail_import(&mut self, error: &str) {
+        self.rollback_replacement();
         let _ = self.canvas.set_attribute("data-import-state", "error");
         self.set_status(error);
     }
@@ -1029,8 +1105,10 @@ fn listen<T: JsCast + 'static>(
 fn cancel_import(app: &mut App) {
     app.cancel_canvas_gesture();
     feature_browser::document(app, DocumentEvent::Close);
-    app.current_job = app.current_job.wrapping_add(1);
+    app.next_job = app.next_job.wrapping_add(1);
+    app.current_job = app.next_job;
     app.import = None;
+    app.editable_backup = None;
 }
 
 fn nonnegative(message: &JsValue, key: &str) -> Option<f64> {
@@ -1528,6 +1606,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.progressive_view = true;
             if load.done {
                 app.backup = None;
+                app.editable_backup = None;
             }
             let editor_first = load.edit_mode != app.editor.mode;
             let editor_refresh = app.editor.refresh;
@@ -1571,14 +1650,13 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
     }
 }
 
-fn start_worker(state: &State, request: &Object, filename: String, periodic: Option<ReplicaGrid>) {
+fn start_worker(state: &State, request: &Object, filename: String, periodic: Option<ReplicaGrid>) -> bool {
     if !state.borrow().may_replace_structure() {
-        return;
+        return false;
     }
     let job = {
         let mut app = state.borrow_mut();
-        cancel_import(&mut app);
-        app.abandon_partial();
+        app.begin_replacement();
         app.begin_import(filename, periodic);
         app.current_job
     };
@@ -1589,7 +1667,9 @@ fn start_worker(state: &State, request: &Object, filename: String, periodic: Opt
                 .unwrap_or_else(|| "无法启动结构 Worker。".into()),
         );
         schedule(state);
+        return false;
     }
+    true
 }
 
 fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValue> {
@@ -1734,8 +1814,7 @@ fn start_trajectory(s: &State, request: &Object, filename: String, sample: bool)
     }
     let job = {
         let mut app = s.borrow_mut();
-        cancel_import(&mut app);
-        app.abandon_partial();
+        app.begin_replacement();
         app.begin_import(filename, None);
         app.trajectory = Some(Trajectory::default());
         let _ = app.canvas.remove_attribute("data-trajectory-frame");
@@ -1752,6 +1831,7 @@ fn start_trajectory(s: &State, request: &Object, filename: String, sample: bool)
     };
     if attach_worker(s, request, job).is_err() {
         s.borrow_mut().fail_import("无法启动轨迹 Worker。");
+        schedule(s);
     }
 }
 
@@ -1823,11 +1903,8 @@ fn bind_samples(state: &State, document: &Document) -> Result<(), JsValue> {
         }
         if trajectory {
             start_trajectory(&s, &request, entry.file.clone(), true);
-        } else {
-            start_worker(&s, &request, entry.file.clone(), None);
-            if s.borrow().import.is_some() {
-                s.borrow().set_status("正在从站点读取静态结构样本…");
-            }
+        } else if start_worker(&s, &request, entry.file.clone(), None) {
+            s.borrow().set_status("正在从站点读取静态结构样本…");
         }
     })
 }
@@ -1999,7 +2076,9 @@ pub async fn start() -> Result<(), JsValue> {
         gestures: CanvasGestures::default(),
         pending: false,
         current_job: 0,
+        next_job: 0,
         import: None,
+        editable_backup: None,
         trajectory: None,
         timeline: required::<Element>(&document, "timeline")?,
         slider: slider.clone(),
