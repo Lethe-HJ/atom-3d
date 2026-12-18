@@ -146,8 +146,13 @@ export async function perfMatrix({ cdp, chrome, url, js, poll, send, choose, sta
       await openAndSample(name,process.env[key],'#file',imported(count));
       await measure(name+', rotate','rotate');
       if (key.endsWith('GOLD')) {
+        await js(`(() => {
+          const control=document.getElementById('bond-mode');
+          control.value='coordination';
+          control.dispatchEvent(new Event('change',{bubbles:true}));
+        })()`);
         await click('bonds');
-        await poll(state('bondCount')+' > 0',90000);
+        await poll(state('bondCount')+' > 0',30000);
         await measure(name+', rotate + bonds','rotate');
       }
     }
