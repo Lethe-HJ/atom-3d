@@ -457,12 +457,13 @@ try {
     assert.match(await text('lattice-basis'), /超胞 2 × 3 × 4 · 下列为源晶胞/);
 
     const skew = join(root, 'lattice-skew.extxyz');
-    await writeFile(skew, '1\nLattice="2 0 0 1 3 0 -1 1 4" pbc="T F T" Properties=species:S:1:pos:R:3\nFe 1 2 2\n');
+    await writeFile(skew, '1\nLattice="2 0 0 1 3 0 -1 1 4" Origin="2 4 4" pbc="T F T" Properties=species:S:1:pos:R:3\nFe 3 6 6\n');
     await choose(skew);
     await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
     assert.match(await text('lattice-parameters'), /a 2.00000 · b 3.16228 · c 4.24264 Å/);
     assert.match(await text('lattice-parameters'), /体积 24.00000 Å³/);
     assert.match(await text('lattice-pbc'), /a 开 · b 关 · c 开/);
+    assert.match(await text('lattice-basis'), /晶胞原点 \[2.000000, 4.000000, 4.000000\]/);
     const point = await js(`(() => {
       const r = ${canvas}.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};
     })()`);
@@ -470,6 +471,8 @@ try {
     await send('Input.dispatchMouseEvent', { type:'mouseReleased', ...point, button:'left', clickCount:1 });
     await poll('!' + el('lattice-fractional') + '.hidden');
     assert.match(await text('lattice-fractional'), /\[0.500000, 0.500000, 0.500000\]/);
+
+    assert.match(await text('selection'), /Fe · \(3.0000, 6.0000, 6.0000\)/);
 
     const plain = join(root, 'no-lattice.xyz');
     await writeFile(plain, '1\nPlain XYZ\nH 0 0 0\n');
@@ -479,7 +482,7 @@ try {
     assert.equal(await js(el('lattice-fractional') + '.hidden'), true);
     const trajectory = join(root, 'variable-lattice.extxyz');
     await writeFile(trajectory, [2, 4].map(n =>
-      `1\nLattice="${n} 0 0 0 3 0 0 0 4" Properties=species:S:1:pos:R:3\nFe 1 1 1\n`).join(''));
+      `1\nLattice="${n} 0 0 0 3 0 0 0 4" Origin="${n} 0 0" Properties=species:S:1:pos:R:3\nFe ${n+1} 1 1\n`).join(''));
     await choose(trajectory, '#trajectory-file');
     const frameReady = n => state('trajectoryState') + ' === "ready" && ' + state('trajectoryFrame') + ' === "' + n + '"';
     await poll(frameReady(0));
@@ -491,6 +494,7 @@ try {
     })()`);
     await poll(frameReady(1));
     assert.match(await text('lattice-parameters'), /体积 48.00000 Å³/);
+    assert.match(await text('lattice-basis'), /晶胞原点 \[4.000000, 0.000000, 0.000000\]/);
     console.log('Lattice: WebGPU toggle, 2×3×4 replicas, skewed cell/PBC, fractional pick, XYZ reset and changing trajectory lattice passed.');
     // Reset the scene and test hooks before running other smoke scenarios.
     await send('Page.navigate', { url });

@@ -46,6 +46,8 @@ pub struct Metadata {
 pub struct ExtXyzHeader {
     /// File-order basis vectors a, b, c (columns of the lattice matrix).
     pub lattice: Option<[DVec3; 3]>,
+    /// Optional OVITO-style Cartesian cell origin in Å.
+    pub origin: Option<DVec3>,
     /// Explicit flags only; a missing key has no inferred default here.
     pub pbc: Option<[bool; 3]>,
     properties: Vec<Property>,
@@ -357,6 +359,30 @@ fn decode_lattice(pair: &Pair<'_>) -> Result<[DVec3; 3], ExtXyzError> {
     Ok(basis)
 }
 
+fn decode_origin(pair: &Pair<'_>) -> Result<DVec3, ExtXyzError> {
+    if !pair.quoted {
+        return Err(problem(pair.value_offset, "Origin must be double quoted"));
+    }
+    let invalid = || {
+        problem(
+            pair.value_offset,
+            "Origin requires three finite coordinates",
+        )
+    };
+    let mut values = pair.value.split_ascii_whitespace();
+    let mut result = [0.0; 3];
+    for value in &mut result {
+        *value = values
+            .next()
+            .and_then(finite_coordinate)
+            .ok_or_else(invalid)?;
+    }
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(DVec3::from_array(result))
+}
+
 fn decode_pbc(pair: &Pair<'_>) -> Result<[bool; 3], ExtXyzError> {
     if !pair.quoted {
         return Err(problem(
@@ -489,6 +515,7 @@ pub fn parse_extxyz_header(line: &str) -> Result<ExtXyzHeader, ExtXyzError> {
     let mut lexer = Lexer { text: line, pos: 0 };
     let mut names = HashSet::new();
     let mut lattice = None;
+    let mut origin = None;
     let mut pbc = None;
     let mut schema = None;
     let mut metadata = Vec::new();
@@ -501,6 +528,7 @@ pub fn parse_extxyz_header(line: &str) -> Result<ExtXyzHeader, ExtXyzError> {
         }
         match pair.key {
             "Lattice" => lattice = Some(decode_lattice(&pair)?),
+            "Origin" => origin = Some(decode_origin(&pair)?),
             "Properties" => schema = Some(decode_properties(&pair)?),
             "pbc" => pbc = Some((decode_pbc(&pair)?, pair.offset)),
             name => metadata.push(Metadata {
@@ -523,6 +551,7 @@ pub fn parse_extxyz_header(line: &str) -> Result<ExtXyzHeader, ExtXyzError> {
     }
     Ok(ExtXyzHeader {
         lattice,
+        origin,
         pbc: pbc.map(|(flags, _)| flags),
         properties,
         metadata,
@@ -535,6 +564,17 @@ pub fn parse_extxyz_header(line: &str) -> Result<ExtXyzHeader, ExtXyzError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_quoted_ovito_origin_without_moving_coordinates() {
+        let base = r#"Lattice="2 0 0 1 3 0 -1 1 4" Properties=species:S:1:pos:R:3"#;
+        assert_eq!(parse_extxyz_header(base).unwrap().origin, None);
+        let header = parse_extxyz_header(&format!(r#"{base} Origin="-2 4 6e-1""#)).unwrap();
+        assert_eq!(header.origin, Some(DVec3::new(-2.0, 4.0, 0.6)));
+        for invalid in ["1 2", "1 2 NaN", "1 2 3 4"] {
+            assert!(parse_extxyz_header(&format!(r#"{base} Origin="{invalid}""#)).is_err());
+        }
+    }
 
     #[test]
     fn prefixed_and_suffixed_outputs_remain_read_only() {

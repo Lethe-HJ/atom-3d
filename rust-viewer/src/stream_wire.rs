@@ -336,6 +336,14 @@ impl StreamingXyz {
             .unwrap_or_default()
     }
 
+    pub fn origin(&self) -> Box<[f64]> {
+        self.parser
+            .header()
+            .and_then(|h| h.origin)
+            .map(|v| Box::<[f64]>::from(v.to_array()))
+            .unwrap_or_default()
+    }
+
     pub fn pbc(&self) -> Box<[u8]> {
         self.parser
             .header()

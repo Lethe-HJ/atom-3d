@@ -61,7 +61,7 @@ impl Frame {
         }
     }
 
-    fn display(self, structure: &Structure) -> DisplayModel {
+    fn display(self, structure: &Structure, origin: DVec3) -> DisplayModel {
         DisplayModel {
             points: structure
                 .positions()
@@ -71,7 +71,11 @@ impl Frame {
             cell_lines: structure
                 .cell
                 .map(cell_corners)
-                .map(|corners| cell_lines(corners, |p| ((p - self.center) * self.scale).as_vec3()))
+                .map(|corners| {
+                    cell_lines(corners, |p| {
+                        ((p + origin - self.center) * self.scale).as_vec3()
+                    })
+                })
                 .unwrap_or_default(),
         }
     }
@@ -79,6 +83,7 @@ impl Frame {
 
 struct ExtendedInfo {
     lattice: Option<[DVec3; 3]>,
+    origin: DVec3,
     pbc: Option<[bool; 3]>,
     has_ids: bool,
 }
@@ -105,6 +110,23 @@ impl ExtendedInfo {
             }
             _ => return None,
         };
+        let raw_origin = Reflect::get(metadata, &"origin".into()).ok()?;
+        let origin = if raw_origin.is_undefined() {
+            DVec3::ZERO
+        } else {
+            let values = raw_origin.dyn_into::<Float64Array>().ok()?;
+            match values.length() {
+                0 => DVec3::ZERO,
+                3 => {
+                    let origin = DVec3::from_slice(&values.to_vec());
+                    if !origin.is_finite() {
+                        return None;
+                    }
+                    origin
+                }
+                _ => return None,
+            }
+        };
         let pbc = match raw_flags.length() {
             0 => None,
             3 => {
@@ -118,6 +140,7 @@ impl ExtendedInfo {
         };
         Some(Self {
             lattice,
+            origin,
             pbc,
             has_ids,
         })
@@ -133,7 +156,7 @@ impl ExtendedInfo {
 
     fn fit_bounds(&self, mut bounds: [f64; 6], grid: Option<ReplicaGrid>) -> [f64; 6] {
         if let Some(lattice) = self.display_basis(grid) {
-            for corner in cell_corners(lattice) {
+            for corner in cell_corners(lattice).map(|p| p + self.origin) {
                 for i in 0..3 {
                     bounds[i] = bounds[i].min(corner[i]);
                     bounds[i + 3] = bounds[i + 3].max(corner[i]);
@@ -649,7 +672,10 @@ impl App {
     }
 
     fn reframe_model(&mut self, frame: Frame) {
-        let display = frame.display(&self.structure);
+        let display = frame.display(
+            &self.structure,
+            self.lattice.map_or(DVec3::ZERO, |i| i.origin),
+        );
         self.gpu.set_model(&self.structure, &display);
         self.display = display;
     }
@@ -671,6 +697,7 @@ impl App {
             .set_text_content(Some(&format!("{name} · {} 个原子{cell}", structure.len())));
         self.lattice = structure.cell.map(|basis| LatticeInfo {
             basis,
+            origin: DVec3::ZERO,
             pbc,
             grid: None,
         });
@@ -909,7 +936,10 @@ impl App {
                 load.frame = Some(frame);
                 load.frame_epoch = load.frame_epoch.wrapping_add(1);
                 if self.progressive_view {
-                    self.display = frame.display(&self.structure);
+                    self.display = frame.display(
+                        &self.structure,
+                        self.lattice.map_or(DVec3::ZERO, |i| i.origin),
+                    );
                     self.gpu.set_model(&self.structure, &self.display);
                 }
             }
@@ -1255,7 +1285,7 @@ fn trajectory_update(app: &mut App, message: &JsValue) -> Result<(), String> {
         }
         Some("frame") => {
             let meta = Object::new();
-            for k in ["lattice", "pbc", "hasIds"] {
+            for k in ["lattice", "origin", "pbc", "hasIds"] {
                 set_field(&meta, k, get(k)).map_err(|_| invalid())?;
             }
             let progress = Object::new();
@@ -1617,6 +1647,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             let lattice = load.extended_info.as_ref().and_then(|info| {
                 Some(LatticeInfo {
                     basis: info.lattice?,
+                    origin: info.origin,
                     pbc: info.pbc,
                     grid: load.periodic,
                 })
@@ -1637,7 +1668,10 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 }
                 stable.to_vec()
             };
-            let display = load.frame.ok_or("XYZ 预览没有视图范围。")?.display(&sample);
+            let display = load
+                .frame
+                .ok_or("XYZ 预览没有视图范围。")?
+                .display(&sample, lattice.map_or(DVec3::ZERO, |i| i.origin));
             app.cancel_atom_move();
             let load = app.progressive.as_mut().ok_or("结构已关闭。")?;
             app.gpu.set_model(&sample, &display);
@@ -2172,6 +2206,7 @@ pub async fn start() -> Result<(), JsValue> {
         details,
         lattice: structure.cell.map(|basis| LatticeInfo {
             basis,
+            origin: DVec3::ZERO,
             pbc: Some([true; 3]),
             grid: None,
         }),

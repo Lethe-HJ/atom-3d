@@ -188,7 +188,7 @@ async function pump() {
         owns = false;
         postMessage({
           kind: 'frame', frame: job.frame, generation: job.generation, atoms: entry.atoms,
-          cacheHit, bufferedSource: !!sourceBytes, bounds: entry.scene.bounds(), lattice: entry.scene.lattice(), pbc: entry.scene.pbc(),
+          cacheHit, bufferedSource: !!sourceBytes, bounds: entry.scene.bounds(), lattice: entry.scene.lattice(), origin: entry.scene.origin?.(), pbc: entry.scene.pbc(),
           hasIds: entry.scene.has_ids(),
         });
         if (job.params) select(job);

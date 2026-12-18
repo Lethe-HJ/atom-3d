@@ -8,6 +8,7 @@ use web_sys::{Document, Element, Event, HtmlInputElement};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct LatticeInfo {
     pub basis: [DVec3; 3],
+    pub origin: DVec3,
     pub pbc: Option<[bool; 3]>,
     pub grid: Option<ReplicaGrid>,
 }
@@ -76,8 +77,14 @@ impl LatticePanel {
             let [x, y, z] = grid.repeats();
             format!("超胞 {x} × {y} × {z} · 下列为源晶胞\n")
         });
-        self.basis
-            .set_text_content(Some(&format!("{title}晶格矢量（Å）\na {a}\nb {b}\nc {c}")));
+        let offset = if info.origin == DVec3::ZERO {
+            String::new()
+        } else {
+            format!("\n晶胞原点 {}", vector(info.origin))
+        };
+        self.basis.set_text_content(Some(&format!(
+            "{title}晶格矢量（Å）\na {a}\nb {b}\nc {c}{offset}"
+        )));
         let flags = info.pbc.map_or("未标注".into(), |flags| {
             let [a, b, c] = flags.map(|enabled| if enabled { "开" } else { "关" });
             format!("a {a} · b {b} · c {c}")
@@ -88,7 +95,10 @@ impl LatticePanel {
 
     fn update_fractional(&mut self, point: Option<DVec3>) {
         self.last_point = point;
-        if let Some(value) = self.cell.and_then(|c| c.cartesian_to_fractional(point?)) {
+        if let Some(value) = self
+            .cell
+            .and_then(|c| c.cartesian_to_fractional(point? - self.shown?.origin))
+        {
             let _ = self.fractional.remove_attribute("hidden");
             self.fractional.set_text_content(Some(&format!(
                 "选中原子的分数坐标（源晶胞基底，不折回）：{}",

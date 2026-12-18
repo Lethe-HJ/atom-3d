@@ -61,7 +61,7 @@ async function ingest(file, extended) {
   const progress = (done, parsed) => {
     let metadata;
     if (extended && parsed > 0 && !metadataSent) {
-      metadata = { lattice: scene.lattice(), pbc: scene.pbc(), hasIds: scene.has_ids() };
+      metadata = { lattice: scene.lattice(), origin: scene.origin?.(), pbc: scene.pbc(), hasIds: scene.has_ids() };
       metadataSent = true;
     }
     self.postMessage({
