@@ -39,13 +39,13 @@
       </button>
       <div id="sample-menu" class="flyout" popover>
         <div class="flyout-head"><h2>样本库</h2><button popovertarget="sample-menu" popovertargetaction="hide" aria-label="关闭样本库">×</button></div>
-        <p class="fine">选好之后再加载或下载，选择本身不会下载文件。</p>
+        <p class="fine">加载过的样本优先从此浏览器读取。只选择条目不会下载文件。</p>
         <label class="field" for="sample-select">已测试结构</label>
         <p id="sample-catalog-status" class="fine" aria-live="polite"></p>
         <select id="sample-select" disabled><option value="">选择结构文件…</option></select>
         <div class="button-row">
           <button id="sample-open" popovertarget="sample-menu" popovertargetaction="hide" type="button" class="solid" disabled>加载样本</button>
-          <a id="sample-download" class="button" hidden>下载文件</a>
+          <a id="sample-download" data-sample-download class="button" hidden>下载文件</a>
         </div>
         <h3>内置晶体 · 无需下载</h3>
         <div class="sample-presets">
@@ -53,7 +53,11 @@
           <button id="repeat-8" popovertarget="sample-menu" popovertargetaction="hide" disabled>8³ <small>复制</small></button>
           <button id="repeat-71" popovertarget="sample-menu" popovertargetaction="hide" disabled>71³ <small>千万级</small></button>
         </div>
-        <a class="fine" href="./samples/ATTRIBUTION.md">来源与许可 ↗</a>
+        <div class="button-row">
+          <a class="fine" href="./samples/ATTRIBUTION.md">来源与许可 ↗</a>
+          <button id="sample-cache-clear" type="button">清除样本缓存</button>
+        </div>
+        <p id="sample-cache-status" class="fine" aria-live="polite"></p>
       </div>
     </nav>
     <div class="app-meta"><span class="local-only">本地处理</span><span class="engine-tag">WebGPU</span></div>
@@ -124,7 +128,7 @@
           <label class="file-action button">打开 CHGCAR<input id="density-file" type="file" aria-label="打开本地 CHGCAR" disabled></label>
           <div class="density-sample">
             <button id="density-sample" type="button" disabled>加载硅样本</button>
-            <a href="/atom-3d/sample-data/v1/CHGCAR-pyrho-Si.vasp" download>下载样本</a>
+            <a href="/atom-3d/sample-data/v1/CHGCAR-pyrho-Si.vasp" download data-sample-download>下载样本</a>
           </div>
           <fieldset id="density-controls" disabled>
             <legend>等值面设置</legend>
@@ -189,6 +193,47 @@
     <span class="system-label">Rust / WASM · LOCAL</span>
   </footer>
   <script type="module">
+    const downloads = new WeakSet();
+    document.addEventListener('click', async event => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest('a[data-sample-download][href]');
+      const clear = event.target.closest('#sample-cache-clear');
+      if (!link && !clear) return;
+      event.preventDefault();
+      const status = document.getElementById('sample-cache-status');
+      if (clear) {
+        if (clear.disabled) return;
+        clear.disabled = true;
+        try {
+          const {clearSampleCache} = await import('./sample-fetch.js');
+          await clearSampleCache();
+          status.textContent = '已清除此浏览器的样本缓存，不影响当前结构。';
+        } catch {
+          status.textContent = '未能清除本地缓存。';
+        } finally {
+          clear.disabled = false;
+        }
+        return;
+      }
+      if (downloads.has(link)) return;
+      const url = link.href;
+      const filename = link.download || new URL(url).pathname.split('/').pop();
+      downloads.add(link);
+      const useBrowser = () => {
+        const fallback = document.createElement('a');
+        fallback.href = url;
+        fallback.download = filename;
+        fallback.click();
+      };
+      try {
+        const {downloadSample} = await import('./sample-fetch.js');
+        if (!await downloadSample(url, filename)) useBrowser();
+      } catch {
+        useBrowser();
+      } finally {
+        downloads.delete(link);
+      }
+    });
     try {
       const { default: init, start } = await import('./pkg/atom3d.js');
       await init();

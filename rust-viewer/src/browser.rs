@@ -1822,7 +1822,7 @@ fn start_trajectory(s: &State, request: &Object, filename: String, sample: bool)
             .canvas
             .set_attribute("data-trajectory-state", "indexing");
         app.set_status(if sample {
-            "正在下载静态轨迹样本…"
+            "正在打开轨迹样本…"
         } else {
             "正在 Worker 顺序索引轨迹…"
         });
@@ -1962,7 +1962,7 @@ fn install_samples(
         if trajectory {
             start_trajectory(&s, &request, entry.file.clone(), true);
         } else if start_worker(&s, &request, entry.file.clone(), None) {
-            s.borrow().set_status("正在从站点读取静态结构样本…");
+            s.borrow().set_status("正在打开结构样本…");
         }
     })
 }

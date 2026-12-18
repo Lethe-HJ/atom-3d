@@ -141,3 +141,23 @@ documents the exact file and the M5 acceptance procedure. See the [current roadm
 `.wasm` → `application/wasm`。配置前用 `nginx -V` 确认可用
 `http_gzip_static_module`，用实际 HTTPS 请求验证 `Content-Encoding: gzip`；
 单版本部署下不要把无哈希的应用 URL 配成长缓存。
+
+
+### 样本文件的 IndexedDB 缓存
+
+加载或下载站内样本时先读取当前浏览器的 IndexedDB，未命中才请求静态文件。
+命中时不会向站点发出结构文件请求，不同浏览器或站点的缓存不共享。用户手动打开的
+本机文件不写入这个缓存。首屏、打开样本目录、只选中样本都不会预下载结构文件。
+
+缓存最多 512 MiB、64 份，单文件最多 384 MiB，按最近使用时间淘汰。大文件先渐进读取
+网络，以 2 MiB 分块写入；只有实际读到完整响应后才发布缓存条目。关闭 Worker、
+下载中断、配额不足或无法使用 IndexedDB 时，不会留下可被当作完整文件的缓存；
+网络路径仍可使用。可在「样本库 → 清除样本缓存」主动清空，不会影响当前编辑。
+
+随应用打包的样本缓存键含构建时的内容指纹。Nginx 的 `/atom-3d/sample-data/vN/`
+文件应保持不可变，更新文件请更换文件名或目录版本并调整样本目录。初次打开网页
+仍需要应用资源；缓存命中保证的是样本文件不重下，并不是离线安装整个工作台。
+
+可用当前 Chrome 无窗口复查：
+`node benchmarks/smoke_sample_cache.mjs "$CHROME" ./dist`。如需跑千万原子的样本，
+为该命令设置 `ATOM3D_IDB_LARGE_PATH` 指向公开/合成测试文件。

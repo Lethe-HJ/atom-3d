@@ -1,5 +1,6 @@
 """Generate the critical HTML and deterministic gzip companions for Nginx."""
 import gzip
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -12,6 +13,21 @@ stylesheet = '<link rel="stylesheet" href="./viewer.css">'
 if html.count(stylesheet) != 1 or re.search(r"</style", style, re.IGNORECASE):
     raise SystemExit("Missing stylesheet slot or unsafe inline CSS")
 index.write_text(html.replace(stylesheet, f"<style>\n{style}</style>"), encoding="utf-8")
+
+# Same release URL can serve new bundled file bytes. A hit needs no HTTP
+# revalidation, so salt bundled cache keys with a build-time sample digest.
+digest = hashlib.sha256()
+for sample in sorted((dist / "samples").iterdir()):
+    if sample.suffix not in {".json", ".xyz", ".extxyz", ".mol", ".sdf"}:
+        continue
+    digest.update(sample.name.encode("utf-8") + b"\0")
+    digest.update(hashlib.sha256(sample.read_bytes()).digest())
+helper = dist / "sample-fetch.js"
+sample_code = helper.read_text(encoding="utf-8")
+marker = "__ATOM3D_SAMPLE_SET__"
+if sample_code.count(marker) != 1:
+    raise SystemExit("Missing unique sample cache build marker")
+helper.write_text(sample_code.replace(marker, digest.hexdigest()), encoding="utf-8")
 
 boot = (dist / "pkg/atom3d.js").read_text(encoding="utf-8")
 for symbol in ("StreamingXyz", "TrajectoryIndexer", "PeriodicCrystal", "ExplicitMolecule",
