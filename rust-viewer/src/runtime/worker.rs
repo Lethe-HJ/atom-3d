@@ -1,5 +1,5 @@
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
-use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions, WorkerType};
+use web_sys::{ErrorEvent, Event, MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use super::WorkerProgram;
 
@@ -8,7 +8,7 @@ use super::WorkerProgram;
 pub(crate) struct WorkerEndpoint {
     worker: Worker,
     _message: Closure<dyn FnMut(MessageEvent)>,
-    _error: Closure<dyn FnMut(ErrorEvent)>,
+    _error: Closure<dyn FnMut(Event)>,
 }
 
 impl WorkerEndpoint {
@@ -23,8 +23,18 @@ impl WorkerEndpoint {
         let message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             on_message(event.data());
         });
-        let error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
-            on_error(event.message());
+        let error = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            // Chrome dispatches a plain Event for a failed module graph load.
+            // Reading ErrorEvent.message from it throws inside the callback and
+            // leaves the import/editor stuck waiting for the worker.
+            let message = event
+                .dyn_ref::<ErrorEvent>()
+                .map(ErrorEvent::message)
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| {
+                    "模块加载失败。若要刷新，请先导出当前结构，再刷新页面重试。".into()
+                });
+            on_error(message);
         });
         worker.set_onmessage(Some(message.as_ref().unchecked_ref()));
         worker.set_onerror(Some(error.as_ref().unchecked_ref()));
