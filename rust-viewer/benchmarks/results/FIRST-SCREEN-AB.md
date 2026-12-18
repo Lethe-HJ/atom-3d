@@ -15,3 +15,25 @@ The candidate's exact release-ready gzip siblings total **204,614 B** (HTML 7,51
 In the separate final functional trace using packaged gzip, opening the sample menu fetched only the **912 B** catalog; selecting and explicitly opening hosted ethene was visible as a real sample fetch in the dedicated Worker. A local XYZ, trajectory, or Si CHGCAR fetched only its own WASM role, not the renderer WASM or hosted sample helper. After action, the total new HTTP payload with no cache was 149,440 B / 4 requests for XYZ, 86,683 B / 4 for trajectory, and 56,441 B / 3 for density.
 
 WebGPU render-pipeline creation calls in every startup went from **10 → 2**, with only `atoms:1×` and `cell:1×` in the candidate. Rendering an explicitly loaded, bonded structure added just `indexed bond impostors:1×`. Neither local XYZ nor trajectory loaded any surface pipelines; opening public Si CHGCAR added the 4× atom, cell, shell depth and shell color pipelines. These are counts of actual browser API calls, not isolated pipeline compile time.
+
+
+## Native M5 cross-check
+
+The same v0.1.0 baseline and split candidate were independently compared with
+native headless Chrome 159, Apple Metal-3, 1440 × 900 window/DPR 1, equal gzip
+level 6, three fresh profiles per arm and swapped A/B order.
+
+| Scenario (median) | v0.1.0 | Split candidate |
+| --- | ---: | ---: |
+| Normal: first real canvas submit | 61.5 ms | 54.4 ms |
+| Normal: shell FCP | 48 ms | 44 ms |
+| Throttled: first real canvas submit | 2,491.8 ms | 1,370.1 ms |
+| Throttled: shell FCP | 392 ms | 208 ms |
+| App body bytes / critical responses | 362,149 B / 4 | 208,681 B / 3 |
+| Initial GPU pipeline creation calls | 10 | 2 |
+
+The native run also exposed Chrome's implicit favicon request; an inline
+SVG icon was added after this A/B to remove that separate 404. The numeric
+timing and byte figures above are for the pre-icon HTML; the WASM and GPU
+paths are unchanged. These are browser measurements, not physical display
+or per-command GPU timings.
