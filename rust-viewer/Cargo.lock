@@ -33,6 +33,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "js-sys",
+ "memchr",
  "naga",
  "serde",
  "serde_json",

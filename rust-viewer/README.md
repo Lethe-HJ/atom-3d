@@ -134,7 +134,7 @@ documents the exact file and the M5 acceptance procedure. See the [current roadm
 
 构建依旧使用 `./build.sh`。发布前在 `rust-viewer/` 执行
 `npm ci --prefix tools --include=dev --ignore-scripts`，以固定版本 Binaryen 对浏览器入口做
-体积优化、对结构和轨迹 Worker 做速度优化（不使用 fast-math；生产构建只带 Rust/WASM 生成代码，不带 npm 运行时依赖）。
+体积优化、对结构和轨迹 Worker 做速度优化。仅解析 Worker 使用 SIMD 扫描换行；短十进制走与标准解析位级等价的快路径，长数字和指数格式仍走标准解析（不使用 fast-math；生产构建只带 Rust/WASM 生成代码，不带 npm 运行时依赖）。
 部署产物保留原始文件，并为首屏/Worker 代码生成
 确定性的 `.gz` 预压缩副本。Nginx 可在工作台 location 内配置
 [`gzip_static on; gzip_vary on;`](../deploy/startup/nginx-workbench.conf)，保留

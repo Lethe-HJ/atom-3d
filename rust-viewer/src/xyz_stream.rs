@@ -10,6 +10,46 @@ use std::{collections::HashSet, fmt};
 pub const MAX_STREAM_XYZ_ATOMS: u32 = 20_000_000;
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
+// At most 15 digits means the significand and the power of ten are
+// exactly representable. One IEEE division gives the same correctly
+// rounded value as Rust's parser; apply the sign afterwards for -0.
+#[inline]
+fn short_coordinate(text: &str) -> Option<f64> {
+    const POW10: [f64; 16] = [
+        1., 10., 100., 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let (negative, body) = match text.as_bytes() {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        body => (false, body),
+    };
+    if body.is_empty() || body.len() > 16 {
+        return text.parse().ok();
+    }
+    let mut significand = 0u64;
+    let mut digits = 0usize;
+    let mut dot = None;
+    for &byte in body {
+        match byte {
+            b'0'..=b'9' => {
+                significand = significand * 10 + u64::from(byte - b'0');
+                digits += 1;
+            }
+            b'.' if dot.is_none() => dot = Some(digits),
+            _ => return text.parse().ok(),
+        }
+    }
+    if !(1..=15).contains(&digits) {
+        return text.parse().ok();
+    }
+    let value = match dot {
+        Some(before) => (significand as f64) / POW10[digits - before],
+        None => significand as f64,
+    };
+    Some(if negative { -value } else { value })
+}
+
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XyzStreamError {
     InvalidCount,
@@ -340,7 +380,7 @@ impl XyzStream {
             for coord in &mut coords {
                 *coord = fields
                     .next()
-                    .and_then(|s| s.parse::<f64>().ok())
+                    .and_then(short_coordinate)
                     .filter(|n| n.is_finite() && n.abs() <= 1.0e12)
                     .ok_or_else(invalid)?;
             }
@@ -384,18 +424,18 @@ impl XyzStream {
     ) -> Result<(), XyzStreamError> {
         self.ready()?;
         let result = (|| {
-            let mut lines = input.split(|&b| b == b'\n').peekable();
-            while let Some(bytes) = lines.next() {
-                if lines.peek().is_none() {
-                    self.append(bytes)?;
-                } else if self.carry.is_empty() {
+            let mut start = 0;
+            for end in memchr::memchr_iter(b'\n', input) {
+                let bytes = &input[start..end];
+                if self.carry.is_empty() {
                     self.line(bytes, &mut emit)?;
                 } else {
                     self.append(bytes)?;
                     self.flush(&mut emit)?;
                 }
+                start = end + 1;
             }
-            Ok(())
+            self.append(&input[start..])
         })();
         self.failed = result.is_err();
         result
@@ -437,6 +477,28 @@ impl XyzStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_coordinate_matches_standard_parser_bits() {
+        let same = |text: &str| assert_eq!(
+            short_coordinate(text).map(f64::to_bits),
+            text.parse::<f64>().ok().map(f64::to_bits), "{text}"
+        );
+        for v in ["-0", "-0.", "-.0", "+.5", "1.", ".", "+.", "", "1.2.3", "+", "0000000000000000",
+            "001000000000000.5", "999999999999999", "9999999999999999", "9007199254740993",
+            "-1e-40", "1e999", ".1e-100", "1_2.5", "inf", "NaN", " 2", "1.0000000000000005"]
+        {
+            same(v);
+        }
+        let mut value = 61u64;
+        for i in 0..40_000u64 {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let source = format!("{:015}", value % 1_000_000_000_000_000);
+            let split = (i % 16) as usize;
+            let sign = ["", "-", "+"][(i % 3) as usize];
+            same(&format!("{sign}{}.{}", &source[..split], &source[split..]));
+        }
+    }
 
     #[test]
     fn explicit_formal_charge_does_not_use_partial_charge() {

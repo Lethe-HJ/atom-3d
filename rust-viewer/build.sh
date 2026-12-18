@@ -14,8 +14,9 @@ lane() {
 }
 # Preserve speed-optimized scientific Worker code; favor transfer size for the UI.
 CARGO_PROFILE_RELEASE_OPT_LEVEL=${ATOM3D_UI_OPT_LEVEL:-s} lane wasm-ui atom3d "$@"
-lane wasm-structure structure "$@"
-lane wasm-trajectory trajectory "$@"
+# Latest Chrome is the target. Only the parser lanes use SIMD newline scanning.
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" lane wasm-structure structure "$@"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" lane wasm-trajectory trajectory "$@"
 lane wasm-density density "$@"
 # Binaryen is a pinned build tool, not a shipped JS dependency. Size-tune
 # the entry and speed-tune the parsers without relaxing floating point rules.
@@ -24,14 +25,15 @@ if [ -x "$optimizer" ]; then
   optimize_wasm() {
     module=$1
     mode=$2
+    shift 2
     "$optimizer" "$dist/pkg/${module}_bg.wasm" "$mode" --enable-bulk-memory \
-      --enable-reference-types --enable-sign-ext --enable-multivalue --strip-dwarf \
+      --enable-reference-types --enable-sign-ext --enable-multivalue --strip-dwarf "$@" \
       -o "$dist/pkg/${module}_bg.wasm.opt"
     mv "$dist/pkg/${module}_bg.wasm.opt" "$dist/pkg/${module}_bg.wasm"
   }
   optimize_wasm atom3d -Oz
-  optimize_wasm structure -O3
-  optimize_wasm trajectory -O3
+  optimize_wasm structure -O3 --enable-simd
+  optimize_wasm trajectory -O3 --enable-simd
 fi
 # Strip disabled controls and omit its runtime entirely.
 if grep -q '^export class DensityVolume' "$dist/pkg/density.js"; then
