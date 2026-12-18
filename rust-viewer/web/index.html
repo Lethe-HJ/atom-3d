@@ -47,6 +47,7 @@
           <button id="sample-open" popovertarget="sample-menu" popovertargetaction="hide" type="button" class="solid" disabled>加载样本</button>
           <a id="sample-download" data-sample-download class="button" hidden>下载文件</a>
         </div>
+        <p id="sample-download-status" class="fine" role="status"></p>
         <h3>内置晶体 · 无需下载</h3>
         <div class="sample-presets">
           <button id="demo" popovertarget="sample-menu" popovertargetaction="hide" disabled>LiFePO₄ <small>单胞</small></button>
@@ -193,7 +194,51 @@
     <span class="system-label">Rust / WASM · LOCAL</span>
   </footer>
   <script type="module">
-    const downloads = new WeakSet();
+    const downloads = new Map();
+    const downloadStatus = document.getElementById('sample-download-status');
+    const downloadLimit = 2;
+    let activeDownloads = 0;
+
+    function reportDownloads(last) {
+      if (!downloads.size) {
+        downloadStatus.textContent = last ? '已交给浏览器：' + last : '';
+        return;
+      }
+      const active = [...downloads.values()].filter(job => job.active);
+      const waiting = downloads.size - active.length;
+      downloadStatus.textContent = '正在准备下载：' + active.map(job => job.filename).join('、') +
+        (waiting ? ' · ' + waiting + ' 项排队' : '');
+    }
+
+    function startDownloads(last) {
+      for (const job of downloads.values()) {
+        if (activeDownloads >= downloadLimit) break;
+        if (job.active) continue;
+        job.active = true;
+        activeDownloads++;
+        void saveSample(job);
+      }
+      reportDownloads(last);
+    }
+
+    async function saveSample({url, filename}) {
+      const useBrowser = () => {
+        const fallback = document.createElement('a');
+        fallback.href = url;
+        fallback.download = filename;
+        fallback.click();
+      };
+      try {
+        const {downloadSample} = await import('./sample-fetch.js');
+        if (!await downloadSample(url, filename)) useBrowser();
+      } catch {
+        useBrowser();
+      } finally {
+        downloads.delete(url);
+        activeDownloads--;
+        startDownloads(filename);
+      }
+    }
     document.addEventListener('click', async event => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const link = event.target.closest('a[data-sample-download][href]');
@@ -215,24 +260,11 @@
         }
         return;
       }
-      if (downloads.has(link)) return;
-      const url = link.href;
+      const url = new URL(link.href).href;
+      if (downloads.has(url)) return;
       const filename = link.download || new URL(url).pathname.split('/').pop();
-      downloads.add(link);
-      const useBrowser = () => {
-        const fallback = document.createElement('a');
-        fallback.href = url;
-        fallback.download = filename;
-        fallback.click();
-      };
-      try {
-        const {downloadSample} = await import('./sample-fetch.js');
-        if (!await downloadSample(url, filename)) useBrowser();
-      } catch {
-        useBrowser();
-      } finally {
-        downloads.delete(link);
-      }
+      downloads.set(url, {url, filename, active:false});
+      startDownloads();
     });
     try {
       const { default: init, start } = await import('./pkg/atom3d.js');

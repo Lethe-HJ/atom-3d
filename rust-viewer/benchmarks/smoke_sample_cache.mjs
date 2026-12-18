@@ -24,6 +24,12 @@ const overflow = '/samples/qa-too-large.xyz';
 const eviction = '/samples/qa-evict.xyz';
 const pressure = '/samples/qa-cancel-under-pressure.xyz';
 const real = '/atom-3d/sample-data/v1/qa-full-size.xyz';
+const saves = ['A','B','C'].map(letter=>({
+  title:'QA save '+letter, file:'qa-save-'+letter+'.xyz', kind:'xyz',
+  url:'/samples/qa-save-'+letter+'.xyz',
+  body:Buffer.from('1\nQA download '+letter+'\nH 0 0 0\n'),
+}));
+const heldSaves = new Map();
 const realFile = process.env.ATOM3D_IDB_LARGE_PATH;
 const realSize = realFile ? (await stat(realFile)).size : 0;
 const bytes = Buffer.alloc(6 * 1024 * 1024 + 103);
@@ -37,11 +43,21 @@ const server = createServer(async (req, res) => {
     res.writeHead(503).end();
     return;
   }
-  if (path === '/samples/catalog.json' && realFile) {
+  if (path === '/samples/catalog.json') {
     const list=JSON.parse(await readFile(join(dist,'samples','catalog.json'),'utf8'));
-    list.push({title:'QA hosted 10M XYZ',url:real,file:'qa-full-size.xyz',kind:'xyz'});
+    list.push(...saves.map(({body,...row})=>row));
+    if (realFile) list.push({title:'QA hosted 10M XYZ',url:real,file:'qa-full-size.xyz',kind:'xyz'});
     const body=Buffer.from(JSON.stringify(list));
     res.writeHead(200,{'Content-Length':body.length,'Content-Type':'application/json','Cache-Control':'no-store'}).end(body);
+    return;
+  }
+  const pendingSave=saves.find(row=>row.url===path);
+  if (pendingSave) {
+    res.writeHead(200,{'Content-Length':pendingSave.body.length,
+      'Content-Type':'application/octet-stream','Cache-Control':'no-store'});
+    if (pendingSave===saves[2]) { res.end(pendingSave.body); return; }
+    heldSaves.set(path, () => res.end(pendingSave.body));
+    res.flushHeaders();
     return;
   }
   if (path === real && realFile) {
@@ -184,6 +200,52 @@ try {
   assert(saved?.equals(await readFile(join(dist,'samples','ethene.sdf'))));
   assert.equal(count(sample),1,'cached download requested the sample server');
 
+  // A is still waiting for its response when B and C are chosen using
+  // the exact same Rust-managed link. B starts, C queues, A never duplicates.
+  const selectSave=sample=>js(`(()=>{const s=document.querySelector('#sample-select');
+    s.value=[...s.options].find(x=>x.textContent.includes(${JSON.stringify(sample.title)})).value;
+    s.dispatchEvent(new Event('change'));})()`);
+  const clickSave=()=>js('document.querySelector("#sample-download").click()');
+  const waitForSave=async row=>{
+    const until=Date.now()+5000;
+    while (Date.now()<until) { if (heldSaves.has(row.url)) return; await sleep(40); }
+    assert.fail(row.title+' was not requested while the previous save was pending');
+  };
+  const readSave=async row=>{
+    const until=Date.now()+5000;
+    while (Date.now()<until) {
+      try { return await readFile(join(root,row.file)); }
+      catch (e) { if(e.code!=='ENOENT') throw e; }
+      await sleep(40);
+    }
+    assert.fail(row.title+' was not saved by Chrome');
+  };
+  const [saveA,saveB,saveC]=saves;
+  const saveStatus='document.querySelector("#sample-download-status").textContent';
+  await selectSave(saveA);
+  assert.equal(count(saveA.url),0,'selection must not prefetch');
+  await clickSave();
+  await waitForSave(saveA);
+  await clickSave();
+  await selectSave(saveB);
+  assert.equal(count(saveB.url),0,'switching selection must not prefetch');
+  await clickSave();
+  await waitForSave(saveB);
+  await selectSave(saveC);
+  await clickSave();
+  await poll(saveStatus+'.includes("1 项排队")');
+  assert.equal(count(saveA.url),1,'same URL was fetched twice');
+  assert.equal(count(saveC.url),0,'more than two downloads started at once');
+  heldSaves.get(saveB.url)();
+  assert((await readSave(saveB)).equals(saveB.body));
+  assert((await readSave(saveC)).equals(saveC.body));
+  const [pendingA,queuedC]=await js(`[${saveStatus}.includes(${JSON.stringify(saveA.file)}),${saveStatus}.includes('排队')]`);
+  assert(pendingA&&!queuedC,'finishing the second save hid the first pending save');
+  heldSaves.get(saveA.url)();
+  assert((await readSave(saveA)).equals(saveA.body));
+  await poll(saveStatus+'.includes("已交给浏览器")');
+  assert.deepEqual(saves.map(row=>count(row.url)),[1,1,1]);
+
   const inspect=path=>js(`(async()=>{
     const {fetchSample}=await import('./sample-fetch.js');
     const r=await fetchSample(${JSON.stringify(path)}), data=await r.arrayBuffer();
@@ -303,7 +365,7 @@ try {
     assert.equal(count(real),1);
     console.log(JSON.stringify({hostedLarge:{bytes:realSize, cold,warm, fileRequests:count(real)}}));
   }
-  console.log('IndexedDB: no startup open, first network then persistent Worker hit, saved download, chunk byte parity, cancellation under eviction pressure, size cap, LRU, clear, and storage-unavailable fallback passed.');
+  console.log('IndexedDB: no startup open, first network then persistent Worker hit, saved download and bounded concurrent saves, chunk byte parity, cancellation under eviction pressure, size cap, LRU, clear, and storage-unavailable fallback passed.');
 } finally {
   socket?.close();
   if(chrome && chrome.exitCode === null){
