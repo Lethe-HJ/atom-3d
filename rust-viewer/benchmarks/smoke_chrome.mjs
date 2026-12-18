@@ -325,6 +325,11 @@ try {
   assert(adapter, 'No WebGPU adapter available');
   if (native) assert.equal(adapter.fallback, false, 'selected a fallback adapter');
   console.log(JSON.stringify({ adapter, surfaceMode }));
+  if (process.env.ATOM3D_PERF_RESULT) {
+    const { perfMatrix } = await import('./performance_matrix.mjs');
+    await perfMatrix({ cdp, chrome, url, js, poll, send, choose, state, metrics, native, adapter, unexpected });
+  }
+
 
   if (realTrajectory) {
     beginRss();
@@ -2067,12 +2072,13 @@ try {
 
   if (process.env.ATOM3D_FPS === '1') {
     const hud = 'document.querySelector("#fps-hud")';
+    const value = 'document.querySelector("#fps-value")';
     const toggle = 'document.querySelector("#fps-switch")';
     assert.equal(await js(hud+'.hidden'), true);
     await js(toggle+'.click()');
-    await poll(hud+'.textContent === "绘制 0.0 FPS"');
+    await poll(value+'.textContent === "绘制 0.0 FPS"');
     const measured = await js(`new Promise(resolve=>{
-      const canvas=document.querySelector('#scene'),hud=document.querySelector('#fps-hud');
+      const canvas=document.querySelector('#scene'),hud=document.querySelector('#fps-value');
       let n=0,peak=0;
       const step=()=>{
         canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
@@ -2081,7 +2087,9 @@ try {
       };requestAnimationFrame(step);
     })`);
     assert(measured>1, 'viewer did not count active draws');
-    await poll(hud+'.textContent === "绘制 0.0 FPS"');
+    assert.match(await js('document.querySelector("#fps-history").getAttribute("d")'), /L/);
+    assert.match(await js('document.querySelector("#fps-submit-history").getAttribute("d")'), /M/);
+    await poll(value+'.textContent === "绘制 0.0 FPS"');
     await js(toggle+'.click()');
     assert.equal(await js(hud+'.hidden'), true);
     console.log(JSON.stringify({fpsHud:{active:measured,idle:0,hiddenAfterToggle:true}}));

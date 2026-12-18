@@ -86,7 +86,10 @@
           <dt>取消选择或移动</dt><dd><kbd>Esc</kbd>（画布聚焦时）</dd>
         </dl>
       </div>
-      <output id="fps-hud" aria-live="off" hidden title="每秒提交给浏览器的绘制帧数。静止时按需绘制，读数会降到 0；不代表显示器刷新率。"></output>
+      <div id="fps-hud" hidden aria-label="实时性能" title="FPS 是成功提交的绘制帧数，静止时为 0。主线程耗时只计准备和提交一帧，不含 GPU 执行；不等于 CPU 占用率。">
+        <div><output id="fps-value" aria-live="off">绘制 — FPS</output><svg aria-hidden="true" viewBox="0 0 96 24"><path id="fps-history" d=""/></svg></div>
+        <div><output id="fps-submit" aria-live="off">主线程 — ms</output><svg aria-hidden="true" viewBox="0 0 96 24"><path id="fps-submit-history" d=""/></svg></div>
+      </div>
       <div id="timeline" class="timeline" hidden>
         <button id="trajectory-play" type="button" disabled>播放</button>
         <label class="seek">跳帧 <input id="trajectory-slider" type="range" min="0" max="0" value="0" disabled></label>
@@ -139,7 +142,7 @@
       </select></label>
       <!-- end-feature:bond-inference -->
       <p class="fine" id="bond-status" role="status">距离推断，不代表键级。</p>
-              <label class="control-row"><input id="fps-switch" type="checkbox" aria-controls="fps-hud" disabled> 显示 FPS</label>
+              <label class="control-row"><input id="fps-switch" type="checkbox" aria-controls="fps-hud" disabled> 显示性能（FPS / ms）</label>
             </div>
           </details>
       <!-- feature:charge-density -->

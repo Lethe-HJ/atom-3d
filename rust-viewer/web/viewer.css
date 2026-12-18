@@ -94,7 +94,11 @@ canvas:focus-visible { outline-offset: -2px; }
 kbd { font: 11px var(--mono); padding: 2px 4px; background: #233240; border: 1px solid #415366; border-radius: 3px; }
 .hint { left: 14px; bottom: 11px; color: #b7ccd9; font-size: 11px; pointer-events: none; padding: 4px 7px; border-radius: 4px; background: #111b26e8; }
 .hint span { display: inline-block; height: 3px; width: 3px; border-radius: 50%; background: #8eadc0; margin: 0 4px 2px; }
-#fps-hud { top: 13px; right: 13px; padding: 6px 9px; border: 1px solid #345954; border-radius: 5px; background: #101824ed; color: #c5f1e3; font: 13px/1.3 var(--mono); pointer-events: none; }
+#fps-hud { top: 13px; right: 13px; padding: 6px; display: grid; gap: 5px; border: 1px solid #345954; border-radius: 5px; background: #101824ed; font: 10px/1.3 var(--mono); color: #aaf0da; pointer-events: none; font-variant-numeric: tabular-nums; }
+#fps-hud > div { display: grid; gap: 2px; }
+#fps-hud > div:nth-child(2) { color: #a8cafa; }
+#fps-hud svg { display: block; width: 96px; height: 24px; background: #162637; }
+#fps-hud path { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .timeline {
   inset: auto 12px 41px; width: min(740px, calc(100% - 24px)); margin: auto;
   display: grid; grid-template-columns: max-content minmax(100px, 1fr) minmax(100px, max-content); align-items: center;

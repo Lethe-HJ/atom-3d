@@ -1071,6 +1071,7 @@ impl App {
     }
 
     fn render(&mut self) {
+        let draw_began = self.fps_hud.begin_draw();
         let rect = self.canvas.get_bounding_client_rect();
         let Some([width, height]) = self.surface_size(&rect) else {
             self.cancel_atom_move();
@@ -1089,6 +1090,7 @@ impl App {
             self.lattice_panel.show_cell(),
         ) {
             Ok(true) => {
+                self.fps_hud.submitted(draw_began);
                 self.pick_frame = (!preview).then(|| {
                     SubmittedPickFrame::new(
                         self.pick_stamp(),
@@ -1100,7 +1102,6 @@ impl App {
                 #[cfg(feature = "charge-density")]
                 self.density
                     .submitted(self.feature_mesh.visible_revision(), &rect);
-                self.fps_hud.submitted();
                 if self.progressive_view && !self.display.points.is_empty() {
                     let now = self.now();
                     if let Some(load) = &mut self.progressive {
@@ -2197,7 +2198,7 @@ pub async fn start() -> Result<(), JsValue> {
         window.clone(),
         document.clone(),
         required(&document, "fps-hud")?,
-    );
+    )?;
     let state = Rc::new(RefCell::new(App {
         window,
         canvas: canvas.clone(),
@@ -2295,7 +2296,7 @@ pub async fn start() -> Result<(), JsValue> {
         if app.fps_hud.enable(fps_control.checked()).is_err() {
             fps_control.set_checked(false);
             let _ = app.fps_hud.enable(false);
-            app.set_status("无法开启 FPS 计数器。");
+            app.set_status("无法开启性能面板。");
         }
     })?;
     feature_browser::bind(&state, &document)?;

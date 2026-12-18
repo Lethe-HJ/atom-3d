@@ -175,3 +175,15 @@ documents the exact file and the M5 acceptance procedure. See the [current roadm
 内置 LiFePO₄ 可按 a/b/c 分别设置复制倍数，生成最多 2,000 万虚拟原子的超胞，
 只存源原子并复用已有 LOD。超胞绘制外框；面板参数仍以源晶胞为准。
 导入的结构目前支持检查既有晶格，不在此面板编辑晶格或生成超胞。
+
+
+### 性能面板与基准
+
+在「显示」里开启「显示性能（FPS / ms）」：两条曲线显示最近 24 秒，每 0.5 秒采样。
+FPS 只统计成功提交的画面，静止时为零。ms 是主线程开始准备到提交完成的平均耗时，
+不含 GPU 执行，也不等同于浏览器 CPU 占用。关闭面板不运行计时器、不读取性能时钟。
+
+性能矩阵可用 `ATOM3D_PERF_RESULT=/path/report.json ATOM3D_NATIVE_CHROME=1 node benchmarks/smoke_chrome.mjs /path/to/Chrome`
+运行，可选 `ATOM3D_PERF_XYZ`（10M）、`ATOM3D_PERF_GOLD`（11,222,395 Au）、
+`ATOM3D_PERF_CHGCAR`（60³ Si）、`ATOM3D_PERF_TRAJECTORY`（201 帧 GST）指向本地基准文件。
+报告区分提交 FPS、帧间隔、Chrome 进程总 CPU 和采样 RSS；RSS 可能重复计算共享页，不是显存。
