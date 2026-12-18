@@ -161,6 +161,12 @@ self.onmessage = ({ data }) => {
     if (!scene) return;
     try {
       const start = performance.now();
+      if (data.allAtoms === true) {
+        const bytes = scene.full_draw_snapshot();
+        self.postMessage({kind:'snapshot',seq:data.seq,bondDocument:data.bondDocument,
+          bondRevision:data.bondRevision,bytes,sampleMs:performance.now()-start}, [bytes.buffer]);
+        return;
+      }
       const bytes = scene.snapshot(data.params);
       timings.sampleMs += performance.now() - start;
       if (snapshotCache.avoids(bytes,data,data.seq,editRevision)) {

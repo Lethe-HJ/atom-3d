@@ -209,6 +209,13 @@ struct Progressive {
 }
 
 impl Progressive {
+    #[cfg(feature = "bench-full-draw")]
+    fn full_draw(&self) -> bool {
+        self.filename.starts_with("all-atoms-")
+            && self.filename.ends_with(".xyz")
+            && self.periodic.is_none()
+    }
+
     fn new(filename: String, started_ms: f64) -> Self {
         Self {
             filename,
@@ -1021,10 +1028,20 @@ impl App {
         if !load.dirty || load.in_flight.is_some() {
             return Ok(());
         }
+        #[cfg(feature = "bench-full-draw")]
+        let full_draw = load.full_draw() && self.trajectory.is_none();
+        #[cfg(feature = "bench-full-draw")]
+        if full_draw && (!load.done || load.accepted_packet.is_some()) {
+            return Ok(());
+        }
         let (w, h) = self.view.extents(aspect);
         let [x, y, z, qw] = self.view.rotation().to_array();
         let cull_center = frame.center + self.view.target_offset() / frame.scale;
         let request = Object::new();
+        #[cfg(feature = "bench-full-draw")]
+        if full_draw {
+            set_field(&request, "allAtoms", true.into())?;
+        }
         let params = Float64Array::from(
             &[
                 cull_center.x,
@@ -1558,7 +1575,11 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                     .as_ref()
                     .map_or(bounds, |info| info.fit_bounds(bounds, load.periodic));
                 load.bounds = Some(bounds);
-                if load.frame.is_none() {
+                #[cfg(feature = "bench-full-draw")]
+                let can_fit = !load.full_draw() || done;
+                #[cfg(not(feature = "bench-full-draw"))]
+                let can_fit = true;
+                if load.frame.is_none() && can_fit {
                     load.frame = Some(Frame::from_bounds(bounds));
                     // A late block never reframes the camera automatically.
                     app.view = View::default();

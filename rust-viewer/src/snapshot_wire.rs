@@ -6,6 +6,8 @@ use glam::DVec3;
 
 pub(crate) const RECORD_BYTES: usize = 29;
 pub(crate) const SNAPSHOT_BUDGET: usize = 24_576;
+#[cfg(feature = "bench-full-draw")]
+pub(crate) const FULL_DRAW_LIMIT: usize = 4_194_304;
 #[cfg(feature = "wasm-ui")]
 pub(crate) const MAX_FILE_BYTES: f64 = 2_147_483_648.0;
 pub(crate) fn record_size(has_ids: bool) -> usize {
@@ -22,7 +24,11 @@ pub(crate) struct ViewSnapshot {
 #[cfg(feature = "wasm-ui")]
 pub(crate) fn decode_snapshot(bytes: &[u8], has_ids: bool) -> Result<ViewSnapshot, &'static str> {
     let width = record_size(has_ids);
-    if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
+    #[cfg(feature = "bench-full-draw")]
+    let limit = FULL_DRAW_LIMIT;
+    #[cfg(not(feature = "bench-full-draw"))]
+    let limit = SNAPSHOT_BUDGET;
+    if bytes.len() % width != 0 || bytes.len() / width > limit {
         return Err("无效的 Worker 预览缓冲。");
     }
     let count = bytes.len() / width;

@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { macEnvironment, startRssSampler } from './baseline_metrics.mjs';
 
+class FullDrawFinished extends Error {}
+
 const executable = process.argv[2];
 assert(executable, 'Supply a Chrome or Chrome for Testing headless binary.');
 const fullFile = process.argv[3] && resolve(process.argv[3]);
@@ -325,6 +327,12 @@ try {
   assert(adapter, 'No WebGPU adapter available');
   if (native) assert.equal(adapter.fallback, false, 'selected a fallback adapter');
   console.log(JSON.stringify({ adapter, surfaceMode }));
+  if (process.env.ATOM3D_FULL_DRAW_RESULT) {
+    const { runFullDraw } = await import('./full_atom_draw.mjs');
+    await runFullDraw({root,url,js,poll,send,choose,metrics,native,adapter,unexpected});
+    throw new FullDrawFinished();
+  }
+
   if (process.env.ATOM3D_PERF_RESULT) {
     const { perfMatrix } = await import('./performance_matrix.mjs');
     await perfMatrix({ cdp, chrome, url, js, poll, send, choose, state, metrics, native, adapter, unexpected });
@@ -2274,6 +2282,8 @@ try {
     full, cadence, periodic, adapter,
     caveat: native ? 'rAF pacing, not physical presentation or GPU time' : 'Headless SwiftShader; no M5 performance claim',
   }, null, 2));
+} catch(error) {
+  if (!(error instanceof FullDrawFinished)) throw error;
 } finally {
   if (stopRss) await stopRss();
   socket?.close();

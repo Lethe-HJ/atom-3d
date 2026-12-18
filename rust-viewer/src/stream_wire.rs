@@ -372,6 +372,25 @@ impl StreamingXyz {
             .unwrap_or_default()
     }
 
+    #[cfg(all(feature = "wasm-structure", feature = "bench-full-draw"))]
+    pub fn full_draw_snapshot(&self) -> Result<Box<[u8]>, JsValue> {
+        let count = self.parsed() as usize;
+        if !self.parser.is_finished()
+            || self.parser.header().is_some()
+            || count > crate::snapshot_wire::FULL_DRAW_LIMIT
+        {
+            return Err(js_error(
+                "全量测试只接受已读完的普通 XYZ，并限制在 4,194,304 个原子内。",
+            ));
+        }
+        let mut out = Vec::with_capacity(count * RECORD_BYTES);
+        for row in 0..count as u32 {
+            let atom = self.scene.atom(row);
+            encode_atom(&mut out, atom.id, atom.point, atom.element);
+        }
+        Ok(out.into_boxed_slice())
+    }
+
     // fixed layout: center xyz, scale, normalized view rotation xyzw, half extents.
     pub fn snapshot(&self, params: &[f64]) -> Result<Box<[u8]>, JsValue> {
         let atoms = self.scene.snapshot(&view_request(params)?);

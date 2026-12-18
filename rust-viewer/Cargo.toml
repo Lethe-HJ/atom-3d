@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 default = ["bond-inference", "charge-density"]
 bond-inference = []
 charge-density = []
+# Local benchmark only; never enabled in a release build.
+bench-full-draw = []
 # Build lanes, selected independently by build.sh. No renderer in the Workers.
 wasm-ui = ["dep:wgpu", "dep:bytemuck", "dep:wasm-bindgen-futures", "dep:web-sys"]
 wasm-structure = []
