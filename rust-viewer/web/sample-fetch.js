@@ -6,6 +6,11 @@ const MiB = 1024 * 1024;
 const MAX_ASSET_BYTES = 384 * MiB;
 const MAX_CACHE_BYTES = 512 * MiB;
 const MAX_ENTRIES = 64;
+// Staging is separate from the completed-cache budget. Bound all in-flight
+// reservations together so a failed or cancelled download can't evict a hit
+// and concurrent readers can't each stage a maximum-size file.
+const MAX_STAGED_BYTES = MAX_ASSET_BYTES;
+const MAX_STAGED_ENTRIES = 8;
 const CHUNK_BYTES = 2 * MiB;
 const MAX_PENDING = 4;
 const PENDING_TTL_MS = 2 * 60 * 60 * 1000;
@@ -141,17 +146,9 @@ function reserve(db, item) {
         return true;
       });
       if (current.some(entry => entry.key === item.target)) return result(false);
-      const evictable = current.filter(entry => !entry.pending).sort((a,b) => a.used - b.used);
-      let bytes = current.reduce((sum, entry) => sum + entry.size, item.size);
-      let count = current.length + 1;
-      let i = 0;
-      while ((bytes > MAX_CACHE_BYTES || count > MAX_ENTRIES) && i < evictable.length) {
-        const old = evictable[i++];
-        bytes -= old.size;
-        count--;
-      }
-      if (bytes > MAX_CACHE_BYTES || count > MAX_ENTRIES) return result(false);
-      for (const old of evictable.slice(0, i)) dropRecord(entries, chunks, old);
+      const staged = current.filter(entry => entry.pending);
+      const bytes = staged.reduce((sum, entry) => sum + entry.size, item.size);
+      if (bytes > MAX_STAGED_BYTES || staged.length >= MAX_STAGED_ENTRIES) return result(false);
       entries.put(item);
       result(true);
     };
@@ -177,11 +174,31 @@ function closeRecord(db, item, count) {
       if (!guard.result) return;
       if (!count) {
         dropRecord(entries, chunks, item);
-      } else {
+        return;
+      }
+      const scan = entries.getAll();
+      scan.onsuccess = () => {
         const {target, pending, ...saved} = item;
+        const completed = scan.result.filter(entry => !entry.pending);
+        if (completed.some(entry => entry.key === target)) {
+          dropRecord(entries, chunks, item);
+          return;
+        }
+        completed.sort((a,b) => a.used - b.used);
+        let bytes = completed.reduce((sum, entry) => sum + entry.size, item.size);
+        let retained = completed.length + 1;
+        let i = 0;
+        while (bytes > MAX_CACHE_BYTES || retained > MAX_ENTRIES) {
+          const old = completed[i++];
+          bytes -= old.size;
+          retained--;
+          dropRecord(entries, chunks, old);
+        }
+        // Eviction and promotion succeed or roll back together. Staging can
+        // fail on a quota-limited browser without touching completed data.
         entries.put({...saved, key:target, count, used:Date.now()});
         entries.delete(item.key);
-      }
+      };
     };
   });
 }
@@ -254,6 +271,7 @@ function recorder(db, key, size, type) {
         if (accepted) await closeRecord(db, item, !failed && offset === size ? count : 0);
       } catch {
         // Cache is optional. The current network response remains usable.
+        await closeRecord(db, item, 0).catch(() => {});
       } finally {
         release();
       }

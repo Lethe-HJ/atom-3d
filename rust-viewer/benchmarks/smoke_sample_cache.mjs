@@ -22,6 +22,7 @@ const large = '/samples/qa-multichunk.xyz';
 const cancel = '/samples/qa-canceled.xyz';
 const overflow = '/samples/qa-too-large.xyz';
 const eviction = '/samples/qa-evict.xyz';
+const pressure = '/samples/qa-cancel-under-pressure.xyz';
 const real = '/atom-3d/sample-data/v1/qa-full-size.xyz';
 const realFile = process.env.ATOM3D_IDB_LARGE_PATH;
 const realSize = realFile ? (await stat(realFile)).size : 0;
@@ -52,10 +53,14 @@ const server = createServer(async (req, res) => {
     file.pipe(res);
     return;
   }
-  if (path === large || path === cancel || path === overflow || path === eviction) {
+  if ([large, cancel, overflow, eviction, pressure].includes(path)) {
     res.writeHead(200, {'Content-Length':path === overflow ? 400*1024*1024 : bytes.length,
       'Content-Type':'application/octet-stream', 'Cache-Control':'no-store'});
     if (path === overflow) { res.flushHeaders(); return; }
+    if (path === pressure && count(path) === 1) {
+      res.write(bytes.subarray(0, 2 * 1024 * 1024));
+      return; // intentionally leave the first download unfinished
+    }
     res.end(bytes);
     return;
   }
@@ -117,8 +122,9 @@ try {
     if(r.exceptionDetails)throw Error(r.result.description ?? r.exceptionDetails.text);
     return r.result.value;
   };
-  const poll=async expression=>{
-    for(let i=0;i<240;i++) { if(await js(expression))return;await sleep(40); }
+  const poll=async (expression, timeout=10_000)=>{
+    const until=Date.now()+timeout;
+    while(Date.now()<until) { if(await js(expression))return;await sleep(40); }
     throw Error('Cache test timed out: '+expression+'; '+await js('document.querySelector("#status")?.textContent'));
   };
   const db = `new Promise((ok,bad)=>{const x=indexedDB.open('atom3d-hosted-samples-v1',1);
@@ -141,13 +147,13 @@ try {
     await js('document.querySelector("#sample-menu").showPopover()');
     await poll('!document.querySelector("#sample-select").disabled');
   };
-  const openSample=async (label, name, expectedDouble=true)=>{
+  const openSample=async (label, name, expectedDouble=true, timeout)=>{
     await openMenu();
     await js(`(()=>{const s=document.querySelector('#sample-select');
       s.value=[...s.options].find(x=>x.textContent.includes(${JSON.stringify(label)})).value;
       s.dispatchEvent(new Event('change'));document.querySelector('#sample-open').click();})()`);
     await poll('document.querySelector("#structure").textContent.includes('+JSON.stringify(name)+')');
-    await poll('document.querySelector("#scene").dataset.importState === "complete"');
+    await poll('document.querySelector("#scene").dataset.importState === "complete"',timeout);
     if(expectedDouble)await poll('document.querySelector("#scene").dataset.bondDouble === "1"');
   };
   const ethene=()=>openSample('乙烯 SDF','ethene.sdf');
@@ -209,11 +215,50 @@ try {
     const r=await fetchSample('${overflow}'); await r.body.cancel();})()`);
   assert(!(await js(`(${entries})()`)).some(x=>x.key.endsWith(overflow)||x.target?.endsWith(overflow)));
 
+  // Fill the budget with metadata padding, but prove hits for two genuine
+  // multi-chunk records using their bytes and server request counts.
+  const pressureMetadata=fill=>js(`(async()=>{const d=await (${db});
+    await new Promise((ok,bad)=>{const t=d.transaction('entries','readwrite'), e=t.objectStore('entries');
+      t.oncomplete=ok;t.onabort=()=>bad(t.error);
+      const q=e.getAll();q.onsuccess=()=>{
+        const oldest=q.result.find(x=>x.key.endsWith('${large}'));
+        e.put({...oldest,used:0});
+        if(${fill})e.put({key:'padding',generation:'padding',size:495*1024*1024,
+          used:Date.now(),count:1,type:'application/octet-stream'});
+      };
+    });d.close();})()`);
+  await pressureMetadata(true);
+  const cacheBytes=rows=>rows.filter(x=>!x.pending).reduce((sum,x)=>sum+x.size,0);
+  const cap=512*1024*1024;
+  const beforePressure=cacheBytes(await js(`(${entries})()`));
+  assert(beforePressure <= cap && beforePressure + bytes.length > cap);
+  await js(`(async()=>{const {fetchSample}=await import('./sample-fetch.js');
+    const r=await fetchSample('${pressure}');globalThis.stagedReader=r.body.getReader();
+    await stagedReader.read();})()`);
+  await poll(`(${entries})().then(rows=>rows.some(x=>x.pending && x.target.endsWith('${pressure}')))`);
+  assert.equal(cacheBytes(await js(`(${entries})()`)),beforePressure,'reservation evicted a completed sample');
+  await js('stagedReader.cancel()');
+  await poll(`(${entries})().then(rows=>!rows.some(x=>x.pending && x.target.endsWith('${pressure}')))`);
+  assert(!(await js(`(${entries})()`)).some(x=>x.key.endsWith(pressure)));
+  blocked.add(cancel);
+  for (const path of [large,cancel]) {
+    assert.deepEqual(await inspect(path),{source:'indexeddb',size:bytes.length,hash:digest});
+  }
+  assert.equal(count(large),1);
+  assert.equal(count(cancel),2);
+  await pressureMetadata(false);
+  assert.deepEqual(await inspect(pressure),{source:null,size:bytes.length,hash:digest});
+  assert.equal(count(pressure),2);
+  const promoted=await js(`(${entries})()`);
+  assert(cacheBytes(promoted)<=cap && promoted.some(x=>x.key.endsWith(pressure)) &&
+    promoted.some(x=>x.key.endsWith(cancel)) && !promoted.some(x=>x.key.endsWith(large)));
+
   // Age some synthetic metadata rather than allocating hundreds of MB to
   // verify the byte-budget eviction transaction.
   await js(`(async()=>{const d=await (${db});
     await new Promise((ok,bad)=>{const t=d.transaction('entries','readwrite'), e=t.objectStore('entries');
       t.oncomplete=ok;t.onabort=()=>bad(t.error);
+      e.delete('padding');
       for(let i=0;i<3;i++) e.put({key:'old'+i,generation:'old'+i,size:190*1024*1024,used:i,count:1,type:'application/octet-stream'});
     });d.close();})()`);
   assert.deepEqual(await inspect(eviction),{source:null,size:bytes.length,hash:digest});
@@ -238,7 +283,7 @@ try {
   if (realFile) {
     const readLarge = async () => {
       const expected=String(process.env.ATOM3D_IDB_LARGE_ROWS ?? 10000000);
-      await openSample('QA hosted 10M XYZ','qa-full-size.xyz',false);
+      await openSample('QA hosted 10M XYZ','qa-full-size.xyz',false,120_000);
       await poll('document.querySelector("#scene").dataset.importState === "complete" && '+
         'document.querySelector("#scene").dataset.importParsed === '+JSON.stringify(expected));
       const metrics = await js('({...document.querySelector("#scene").dataset})');
@@ -258,7 +303,7 @@ try {
     assert.equal(count(real),1);
     console.log(JSON.stringify({hostedLarge:{bytes:realSize, cold,warm, fileRequests:count(real)}}));
   }
-  console.log('IndexedDB: no startup open, first network then persistent Worker hit, saved download, chunk byte parity, cancellation, size cap, LRU, clear, and storage-unavailable fallback passed.');
+  console.log('IndexedDB: no startup open, first network then persistent Worker hit, saved download, chunk byte parity, cancellation under eviction pressure, size cap, LRU, clear, and storage-unavailable fallback passed.');
 } finally {
   socket?.close();
   if(chrome && chrome.exitCode === null){
