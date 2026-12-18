@@ -17,14 +17,21 @@ CARGO_PROFILE_RELEASE_OPT_LEVEL=${ATOM3D_UI_OPT_LEVEL:-s} lane wasm-ui atom3d "$
 lane wasm-structure structure "$@"
 lane wasm-trajectory trajectory "$@"
 lane wasm-density density "$@"
-# Binaryen is a pinned build tool, not a shipped JS dependency. Build workers
-# for speed and run the final size pass only for the browser entry.
+# Binaryen is a pinned build tool, not a shipped JS dependency. Size-tune
+# the entry and speed-tune the parsers without relaxing floating point rules.
 optimizer=${WASM_OPT:-./tools/node_modules/.bin/wasm-opt}
 if [ -x "$optimizer" ]; then
-  "$optimizer" "$dist/pkg/atom3d_bg.wasm" -Oz --enable-bulk-memory \
-    --enable-reference-types --enable-sign-ext --enable-multivalue --strip-dwarf \
-    -o "$dist/pkg/atom3d_bg.wasm.opt"
-  mv "$dist/pkg/atom3d_bg.wasm.opt" "$dist/pkg/atom3d_bg.wasm"
+  optimize_wasm() {
+    module=$1
+    mode=$2
+    "$optimizer" "$dist/pkg/${module}_bg.wasm" "$mode" --enable-bulk-memory \
+      --enable-reference-types --enable-sign-ext --enable-multivalue --strip-dwarf \
+      -o "$dist/pkg/${module}_bg.wasm.opt"
+    mv "$dist/pkg/${module}_bg.wasm.opt" "$dist/pkg/${module}_bg.wasm"
+  }
+  optimize_wasm atom3d -Oz
+  optimize_wasm structure -O3
+  optimize_wasm trajectory -O3
 fi
 # Strip disabled controls and omit its runtime entirely.
 if grep -q '^export class DensityVolume' "$dist/pkg/density.js"; then
