@@ -7,7 +7,7 @@ use crate::{
 use glam::DVec3;
 use std::{collections::VecDeque, fmt::Write};
 
-pub const EDIT_LIMIT: u32 = 100_000;
+use crate::EDIT_LIMIT;
 const HISTORY_COMMANDS: usize = 128;
 const HISTORY_ROWS: usize = 200_000;
 pub const EXPORT_ROWS: u32 = 4_096;

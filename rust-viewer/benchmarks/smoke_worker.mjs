@@ -10,8 +10,8 @@ const input = process.argv[2];
 assert(input, 'Usage: node benchmarks/smoke_worker.mjs path/to/input.xyz [expected-count]');
 const file = await openAsBlob(input);
 const base = new URL('../dist/', import.meta.url);
-const bindings = await import(new URL('pkg/atom3d.js', base));
-bindings.initSync({ module: await readFile(fileURLToPath(new URL('pkg/atom3d_bg.wasm', base))) });
+const bindings = await import(new URL('pkg/structure.js', base));
+bindings.initSync({ module: await readFile(fileURLToPath(new URL('pkg/structure_bg.wasm', base))) });
 
 const start = performance.now();
 let frame;

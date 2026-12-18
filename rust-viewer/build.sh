@@ -1,18 +1,37 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-cargo build --locked --release --target wasm32-unknown-unknown "$@"
 dist=${ATOM3D_DIST_DIR:-dist}
 mkdir -p "$dist/pkg" "$dist/samples"
 cp web/viewer.css web/xyz-worker.js web/trajectory-worker.js web/sample-fetch.js web/snapshot-cache.js "$dist/"
-wasm-bindgen --target web --no-typescript --out-dir "$dist/pkg" --out-name atom3d \
-  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/atom3d_viewer.wasm"
-# wasm-bindgen's generated public classes are authoritative for this build.
-# Strip disabled controls (rather than hiding them) and omit its Worker file.
-if grep -q '^export class DensityVolume' "$dist/pkg/atom3d.js"; then
+lane() {
+  feature=$1
+  output=$2
+  shift 2
+  cargo build --locked --release --target wasm32-unknown-unknown --features "$feature" "$@"
+  wasm-bindgen --target web --no-typescript --out-dir "$dist/pkg" --out-name "$output" \
+    "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/atom3d_viewer.wasm"
+}
+# Preserve speed-optimized scientific Worker code; favor transfer size for the UI.
+CARGO_PROFILE_RELEASE_OPT_LEVEL=${ATOM3D_UI_OPT_LEVEL:-s} lane wasm-ui atom3d "$@"
+lane wasm-structure structure "$@"
+lane wasm-trajectory trajectory "$@"
+lane wasm-density density "$@"
+# Binaryen is a pinned build tool, not a shipped JS dependency. Build workers
+# for speed and run the final size pass only for the browser entry.
+optimizer=${WASM_OPT:-./tools/node_modules/.bin/wasm-opt}
+if [ -x "$optimizer" ]; then
+  "$optimizer" "$dist/pkg/atom3d_bg.wasm" -Oz --enable-bulk-memory \
+    --enable-reference-types --enable-sign-ext --enable-multivalue --strip-dwarf \
+    -o "$dist/pkg/atom3d_bg.wasm.opt"
+  mv "$dist/pkg/atom3d_bg.wasm.opt" "$dist/pkg/atom3d_bg.wasm"
+fi
+# Strip disabled controls and omit its runtime entirely.
+if grep -q '^export class DensityVolume' "$dist/pkg/density.js"; then
   cp web/density-worker.js "$dist/"
 else
-  rm -f "$dist/density-worker.js"
+  rm -f "$dist/density-worker.js" "$dist/pkg/density.js" "$dist/pkg/density_bg.wasm" \
+    "$dist/density-worker.js.gz" "$dist/pkg/density.js.gz" "$dist/pkg/density_bg.wasm.gz"
 fi
 python3 - "$dist" <<'PY'
 from pathlib import Path
@@ -20,7 +39,9 @@ import re
 import sys
 
 out = Path(sys.argv[1])
-exports = (out / "pkg" / "atom3d.js").read_text(encoding="utf-8")
+exports = (out / "pkg" / "structure.js").read_text(encoding="utf-8")
+if (out / "pkg" / "density.js").is_file():
+    exports += (out / "pkg" / "density.js").read_text(encoding="utf-8")
 html = Path("web/index.html").read_text(encoding="utf-8")
 for feature, export in (("bond-inference", "BondSnapshot"), ("charge-density", "DensityVolume")):
     rule = rf"^[ \t]*<!-- feature:{feature} -->\n(.*?)^[ \t]*<!-- end-feature:{feature} -->\n"
@@ -32,3 +53,4 @@ for feature, export in (("bond-inference", "BondSnapshot"), ("charge-density", "
 PY
 cp web/samples/* "$dist/samples/"
 python3 benchmarks/generate_sample_grid.py "$dist/samples/carbon-grid.xyz"
+python3 benchmarks/prepare_startup_assets.py "$dist"

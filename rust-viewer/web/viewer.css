@@ -192,3 +192,5 @@ legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
 .viewport:has(canvas[data-file-hover]) .drop-hint { display: grid; }
 .hint .drop-caption { display: inline; height: auto; width: auto; background: none; border-radius: 0; margin: 0; }
 @media (max-width: 740px) { .hint .drop-caption { display: none; } }
+
+#sample-catalog-status:empty { display: none; }

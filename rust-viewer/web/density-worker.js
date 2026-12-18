@@ -1,5 +1,4 @@
-import {fetchSample} from './sample-fetch.js';
-import init, {DensityVolume} from './pkg/atom3d.js';
+import init, {DensityVolume} from './pkg/density.js';
 
 const FILE_LIMIT = 128 * 1024 * 1024;
 const SAMPLE = '/atom-3d/sample-data/v1/CHGCAR-pyrho-Si.vasp';
@@ -15,7 +14,7 @@ self.onmessage = async ({data}) => {
     owner = {document:data.document, instance:data.instance};
     try {
       const start = performance.now();
-      const source = data.sample === true ? await fetchSample(SAMPLE) : data.file;
+      const source = data.sample === true ? await (await import('./sample-fetch.js')).fetchSample(SAMPLE) : data.file;
       const size = typeof source?.size === 'number' ? source.size : Number(source?.headers.get('content-length'));
       if (!(0 < size && size <= FILE_LIMIT)) throw new Error('CHGCAR 必须非空且不超过 128 MiB。');
       const contents = await source.arrayBuffer();

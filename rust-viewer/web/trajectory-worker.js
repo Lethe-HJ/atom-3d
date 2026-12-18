@@ -1,7 +1,6 @@
 import {SnapshotCache} from './snapshot-cache.js';
-import {fetchSample} from './sample-fetch.js';
 // Browser I/O and request glue; frame indexing, parsing and sampling stay in WASM.
-import init, * as capabilities from './pkg/atom3d.js';
+import init, * as capabilities from './pkg/trajectory.js';
 const { BondSnapshot, StreamingXyz, TrajectoryIndexer } = capabilities;
 
 // One compact copy during the already-required sequential scan. On macOS,
@@ -211,7 +210,7 @@ self.onmessage = ({data}) => {
     (async()=>{
       let file=data.file;
       if(data.kind==='sample'){
-        const response=await fetchSample(data.url);
+        const response=await (await import('./sample-fetch.js')).fetchSample(data.url);
         const length=Number(response.headers.get('content-length'));
         if (!(0 < length && length <= 2147483648)) throw new Error('轨迹样本大小无效。');
         file=await response.blob();

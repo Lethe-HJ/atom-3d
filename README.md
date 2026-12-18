@@ -2,6 +2,9 @@
 
 atom-3d 是在浏览器本地查看和编辑原子、分子与晶体结构的项目。
 
+[打开正式工作台](https://81.71.84.163/atom-3d/) · [v0.1.0 发布说明](https://github.com/Lethe-HJ/atom-3d/releases/tag/v0.1.0)
+使用支持 WebGPU 的新版桌面 Chrome。可以拖入文件或从样本库加载；本地结构不会上传。
+
 ## 新开发入口：Rust / WASM + wgpu
 
 运行 `./rust-viewer/build.sh`，再以静态站点方式打开 `rust-viewer/dist/`。安装、运行和测试见

@@ -239,6 +239,7 @@ try {
 
     await click('button[popovertarget="sample-menu"]:not([popovertargetaction])');
     await poll('document.querySelector("#sample-menu").matches(":popover-open")');
+    await poll('!document.querySelector("#sample-select").disabled');
     const count = await js('document.querySelector("#sample-select").options.length - 1');
     assert(count >= 21, 'test structure catalog disappeared');
     assert.equal(await js('document.querySelector("#sample-open").disabled'), true);
@@ -424,7 +425,7 @@ try {
     // Skewed synthetic cell in a real isolated Worker, then exercise the public
     // buttons and exact pointer picking with the independently loaded source data.
     const skew = await js(`new Promise((resolve, reject) => {
-      const pkg = new URL('./pkg/atom3d.js', location.href).href;
+      const pkg = new URL('./pkg/structure.js', location.href).href;
       const program = \`import init, { PeriodicCrystal } from \${JSON.stringify(pkg)};
         try {
           await init();
@@ -875,6 +876,7 @@ try {
     const stage = async label => {
       await js('(()=>{const box=document.querySelector("#sample-select"); const option=[...box.options].find(o=>o.textContent.includes('+JSON.stringify(label)+'));if(!option)throw Error("sample not listed");box.value=option.value;box.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#sample-open").click();})()');
     };
+    await js('document.querySelector("#sample-menu").showPopover()');
     await poll('!document.querySelector("#sample-select").disabled');
     await stage('乙烯 SDF · 文件自带双键');
     await poll(state('importState')+' === "complete" && '+state('bondExplicit')+' === "true" && '+state('bondDouble')+' === "1"');
@@ -1595,9 +1597,10 @@ try {
     const omitDensity = process.env.ATOM3D_OMIT_CHARGE_DENSITY === '1';
     const fixture = name => join(dist, 'samples', name);
     assert.deepEqual(await js(`(async()=>{
-      const m=await import('./pkg/atom3d.js');
+      const m=await import('./pkg/structure.js');
+      const d=await import('./pkg/density.js').catch(()=>({}));
       const e=id=>!!document.getElementById(id);
-      return [typeof m.BondSnapshot==='function', typeof m.DensityVolume==='function',
+      return [typeof m.BondSnapshot==='function', typeof d.DensityVolume==='function',
         e('bond-inference'),e('bond-mode'),e('density-panel'),e('density-file'),e('density-pick-mode')];
     })()`),[!omitInference,!omitDensity,!omitInference,!omitInference,!omitDensity,!omitDensity,!omitDensity]);
     if (omitDensity) {

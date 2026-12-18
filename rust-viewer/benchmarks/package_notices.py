@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / "dist"
 shutil.copyfile(ROOT.parent / "LICENSE", DEST / "LICENSE.txt")
 metadata = json.loads(subprocess.check_output(
-    ["cargo", "metadata", "--locked", "--format-version", "1",
+    ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1",
      "--filter-platform", "wasm32-unknown-unknown"], cwd=ROOT,
 ))
 seen = set()

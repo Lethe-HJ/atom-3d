@@ -121,4 +121,23 @@ documents the exact file and the M5 acceptance procedure. See the [current roadm
 
 ### 查看绘制帧率
 
-在顶部勾选 **显示 FPS**。画布右上角显示每秒成功提交的绘制帧数；拖动旋转或播放轨迹时观察。静止时按需绘制，读数会降到 0。这不是 GPU 耗时或显示器实际刷新率。
+在右侧 **检查器 → 显示** 下勾选 **显示 FPS**。画布右上角显示每秒成功提交的绘制帧数；拖动旋转或播放轨迹时观察。静止时按需绘制，读数会降到 0。这不是 GPU 耗时或显示器实际刷新率。
+
+
+### 首屏与按需资源
+
+首屏 HTML 内联工作台样式，同时开始加载主界面 JS 和 WASM。初始画面不下载
+导入、轨迹、密度 Worker 或样本目录。打开样本库才拉取目录；选中条目不会下载样本，
+点击加载或下载才开始。打开本地文件时加载对应的 Worker 与独立 WASM；
+本地结构内容不会上传。原子和晶胞用的 1× 渲染管线先就绪，键、密度、4× MSAA
+等管线只在实际绘制时创建，并在后续帧复用。
+
+构建依旧使用 `./build.sh`。发布前在 `rust-viewer/` 执行
+`npm ci --prefix tools --include=dev --ignore-scripts`，以固定版本 Binaryen 对浏览器入口做
+体积优化（Worker 仍按速度优化；生产构建只带 Rust/WASM 生成代码，不带 npm 运行时依赖）。
+部署产物保留原始文件，并为首屏/Worker 代码生成
+确定性的 `.gz` 预压缩副本。Nginx 可在工作台 location 内配置
+[`gzip_static on; gzip_vary on;`](../deploy/startup/nginx-workbench.conf)，保留
+`.wasm` → `application/wasm`。配置前用 `nginx -V` 确认可用
+`http_gzip_static_module`，用实际 HTTPS 请求验证 `Content-Encoding: gzip`；
+单版本部署下不要把无哈希的应用 URL 配成长缓存。

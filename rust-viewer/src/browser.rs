@@ -1,7 +1,7 @@
 use glam::{DVec3, Vec2};
 use js_sys::{Float64Array, Object, Reflect, Uint32Array, Uint8Array};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 use wasm_bindgen::{prelude::*, JsCast};
@@ -17,7 +17,7 @@ use crate::{
     periodic::ReplicaGrid,
     picking::{AtomIdentities, SceneStamp, SubmittedPickFrame},
     runtime::{WorkerEndpoint, WorkerProgram},
-    stream_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
+    snapshot_wire::{decode_snapshot, ViewSnapshot, MAX_FILE_BYTES},
     structure::{parse_crystal_json, Structure},
     view::{cell_corners, cell_lines, DisplayModel, View, ATOM_RADIUS},
     FIXTURE,
@@ -749,7 +749,7 @@ impl App {
         self.cancel_canvas_gesture();
         let saved = if self.editor.available
             && self.trajectory.is_none()
-            && self.progressive.as_ref().is_some_and(|load| load.done && load.declared <= 100_000)
+            && self.progressive.as_ref().is_some_and(|load| load.done && load.declared <= crate::EDIT_LIMIT)
             && self.import.is_some()
         {
             Some(EditableImportBackup {
@@ -1369,7 +1369,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                             return Err("无效的编辑后坐标范围。".into());
                         }
                         let count = number(message, "count")
-                            .filter(|n| (1..=crate::editor::EDIT_LIMIT).contains(n))
+                            .filter(|n| (1..=crate::EDIT_LIMIT).contains(n))
                             .ok_or("无效的编辑后原子数。")?;
                         let load = app.progressive.as_mut().ok_or("结构已关闭。")?;
                         load.bounds = Some(
@@ -1844,10 +1844,68 @@ struct SampleEntry {
 }
 
 fn bind_samples(state: &State, document: &Document) -> Result<(), JsValue> {
-    let catalogue: Rc<Vec<SampleEntry>> = Rc::new(
-        serde_json::from_str(include_str!("../web/samples/catalog.json"))
-            .map_err(|e| JsValue::from_str(&e.to_string()))?,
-    );
+    let menu = required::<Element>(document, "sample-menu")?;
+    let status = required::<Element>(document, "sample-catalog-status")?;
+    let state = state.clone();
+    let document = document.clone();
+    let loading = Rc::new(Cell::new(false));
+    let loaded = Rc::new(Cell::new(false));
+    let load = Rc::new(move || {
+        if loaded.get() || loading.replace(true) {
+            return;
+        }
+        status.set_text_content(Some("正在读取样本列表…"));
+        let (state, document, status) = (state.clone(), document.clone(), status.clone());
+        let (loading, loaded) = (loading.clone(), loaded.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let outcome = async {
+                let window = state.borrow().window.clone();
+                let response = wasm_bindgen_futures::JsFuture::from(
+                    window.fetch_with_str("./samples/catalog.json"),
+                )
+                .await?
+                .dyn_into::<web_sys::Response>()?;
+                if !response.ok() {
+                    return Err(JsValue::from_str("样本列表不可用。"));
+                }
+                let raw = wasm_bindgen_futures::JsFuture::from(response.text()?)
+                    .await?
+                    .as_string()
+                    .ok_or_else(|| JsValue::from_str("无法读取样本列表。"))?;
+                let results = serde_json::from_str::<Vec<SampleEntry>>(&raw)
+                    .map_err(|_| JsValue::from_str("样本列表格式不正确。"))?;
+                install_samples(&state, &document, Rc::new(results))
+            }
+            .await;
+            loading.set(false);
+            if outcome.is_ok() {
+                loaded.set(true);
+                status.set_text_content(None);
+            } else {
+                status.set_text_content(Some("样本列表加载失败；关闭后重新打开可重试。"));
+            }
+        });
+    });
+    // The popover can open while WebGPU is still starting.
+    if menu.matches(":popover-open")? {
+        load();
+    }
+    listen(&menu, "beforetoggle", move |event: Event| {
+        if Reflect::get(&event, &"newState".into())
+            .ok()
+            .and_then(|value| value.as_string())
+            .as_deref() == Some("open")
+        {
+            load();
+        }
+    })
+}
+
+fn install_samples(
+    state: &State,
+    document: &Document,
+    catalogue: Rc<Vec<SampleEntry>>,
+) -> Result<(), JsValue> {
     let select = required::<Element>(document, "sample-select")?;
     let open = required::<Element>(document, "sample-open")?;
     let download = required::<Element>(document, "sample-download")?;

@@ -1,12 +1,16 @@
 pub mod bond_order;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod bond_policy;
 pub mod bonds;
 pub mod chgcar;
 pub mod density_mesh;
-#[cfg(all(target_arch = "wasm32", feature = "charge-density"))]
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "wasm-density",
+    feature = "charge-density"
+))]
 mod density_wire;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-structure"), test))]
 mod editor;
 pub mod extxyz;
 pub mod molfile;
@@ -19,38 +23,76 @@ pub mod trajectory;
 pub mod view;
 pub mod xyz_stream;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(
+    target_arch = "wasm32",
+    any(
+        feature = "wasm-ui",
+        feature = "wasm-structure",
+        feature = "wasm-trajectory"
+    )
+))]
+mod snapshot_wire;
+#[cfg(all(
+    target_arch = "wasm32",
+    any(feature = "wasm-structure", feature = "wasm-trajectory")
+))]
 mod stream_wire;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(
+    target_arch = "wasm32",
+    any(feature = "wasm-ui", feature = "wasm-structure")
+))]
 pub(crate) const FIXTURE: &str = include_str!("../../public/structures/LiFePO4.json");
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-ui"))]
 mod browser;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-ui"))]
 mod gpu;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-ui"))]
 mod fps_browser;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod frame_rate;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod runtime;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod render_mesh;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod picking;
 
-#[cfg(any(all(target_arch = "wasm32", feature = "charge-density"), test))]
+#[cfg(any(
+    all(
+        target_arch = "wasm32",
+        feature = "wasm-ui",
+        feature = "charge-density"
+    ),
+    test
+))]
 mod density_request;
-#[cfg(any(all(target_arch = "wasm32", feature = "charge-density"), test))]
+#[cfg(any(
+    all(
+        target_arch = "wasm32",
+        feature = "wasm-ui",
+        feature = "charge-density"
+    ),
+    test
+))]
 mod feature_mesh;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod gesture;
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod feature_registry;
+
+#[cfg(any(
+    all(
+        target_arch = "wasm32",
+        any(feature = "wasm-ui", feature = "wasm-structure")
+    ),
+    test
+))]
+pub(crate) const EDIT_LIMIT: u32 = 100_000;

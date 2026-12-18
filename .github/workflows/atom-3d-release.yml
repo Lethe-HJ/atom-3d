@@ -27,10 +27,14 @@ jobs:
         run: |
           cargo test --locked
           cargo install wasm-bindgen-cli --version 0.2.100 --locked
+          npm ci --prefix tools --include=dev --ignore-scripts --no-audit --no-fund
           ./build.sh
+          test "$(wc -c < dist/pkg/atom3d_bg.wasm.gz)" -lt 220000
           python3 benchmarks/package_notices.py
           test -s dist/pkg/atom3d_bg.wasm
-          test -s dist/xyz-worker.js
+          for asset in xyz-worker.js trajectory-worker.js density-worker.js sample-fetch.js snapshot-cache.js pkg/structure_bg.wasm pkg/trajectory_bg.wasm pkg/density_bg.wasm; do
+            test -s "dist/$asset"
+          done
       - name: Package browser files
         env:
           TAG: ${{ github.ref_name }}

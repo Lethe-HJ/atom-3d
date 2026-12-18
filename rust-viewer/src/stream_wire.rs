@@ -2,30 +2,35 @@
 use crate::bonds::{
     infer_bonds_with_charges, infer_crystal_bonds, BondAtom, BondLimits, BondMode, BondResult,
 };
+#[cfg(feature = "wasm-trajectory")]
+use crate::trajectory::TrajectoryIndex;
+#[cfg(feature = "wasm-structure")]
 use crate::{
-    editor::{
-        patch_extended_row, xyz_chunk, EditHistory, EditPosition, EditTarget, EDIT_LIMIT,
-        EXPORT_ROWS,
-    },
+    editor::{patch_extended_row, xyz_chunk, EditHistory, EditPosition, EditTarget, EXPORT_ROWS},
     periodic::PeriodicView,
     periodic_preview,
+    structure::{parse_crystal_json, Structure},
+    EDIT_LIMIT,
+};
+use crate::{
+    snapshot_wire::{record_size, RECORD_BYTES, SNAPSHOT_BUDGET},
     stream_scene::{LodRequest, StreamScene},
-    structure::{parse_crystal_json, Element, Structure},
-    trajectory::TrajectoryIndex,
+    structure::Element,
     xyz_stream::XyzStream,
 };
 use glam::{DVec3, Quat};
 use wasm_bindgen::prelude::*;
 
-pub(crate) const RECORD_BYTES: usize = 29;
-pub(crate) const SNAPSHOT_BUDGET: usize = 24_576;
-pub(crate) const MAX_FILE_BYTES: f64 = 2_147_483_648.0;
+#[cfg(feature = "wasm-structure")]
 const EXT_EDIT_FILE_BYTES: u32 = 16 * 1024 * 1024;
+#[cfg(feature = "wasm-structure")]
 const EXT_EXPORT_ROWS: u32 = 512;
 
+#[cfg(feature = "wasm-trajectory")]
 #[wasm_bindgen]
 pub struct TrajectoryIndexer(TrajectoryIndex);
 
+#[cfg(feature = "wasm-trajectory")]
 #[wasm_bindgen]
 impl TrajectoryIndexer {
     #[wasm_bindgen(constructor)]
@@ -60,6 +65,7 @@ pub struct StreamingXyz {
     scene: StreamScene,
     min: DVec3,
     max: DVec3,
+    #[cfg(feature = "wasm-structure")]
     history: Option<Box<EditHistory>>,
 }
 
@@ -76,6 +82,7 @@ impl StreamingXyz {
             scene: StreamScene::new(),
             min: DVec3::splat(f64::INFINITY),
             max: DVec3::splat(f64::NEG_INFINITY),
+            #[cfg(feature = "wasm-structure")]
             history: None,
         }
     }
@@ -132,12 +139,14 @@ impl StreamingXyz {
         values.into_boxed_slice()
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn editable(&self) -> bool {
         self.parser.editable_comment().is_some() && (1..=EDIT_LIMIT).contains(&self.parsed())
     }
 
     /// 0 unavailable, 1 plain XYZ, 2 ExtXYZ, 3 ExtXYZ (coordinates only),
     /// 4 original results would be invalidated (read-only).
+    #[cfg(feature = "wasm-structure")]
     pub fn edit_mode(&self, source_bytes: u32) -> u8 {
         if self.editable() {
             return 1;
@@ -164,6 +173,7 @@ impl StreamingXyz {
         }
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn edit(
         &mut self,
         command: &str,
@@ -243,6 +253,7 @@ impl StreamingXyz {
 
     /// Extra editor IDs are not used by the dense bond computation and
     /// exist only for bounded, structurally edited plain XYZ files.
+    #[cfg(feature = "wasm-structure")]
     pub fn stable_editor_ids(&self, snapshot: &[u8]) -> Result<Box<[u32]>, JsValue> {
         let Some(ids) = self.history.as_ref().and_then(|h| h.stable_ids()) else {
             return Ok(Box::new([]));
@@ -257,6 +268,7 @@ impl StreamingXyz {
             .map(Vec::into_boxed_slice)
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn xyz_export_chunk(&self, from: u32) -> Result<Box<[u8]>, JsValue> {
         if !self.editable() || from >= self.parsed() || from % EXPORT_ROWS != 0 {
             return Err(js_error("无有效的 XYZ 导出区块。"));
@@ -265,19 +277,23 @@ impl StreamingXyz {
         Ok(xyz_chunk(&self.scene, comment, from).into_boxed_slice())
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn xyz_export_rows_per_chunk(&self) -> u32 {
         EXPORT_ROWS
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn ext_export_rows_per_chunk(&self) -> u32 {
         EXT_EXPORT_ROWS
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn ext_export_range(&self, from: u32, size: u32) -> Result<Box<[u32]>, JsValue> {
         let [lo, hi] = self.ext_source_chunk(from, size)?;
         Ok(Box::new([lo, hi]))
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn ext_export_chunk(
         &self,
         from: u32,
@@ -340,6 +356,7 @@ impl StreamingXyz {
             .map_or(-1, |row| row as i32))
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn row_range(&self, row: u32) -> Box<[u32]> {
         self.parser
             .source_row_range(row)
@@ -366,6 +383,7 @@ impl StreamingXyz {
     }
 }
 
+#[cfg(feature = "wasm-structure")]
 impl StreamingXyz {
     fn ext_source_chunk(&self, from: u32, size: u32) -> Result<[u32; 2], JsValue> {
         if !matches!(self.edit_mode(size), 2 | 3)
@@ -395,6 +413,7 @@ impl StreamingXyz {
 }
 
 /// Rust/WASM source for virtual supercells. Only the source cell is stored.
+#[cfg(feature = "wasm-structure")]
 #[wasm_bindgen]
 pub struct PeriodicCrystal {
     source: Structure,
@@ -403,8 +422,10 @@ pub struct PeriodicCrystal {
     oxidation_signs: Option<Vec<i8>>,
 }
 
+#[cfg(feature = "wasm-structure")]
 const MAX_PERIODIC_ATOMS: u64 = 20_000_000;
 
+#[cfg(feature = "wasm-structure")]
 #[wasm_bindgen]
 impl PeriodicCrystal {
     #[wasm_bindgen(constructor)]
@@ -475,6 +496,7 @@ impl PeriodicCrystal {
     }
 }
 
+#[cfg(feature = "wasm-structure")]
 impl PeriodicCrystal {
     fn model(&self) -> PeriodicView<'_> {
         PeriodicView::new(&self.source, self.repeats, MAX_PERIODIC_ATOMS).expect("validated cell")
@@ -516,50 +538,6 @@ fn encode_atom(out: &mut Vec<u8>, id: u32, point: DVec3, element: Element) {
         out.extend(coordinate.to_le_bytes());
     }
     out.push(element.index());
-}
-
-fn record_size(has_ids: bool) -> usize {
-    RECORD_BYTES + if has_ids { 8 } else { 0 }
-}
-
-pub(crate) struct ViewSnapshot {
-    pub structure: Structure,
-    pub rows: Vec<u32>,
-    pub explicit_ids: Option<Vec<i64>>,
-}
-
-pub(crate) fn decode_snapshot(bytes: &[u8], has_ids: bool) -> Result<ViewSnapshot, &'static str> {
-    let width = record_size(has_ids);
-    if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
-        return Err("无效的 Worker 预览缓冲。");
-    }
-    let count = bytes.len() / width;
-    let mut rows = Vec::with_capacity(count);
-    let mut explicit_ids = has_ids.then(|| Vec::with_capacity(count));
-    let mut positions = Vec::with_capacity(count);
-    let mut elements = Vec::with_capacity(count);
-    for row in bytes.chunks_exact(width) {
-        let xyz = std::array::from_fn(|axis| {
-            let at = 4 + axis * 8;
-            f64::from_le_bytes(row[at..at + 8].try_into().unwrap())
-        });
-        let point = DVec3::from_array(xyz);
-        if !point.is_finite() {
-            return Err("Worker 预览坐标无效。");
-        }
-        let element = Element::from_index(row[28]).ok_or("Worker 预览元素无效。")?;
-        rows.push(u32::from_le_bytes(row[..4].try_into().unwrap()));
-        if let Some(ids) = &mut explicit_ids {
-            ids.push(i64::from_le_bytes(row[RECORD_BYTES..].try_into().unwrap()));
-        }
-        positions.push(point);
-        elements.push(element);
-    }
-    Ok(ViewSnapshot {
-        structure: Structure::from_sample(positions, elements),
-        rows,
-        explicit_ids,
-    })
 }
 
 /// Cached in the Worker. For a bounded-size molecular frame, infer against
@@ -621,6 +599,7 @@ impl BondSnapshot {
         self.visible(bytes, has_ids, id, None, None)
     }
 
+    #[cfg(feature = "wasm-structure")]
     pub fn infer_crystal(
         &mut self,
         bytes: &[u8],
@@ -790,6 +769,7 @@ impl BondSnapshot {
 
 /// First explicit MOL/SDF record. File bonds remain authoritative; endpoints
 /// are mapped to the matching viewport after spatial culling.
+#[cfg(feature = "wasm-structure")]
 #[wasm_bindgen]
 pub struct ExplicitMolecule {
     scene: StreamScene,
@@ -798,6 +778,7 @@ pub struct ExplicitMolecule {
     edges: Vec<crate::molfile::ExplicitBond>,
 }
 
+#[cfg(feature = "wasm-structure")]
 #[wasm_bindgen]
 impl ExplicitMolecule {
     #[wasm_bindgen(constructor)]

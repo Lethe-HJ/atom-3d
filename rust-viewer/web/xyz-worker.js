@@ -1,6 +1,5 @@
 import {SnapshotCache} from './snapshot-cache.js';
-import {fetchSample} from './sample-fetch.js';
-import init, * as capabilities from './pkg/atom3d.js';
+import init, * as capabilities from './pkg/structure.js';
 const { BondSnapshot, ExplicitMolecule, PeriodicCrystal, StreamingXyz } = capabilities;
 
 const FIRST_BYTES = 64 * 1024;
@@ -261,7 +260,7 @@ self.onmessage = ({ data }) => {
     (async()=>{
       let file=data.file;
       if(data.kind==='sample') {
-        const response=await fetchSample(data.url);
+        const response=await (await import('./sample-fetch.js')).fetchSample(data.url);
         const length=Number(response.headers.get('content-length'));
         if(data.format==='molfile' || data.format==='crystal') {
           if (!(0 < length && length <= 8*1024*1024)) throw new Error('MOL/SDF 样本大小无效。');
