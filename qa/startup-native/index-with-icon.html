@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%20fill%3D%22none%22%20stroke%3D%22%2386f6d7%22%20stroke-width%3D%222%22%3E%3Cpath%20d%3D%22M16%203%2028%209.5v13L16%2029%204%2022.5v-13L16%203Z%20M4%209.5%2016%2016l12-6.5M16%2016v13%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="modulepreload" href="./pkg/atom3d.js">
+  <link rel="preload" as="fetch" type="application/wasm" href="./pkg/atom3d_bg.wasm" crossorigin fetchpriority="high">
+  <style>
+:root {
+  color-scheme: dark;
+  font: 13px/1.5 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background: #101720;
+  color: #e6edf2;
+  --page: #101720;
+  --panel: #151e29;
+  --raised: #1a2633;
+  --control: #202d3b;
+  --border: #334455;
+  --muted: #a8b9c9;
+  --accent: #8ce5cd;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100dvh; min-height: 410px; overflow: hidden; }
+button, input, select { font: inherit; }
+button, .button, select, input:not([type=checkbox],[type=file],[type=range]) {
+  color: inherit; min-height: 33px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--control); padding: 5px 10px;
+}
+button, .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+button:not(:disabled), .button, summary, select:not(:disabled) { cursor: pointer; }
+button:hover:not(:disabled), .button:hover, .button:focus-within { background: #2b3b4d; border-color: #536c81; }
+button:disabled, .file-action:has(:disabled), fieldset:disabled { opacity: .54; }
+.file-action:has(:disabled) { cursor: default; }
+:focus-visible, .file-action:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.solid, .button.solid { background: var(--accent); border-color: var(--accent); color: #102923; font-weight: 690; }
+button.solid:hover:not(:disabled), .button.solid:hover, .button.solid:focus-within { background: #c2ffed; }
+button.danger { color: #ffadad; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a.button { text-decoration: none; }
+svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+p, h1, h2, h3 { margin: 0; }
+.fine { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.control-row { display: flex; align-items: center; gap: 8px; min-height: 29px; }
+input[type=range], input[type=checkbox] { accent-color: var(--accent); }
+input[type=checkbox] { flex: none; width: 15px; height: 15px; margin: 0; }
+input[type=range] { margin: 0; min-width: 0; }
+label:has(input[type=checkbox]:not(:disabled)) { cursor: pointer; }
+
+.appbar { display: flex; align-items: center; gap: 22px; min-height: 59px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid #2a3949; }
+.identity { display: flex; align-items: center; gap: 9px; white-space: nowrap; line-height: 1.05; }
+.identity strong { font-size: 18px; font-weight: 760; letter-spacing: -.055em; }
+.identity strong span { color: var(--accent); }
+.identity small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; letter-spacing: .11em; }
+.brand-mark { width: 28px; height: 28px; color: var(--accent); }
+.brand-mark circle { fill: var(--accent); stroke: var(--panel); }
+.app-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.app-actions .menu-button { padding-inline: 7px; }
+.app-actions .file-action { margin-right: -5px; }
+.file-action { position: relative; }
+.file-action input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.file-action input:disabled { cursor: inherit; }
+.app-meta { display: flex; align-items: center; gap: 11px; margin-inline-start: auto; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.local-only::before, .status-light, .view-badge i { display: inline-block; background: var(--accent); border-radius: 50%; width: 5px; height: 5px; content: ""; vertical-align: middle; margin-right: 5px; }
+.engine-tag { padding: 3px 7px; background: #111a24; border: 1px solid #304351; border-radius: 4px; font: 11px var(--mono); }
+.flyout {
+  position: fixed; inset: 59px auto auto 136px; margin: 0; width: min(350px, calc(100vw - 24px));
+  max-height: calc(100dvh - 72px); overflow: auto; background: var(--panel); border: 1px solid #4b6174;
+  color: #e6edf2; border-radius: 10px; padding: 15px; box-shadow: 0 14px 44px #070a10bb;
+}
+.flyout > * + * { margin-top: 9px; }
+.flyout h2 { font-size: 16px; font-weight: 690; }
+.flyout h3 { font-size: 11px; color: var(--muted); margin-top: 16px; }
+.flyout-head { display: flex; justify-content: space-between; align-items: center; }
+.flyout-head button { min-height: 28px; font-size: 18px; line-height: 1; }
+#sample-menu select { display: block; width: 100%; }
+.field { display: block; font-weight: 640; }
+.sample-presets { display: grid; grid-template-columns: 1.35fr 1fr 1fr; gap: 5px; }
+.sample-presets button { display: grid; text-align: start; justify-content: start; gap: 1px; }
+.sample-presets small { font-size: 10px; color: var(--muted); }
+#sample-menu > a { display: inline-block; }
+
+.workbench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(265px, 315px); min-height: 0; min-width: 0; }
+.workbench:has(#inspector:not([open])) { grid-template-columns: minmax(0, 1fr) 40px; }
+.viewport { min-width: 0; min-height: 0; overflow: hidden; position: relative; background: #101824; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+canvas:active { cursor: grabbing; }
+canvas:focus-visible { outline-offset: -2px; }
+.view-badge, .viewport-tools, #fps-hud, .hint, .timeline { position: absolute; }
+.view-badge {
+  inset: 13px auto auto 14px; pointer-events: none; padding: 5px 8px; font-size: 11px; letter-spacing: .07em;
+  color: #bad1dd; border: 1px solid #354a59; border-radius: 4px; background: #111b26e8;
+}
+.view-badge i { width: 4px; height: 4px; margin-right: 3px; }
+.viewport-tools { left: 14px; top: 53px; display: grid; gap: 5px; }
+.viewport-tools button { min-height: 33px; justify-content: start; font-size: 11px; border-color: #384b5b; background: #172431ec; }
+.viewport-tools button:hover:not(:disabled) { background: #2b3d4a; }
+.help-sheet { inset: 145px auto auto 14px; width: min(305px, calc(100vw - 28px)); max-height: calc(100dvh - 160px); }
+.gesture-guide { display: grid; grid-template-columns: max-content 1fr; gap: 7px 13px; margin-bottom: 0; }
+.gesture-guide dd { margin: 0; color: var(--muted); }
+kbd { font: 11px var(--mono); padding: 2px 4px; background: #233240; border: 1px solid #415366; border-radius: 3px; }
+.hint { left: 14px; bottom: 11px; color: #b7ccd9; font-size: 11px; pointer-events: none; padding: 4px 7px; border-radius: 4px; background: #111b26e8; }
+.hint span { display: inline-block; height: 3px; width: 3px; border-radius: 50%; background: #8eadc0; margin: 0 4px 2px; }
+#fps-hud { top: 13px; right: 13px; padding: 6px 9px; border: 1px solid #345954; border-radius: 5px; background: #101824ed; color: #c5f1e3; font: 13px/1.3 var(--mono); pointer-events: none; }
+.timeline {
+  inset: auto 12px 41px; width: min(740px, calc(100% - 24px)); margin: auto;
+  display: grid; grid-template-columns: max-content minmax(100px, 1fr) minmax(100px, max-content); align-items: center;
+  gap: 9px; padding: 8px 10px; border: 1px solid #4c647a; border-radius: 8px; background: var(--panel);
+  box-shadow: 0 7px 30px #090e16a0;
+}
+.seek { display: flex; min-width: 0; gap: 7px; align-items: center; white-space: nowrap; color: var(--muted); }
+.seek input { flex: 1; }
+#trajectory-label { color: var(--muted); font-size: 11px; }
+
+.inspector { min-width: 0; min-height: 0; background: var(--panel); border-left: 1px solid #344553; }
+#inspector { display: flex; height: 100%; flex-direction: column; min-height: 0; }
+#inspector[open]::details-content { display: flex; flex: 1 1 auto; min-height: 0; }
+#inspector[open] > .inspector-content { width: 100%; overflow: auto; scrollbar-color: #455b6c transparent; scrollbar-gutter: stable; min-height: 0; }
+summary { list-style: none; position: relative; }
+summary::-webkit-details-marker { display: none; }
+summary::before {
+  display: inline-block; vertical-align: middle; margin-right: 8px; margin-bottom: 3px; content: "";
+  width: 5px; height: 5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg);
+}
+details[open] > summary::before { transform: rotate(45deg); }
+summary > span { margin-inline-start: auto; padding: 2px 4px; color: var(--muted); font: 9px var(--mono); letter-spacing: .06em; white-space: nowrap; }
+.inspector-heading { display: flex; align-items: center; flex: none; min-height: 40px; padding: 0 13px; border-bottom: 1px solid #304151; font-weight: 670; }
+#inspector:not([open]) .inspector-heading { writing-mode: vertical-rl; padding: 13px 11px; min-height: 100%; border: 0; gap: 10px; }
+#inspector:not([open]) .inspector-heading::before { transform: rotate(135deg); margin: 0; }
+#inspector:not([open]) .inspector-heading span { margin: 0; }
+.inspector-content { padding: 12px 10px 14px 13px; }
+.scene-summary { margin-bottom: 13px; }
+.eyebrow { color: var(--muted); font-size: 10px; letter-spacing: .09em; }
+#structure { font-size: 15px; font-weight: 690; margin-top: 4px; overflow-wrap: anywhere; }
+.selection-card { margin-top: 10px; padding: 7px 9px; background: #111a24; border: 1px solid #2e4051; border-radius: 6px; }
+#selection { margin-top: 3px; color: #d6e7ef; font: 11px/1.55 var(--mono); overflow-wrap: anywhere; }
+.inspector-card { margin-top: 6px; border: 1px solid #304151; border-radius: 6px; background: #16212d; }
+.inspector-card > summary { display: flex; align-items: center; padding: 8px 9px; min-height: 34px; font-weight: 640; }
+.inspector-card > summary:hover { background: #1e2c3a; border-radius: inherit; }
+.inspector-card[open] > summary { border-bottom: 1px solid #304151; }
+.card-body, .density-body { padding: 8px 9px 10px; }
+.card-body .fine { margin: 4px 0; }
+.control-row:has(select) { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.control-row select { width: 100%; padding-inline: 6px; font-size: 12px; }
+fieldset { min-inline-size: 0; margin: 6px 0; border: 1px solid #344655; border-radius: 6px; padding: 8px; }
+legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
+.edit-group, .batch-body { display: grid; gap: 5px; }
+.edit-group { margin: 9px 0; }
+.edit-group label, .edit-group input { display: block; }
+.edit-group input, #density-controls input:not([type=checkbox]) { width: 100%; }
+.edit-group strong { font-size: 12px; }
+.batch[open] .batch-body { margin-top: 5px; }
+.batch summary { font-weight: 620; font-size: 12px; padding: 4px 0; }
+.button-row, .edit-actions, .density-sample { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.edit-actions { padding-top: 9px; border-top: 1px solid #344655; }
+.density-sample { margin: 6px 0; }
+.density-sample a { font-size: 11px; }
+#density-controls label, #density-controls input:not([type=checkbox]) { display: block; margin: 3px 0; }
+#density-info, #density-status, #density-pick-result { margin: 5px 0 0; }
+#density-pick-result:empty { margin: 0; }
+
+.statusbar {
+  display: flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 13px; color: var(--muted);
+  background: var(--page); border-top: 1px solid #344553;
+}
+.status-light { flex: none; }
+#status { min-width: 0; font-size: 11px; color: #c5d6e4; overflow-wrap: anywhere; }
+.system-label { margin-inline-start: auto; min-width: max-content; font: 9px var(--mono); color: var(--muted); }
+@media (max-width: 740px) {
+  body { height: auto; min-height: 100dvh; overflow: visible; }
+  .appbar { padding-inline: 10px; gap: 13px; }
+  .app-meta { display: none; }
+  .workbench, .workbench:has(#inspector:not([open])) { grid-template-columns: minmax(0, 1fr); }
+  .viewport { height: 59dvh; min-height: 310px; }
+  .inspector { border-left: 0; border-top: 1px solid #344553; }
+  #inspector[open]::details-content { display: block; }
+  .inspector-content { padding-inline: 12px; }
+  #inspector:not([open]) .inspector-heading { writing-mode: horizontal-tb; padding: 8px 13px; min-height: 40px; gap: 0; }
+  #inspector:not([open]) .inspector-heading::before { transform: rotate(-45deg); margin: 0 8px 3px 0; }
+  #inspector:not([open]) .inspector-heading span { margin-inline-start: auto; }
+  .flyout { inset-inline-start: 12px; }
+  .system-label { display: none; }
+}
+@media (max-width: 420px) {
+  .identity strong { font-size: 16px; }
+  .identity { gap: 5px; }
+  .brand-mark { width: 22px; height: 22px; }
+  .app-actions button, .app-actions .solid { padding-inline: 6px; }
+  .timeline { grid-template-columns: max-content minmax(0, 1fr); }
+  #trajectory-label { grid-column: 1 / -1; }
+}
+.drop-hint {
+  display: none; position: absolute; inset: 9px; z-index: 2; pointer-events: none;
+  border: 2px dashed var(--accent); border-radius: 7px; background: #132d39e8;
+  align-content: center; justify-items: center; gap: 5px; color: #ebfff9;
+}
+.drop-hint strong { font-size: 21px; }
+.drop-hint span { color: var(--accent); font: 12px var(--mono); }
+.viewport:has(canvas[data-file-hover]) .drop-hint { display: grid; }
+.hint .drop-caption { display: inline; height: auto; width: auto; background: none; border-radius: 0; margin: 0; }
+@media (max-width: 740px) { .hint .drop-caption { display: none; } }
+
+#sample-catalog-status:empty { display: none; }
+</style>
+  <title>atom-3d | Rust 结构工作台</title>
+</head>
+<body>
+  <header class="appbar">
+    <div class="identity">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3 28 9.5v13L16 29 4 22.5v-13L16 3Z M4 9.5 16 16l12-6.5M16 16v13"/>
+        <circle cx="16" cy="16" r="2.5"/>
+      </svg>
+      <div><strong>atom<span>·</span>3d</strong><small>结构工作台</small></div>
+    </div>
+    <nav class="app-actions" aria-label="文件与样本">
+      <label class="file-action button solid">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h7l2 2h8v4M3 7v12h16l3-8H6l-3 8"/></svg>
+        打开结构<input id="file" type="file" accept=".xyz,.extxyz,.mol,.sdf" aria-label="打开结构（XYZ、ExtXYZ、MOL、SDF）" disabled>
+      </label>
+      <button class="menu-button" popovertarget="open-menu" aria-label="其他打开方式" title="其他打开方式">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div id="open-menu" class="flyout" popover>
+        <h2>打开文件</h2>
+        <p class="fine">在你的浏览器中处理，不会上传。</p>
+        <label class="file-action button">打开多帧轨迹<input id="trajectory-file" type="file" accept=".xyz,.extxyz" aria-label="打开多帧轨迹（XYZ、ExtXYZ）" disabled></label>
+        <p class="fine">单帧：XYZ、ExtXYZ、MOL、SDF<br>多帧：XYZ、ExtXYZ</p>
+      </div>
+      <button popovertarget="sample-menu">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zm1 4v11h14V9m-9 4h4"/></svg>
+        样本库
+      </button>
+      <div id="sample-menu" class="flyout" popover>
+        <div class="flyout-head"><h2>样本库</h2><button popovertarget="sample-menu" popovertargetaction="hide" aria-label="关闭样本库">×</button></div>
+        <p class="fine">选好之后再加载或下载，选择本身不会下载文件。</p>
+        <label class="field" for="sample-select">已测试结构</label>
+        <p id="sample-catalog-status" class="fine" aria-live="polite"></p>
+        <select id="sample-select" disabled><option value="">选择结构文件…</option></select>
+        <div class="button-row">
+          <button id="sample-open" popovertarget="sample-menu" popovertargetaction="hide" type="button" class="solid" disabled>加载样本</button>
+          <a id="sample-download" class="button" hidden>下载文件</a>
+        </div>
+        <h3>内置晶体 · 无需下载</h3>
+        <div class="sample-presets">
+          <button id="demo" popovertarget="sample-menu" popovertargetaction="hide" disabled>LiFePO₄ <small>单胞</small></button>
+          <button id="repeat-8" popovertarget="sample-menu" popovertargetaction="hide" disabled>8³ <small>复制</small></button>
+          <button id="repeat-71" popovertarget="sample-menu" popovertargetaction="hide" disabled>71³ <small>千万级</small></button>
+        </div>
+        <a class="fine" href="./samples/ATTRIBUTION.md">来源与许可 ↗</a>
+      </div>
+    </nav>
+    <div class="app-meta"><span class="local-only">本地处理</span><span class="engine-tag">WebGPU</span></div>
+  </header>
+  <main class="workbench">
+    <section class="viewport" aria-label="三维视图">
+      <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消移动或取消选中。"></canvas>
+      <div class="drop-hint" aria-hidden="true"><strong>松开以打开结构</strong><span>XYZ · ExtXYZ · MOL · SDF</span></div>
+      <div class="view-badge" aria-hidden="true"><i></i> 三维视图</div>
+      <div class="viewport-tools" aria-label="视图操作">
+        <button id="reset" type="button" disabled title="重置 / 适应完整范围" aria-label="适应完整结构">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4m0 8v4h-4m-8 0H4v-4m8-7v6m-3-3h6"/></svg><span>适应全景</span>
+        </button>
+        <button popovertarget="view-help" title="视图操作说明" aria-label="视图操作说明">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 9a2.6 2.6 0 1 1 4.4 1.9c-1.3 1-1.9 1.4-1.9 2.6m0 2.7v.1"/><circle cx="12" cy="12" r="9"/></svg><span>操作指南</span>
+        </button>
+      </div>
+      <div id="view-help" class="flyout help-sheet" popover>
+        <h2>视图操作</h2>
+        <dl class="gesture-guide">
+          <dt>旋转</dt><dd>拖动 / 方向键</dd>
+          <dt>平移</dt><dd><kbd>Shift</kbd> + 拖动</dd>
+          <dt>缩放</dt><dd>滚轮 / <kbd>+</kbd> <kbd>−</kbd></dd>
+          <dt>查看坐标</dt><dd>点选原子</dd>
+          <dt>取消选择或移动</dt><dd><kbd>Esc</kbd>（画布聚焦时）</dd>
+        </dl>
+      </div>
+      <output id="fps-hud" aria-live="off" hidden title="每秒提交给浏览器的绘制帧数。静止时按需绘制，读数会降到 0；不代表显示器刷新率。"></output>
+      <div id="timeline" class="timeline" hidden>
+        <button id="trajectory-play" type="button" disabled>播放</button>
+        <label class="seek">跳帧 <input id="trajectory-slider" type="range" min="0" max="0" value="0" disabled></label>
+        <p id="trajectory-label" aria-live="polite"></p>
+      </div>
+      <p class="hint" aria-hidden="true">拖动旋转 <span></span> Shift + 拖动平移 <span></span> 滚轮缩放 <span class="drop-caption">· 也可拖入结构文件</span></p>
+    </section>
+    <aside class="inspector" aria-label="结构检查器">
+      <details id="inspector" open>
+        <summary class="inspector-heading">检查器<span>INSPECTOR</span></summary>
+        <div class="inspector-content">
+          <div class="scene-summary">
+            <p class="eyebrow">当前结构</p>
+            <h1 id="structure">结构查看器</h1>
+            <div class="selection-card">
+              <p class="eyebrow">选中原子</p>
+              <p id="selection" aria-live="polite">未选中原子</p>
+            </div>
+          </div>
+          <details class="inspector-card" id="display-panel" open>
+            <summary>显示 <span>VIEW</span></summary>
+            <div class="card-body">
+      <label class="control-row"><input id="bonds" type="checkbox" disabled> 显示原子键</label>
+      <label class="control-row"><input id="bond-inference" type="checkbox" checked disabled> 推断没有自带键的结构</label>
+      <label class="control-row">推断模式 <select id="bond-mode" disabled>
+        <option value="auto">自动</option>
+        <option value="molecular">分子 · 按价态约束</option>
+        <option value="coordination">晶体 · 按距离显示配位</option>
+      </select></label>
+      <p class="fine" id="bond-status" role="status">距离推断，不代表键级。</p>
+              <label class="control-row"><input id="fps-switch" type="checkbox" aria-controls="fps-hud" disabled> 显示 FPS</label>
+            </div>
+          </details>
+      <details id="density-panel" class="inspector-card">
+        <summary>电荷密度 <span>CHGCAR</span></summary>
+        <div class="density-body">
+          <label class="file-action button">打开 CHGCAR<input id="density-file" type="file" aria-label="打开本地 CHGCAR" disabled></label>
+          <div class="density-sample">
+            <button id="density-sample" type="button" disabled>加载硅样本</button>
+            <a href="/atom-3d/sample-data/v1/CHGCAR-pyrho-Si.vasp" download>下载样本</a>
+          </div>
+          <fieldset id="density-controls" disabled>
+            <legend>等值面设置</legend>
+            <label><input id="density-visible" type="checkbox" checked> 显示等值面</label>
+            <label for="density-iso">等值面阈值（电子/Å³）</label>
+            <input id="density-iso" type="number" step="any">
+            <input id="density-slider" type="range" min="0" max="1" step="any" aria-label="等值面阈值">
+            <label for="density-opacity">不透明度 <output id="density-opacity-label">58%</output></label>
+            <input id="density-opacity" type="range" min="0" max="100" value="58" aria-label="等值面不透明度">
+            <div id="density-pick-controls" hidden>
+              <label><input id="density-pick-mode" type="checkbox" disabled> 点选等值面（默认点选原子）</label>
+              <p id="density-pick-result" class="fine" role="status"></p>
+            </div>
+          </fieldset>
+          <p id="density-info" class="fine" hidden></p>
+          <p id="density-status" class="fine" role="status">打开 CHGCAR 或加载样本。文件只在浏览器中处理。</p>
+        </div>
+      </details>
+      <details id="editor" class="inspector-card">
+        <summary>编辑与导出 <span>XYZ</span></summary>
+        <div class="card-body">
+        <p class="fine" id="edit-status" role="status">支持已完整加载、最多 10 万原子的单帧基础 XYZ；部分本地 ExtXYZ 支持保真编辑。</p>
+        <fieldset id="edit-controls" disabled>
+          <legend>修改结构</legend>
+          <label><input id="edit-drag" type="checkbox"> 在画布拖动原子</label>
+          <p class="fine" id="drag-status" role="status">沿当前视图平面移动；松手保存，Esc 取消。</p>
+          <div class="edit-group">
+            <strong>选中原子</strong>
+            <label>元素 <input id="edit-element" type="text" maxlength="2" autocomplete="off"></label>
+            <label>X Y Z（Å） <input id="edit-position" type="text" autocomplete="off" placeholder="例如 1.25 0 -2"></label>
+            <div class="button-row">
+              <button id="edit-apply" type="button" disabled>应用</button>
+              <button id="edit-add" type="button">添加</button>
+              <button id="edit-delete" class="danger" type="button" disabled>删除</button>
+            </div>
+          </div>
+          <details class="edit-group batch" id="edit-batch-group">
+            <summary>按元素批量编辑</summary>
+            <div class="batch-body">
+            <label>匹配元素 <input id="edit-match" type="text" maxlength="2" autocomplete="off"></label>
+            <label>替换为（可空） <input id="edit-replace" type="text" maxlength="2" autocomplete="off"></label>
+            <label>ΔX ΔY ΔZ（Å） <input id="edit-offset" type="text" value="0 0 0" autocomplete="off"></label>
+            <button id="edit-batch" type="button">应用到全部匹配原子</button>
+            <button id="edit-batch-delete" class="danger" type="button">删除全部匹配原子</button>
+            </div>
+          </details>
+          <div class="edit-actions">
+            <button id="edit-undo" type="button" disabled>撤销</button>
+            <button id="edit-redo" type="button" disabled>重做</button>
+            <button id="edit-export" class="solid" type="button">导出 XYZ</button>
+          </div>
+        </fieldset>
+        </div>
+      </details>
+        </div>
+      </details>
+    </aside>
+  </main>
+  <footer class="statusbar">
+    <span class="status-light" aria-hidden="true"></span><p id="status" role="status">正在启动 Rust/WASM 和 WebGPU…</p>
+    <span class="system-label">Rust / WASM · LOCAL</span>
+  </footer>
+  <script type="module">
+    try {
+      const { default: init, start } = await import('./pkg/atom3d.js');
+      await init();
+      await start();
+    } catch (error) {
+      document.getElementById('status').textContent = String(error);
+    }
+  </script>
+</body>
+</html>
