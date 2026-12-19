@@ -28,8 +28,8 @@ def png(path):
         prev=row
     return width,height,out
 
-def compare(prefix,n):
-    aw,ah,a=png(prefix/f'original-{n}.png'); bw,bh,b=png(prefix/f'raster-direct-{n}.png')
+def compare(prefix,n,reference="original",candidate="raster-direct"):
+    aw,ah,a=png(prefix/f'{reference}-{n}.png'); bw,bh,b=png(prefix/f'{candidate}-{n}.png')
     assert (aw,ah)==(bw,bh)
     freq=collections.Counter(zip(a[::3],a[1::3],a[2::3])); bg=freq.most_common(1)[0][0]
     orig=rs=union=miss=diff=total=0; hist=collections.Counter()
@@ -48,6 +48,12 @@ def compare(prefix,n):
         unionPixels=union,coverageDifference=miss,changedPixels=diff,meanChannelError=total/(3*union),
         p95MaxChannelError=p95,maxChannelError=max(hist))
 if __name__ == '__main__':
-    directory = pathlib.Path(sys.argv[1])
-    counts = [int(count) for count in sys.argv[2:]] or [24576, 10000000]
-    print(json.dumps([compare(directory, count) for count in counts]))
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('directory', type=pathlib.Path)
+    parser.add_argument('counts', type=int, nargs='*')
+    parser.add_argument('--reference', default='original')
+    parser.add_argument('--candidate', default='raster-direct')
+    args = parser.parse_args()
+    counts = args.counts or [24576, 10000000]
+    print(json.dumps([compare(args.directory, n, args.reference, args.candidate) for n in counts]))
