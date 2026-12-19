@@ -1,0 +1,1117 @@
+{
+  "billion": {
+    "short": {
+      "mode": "full",
+      "variant": "raster-index-tiled",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 0,
+      "bad": 1000000000,
+      "validatedGood": 0,
+      "validatedBad": true,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 1000000000,
+          "instances": 1000000000,
+          "geometry": "raster-index-tiled",
+          "groups": 7812500,
+          "width": 1920,
+          "height": 1080,
+          "frames": 39,
+          "commands": 40,
+          "fps": 9.47406777602332,
+          "drainedFps": 8.533543388361434,
+          "p95": 115.09999942779541,
+          "completion": "queue",
+          "drainMs": 453.70000076293945,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            250,
+            31250,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 31250,
+          "columns": 32000
+        },
+        {
+          "atoms": 1000000000,
+          "instances": 1000000000,
+          "geometry": "raster-index-tiled",
+          "groups": 7812500,
+          "width": 1920,
+          "height": 1080,
+          "frames": 40,
+          "commands": 41,
+          "fps": 9.796238244514106,
+          "drainedFps": 8.603260636133896,
+          "p95": 227.0999994277954,
+          "completion": "queue",
+          "drainMs": 566.1999998092651,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            250,
+            31250,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 31250,
+          "columns": 32000
+        },
+        {
+          "atoms": 1000000000,
+          "instances": 1000000000,
+          "geometry": "raster-index-tiled",
+          "groups": 7812500,
+          "width": 1920,
+          "height": 1080,
+          "frames": 40,
+          "commands": 41,
+          "fps": 9.756573491389824,
+          "drainedFps": 8.572653236527026,
+          "p95": 226.30000019073486,
+          "completion": "queue",
+          "drainMs": 566.1999998092651,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            250,
+            31250,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 31250,
+          "columns": 32000
+        }
+      ]
+    },
+    "sustain": {
+      "mode": "full",
+      "variant": "raster-index-tiled",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 12,
+      "good": 0,
+      "bad": 1000000000,
+      "validatedGood": 0,
+      "validatedBad": true,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 1000000000,
+          "instances": 1000000000,
+          "geometry": "raster-index-tiled",
+          "groups": 7812500,
+          "width": 1920,
+          "height": 1080,
+          "frames": 109,
+          "commands": 110,
+          "fps": 9.046018506991992,
+          "drainedFps": 8.718116886885461,
+          "p95": 114.69999980926514,
+          "completion": "queue",
+          "drainMs": 453.19999980926514,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            250,
+            31250,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 31250,
+          "columns": 32000
+        }
+      ]
+    },
+    "gate": {
+      "highestStable": null,
+      "candidates": [
+        {
+          "atoms": 1000000000,
+          "short": [
+            "throughput",
+            "throughput",
+            "throughput"
+          ],
+          "sustain": [
+            "throughput"
+          ],
+          "stable": false
+        }
+      ]
+    }
+  },
+  "threshold": {
+    "short": {
+      "mode": "full",
+      "variant": "raster-index",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 150000000,
+      "bad": null,
+      "validatedGood": true,
+      "validatedBad": null,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 150000000,
+          "instances": 150000000,
+          "geometry": "raster-index",
+          "groups": 1175712,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.75351674343334,
+          "drainedFps": 59.5518721563442,
+          "p95": 18.5,
+          "completion": "queue",
+          "drainMs": 13.600000381469727,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            96,
+            12247,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 12247,
+          "columns": 12248
+        },
+        {
+          "atoms": 150000000,
+          "instances": 150000000,
+          "geometry": "raster-index",
+          "groups": 1175712,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.75351674343333,
+          "drainedFps": 59.54743946573926,
+          "p95": 18.600000381469727,
+          "completion": "queue",
+          "drainMs": 13.899999618530273,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            96,
+            12247,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 12247,
+          "columns": 12248
+        },
+        {
+          "atoms": 150000000,
+          "instances": 150000000,
+          "geometry": "raster-index",
+          "groups": 1175712,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.75202907932083,
+          "drainedFps": 59.54300742651917,
+          "p95": 18.40000057220459,
+          "completion": "queue",
+          "drainMs": 14.09999942779541,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            96,
+            12247,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 12247,
+          "columns": 12248
+        }
+      ]
+    },
+    "sustain": {
+      "mode": "full",
+      "variant": "raster-index",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 12,
+      "good": 150000000,
+      "bad": null,
+      "validatedGood": true,
+      "validatedBad": null,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 150000000,
+          "instances": 150000000,
+          "geometry": "raster-index",
+          "groups": 1175712,
+          "width": 1920,
+          "height": 1080,
+          "frames": 720,
+          "commands": 721,
+          "fps": 59.91910920257652,
+          "drainedFps": 59.84838408983403,
+          "p95": 18.59999942779541,
+          "completion": "queue",
+          "drainMs": 14.200000762939453,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            96,
+            12247,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 12247,
+          "columns": 12248
+        }
+      ]
+    },
+    "gate": {
+      "highestStable": 150000000,
+      "candidates": [
+        {
+          "atoms": 150000000,
+          "short": [
+            "pass",
+            "pass",
+            "pass"
+          ],
+          "sustain": [
+            "pass"
+          ],
+          "stable": true
+        }
+      ]
+    }
+  },
+  "comparison": {
+    "direct": {
+      "mode": "full",
+      "variant": "raster-index",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 100000000,
+      "bad": 1000000000,
+      "validatedGood": true,
+      "validatedBad": true,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 100000000,
+          "instances": 100000000,
+          "geometry": "raster-index",
+          "groups": 790000,
+          "width": 1920,
+          "height": 1080,
+          "frames": 239,
+          "commands": 240,
+          "fps": 59.75,
+          "drainedFps": 59.618838552342,
+          "p95": 18.40000057220459,
+          "completion": "queue",
+          "drainMs": 8.800000190734863,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            79,
+            10000,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 10000,
+          "columns": 10000
+        },
+        {
+          "atoms": 1000000000,
+          "instances": 1000000000,
+          "geometry": "raster-index",
+          "groups": 7812500,
+          "width": 1920,
+          "height": 1080,
+          "frames": 33,
+          "commands": 34,
+          "fps": 7.98432169557959,
+          "drainedFps": 7.05128205041992,
+          "p95": 137.80000019073486,
+          "completion": "queue",
+          "drainMs": 546.9000005722046,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            250,
+            31250,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 31250,
+          "columns": 32000
+        }
+      ]
+    },
+    "tiled": {
+      "mode": "full",
+      "variant": "raster-index-tiled",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 0,
+      "bad": 1000000000,
+      "validatedGood": 0,
+      "validatedBad": true,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 1000000000,
+          "instances": 1000000000,
+          "geometry": "raster-index-tiled",
+          "groups": 7812500,
+          "width": 1920,
+          "height": 1080,
+          "frames": 39,
+          "commands": 40,
+          "fps": 9.47406777602332,
+          "drainedFps": 8.533543388361434,
+          "p95": 115.09999942779541,
+          "completion": "queue",
+          "drainMs": 453.70000076293945,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            250,
+            31250,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 31250,
+          "columns": 32000
+        }
+      ]
+    },
+    "early": {
+      "mode": "full",
+      "variant": "raster-index-early",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 0,
+      "bad": 1000000000,
+      "validatedGood": 0,
+      "validatedBad": true,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 1000000000,
+          "instances": 1000000000,
+          "geometry": "raster-index-early",
+          "groups": 7812500,
+          "width": 1920,
+          "height": 1080,
+          "frames": 18,
+          "commands": 19,
+          "fps": 4.337558436551159,
+          "drainedFps": 3.425504786440087,
+          "p95": 292.1000003814697,
+          "completion": "queue",
+          "drainMs": 1104.8999996185303,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            250,
+            31250,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 31250,
+          "columns": 32000
+        }
+      ]
+    },
+    "packedControl": {
+      "mode": "full",
+      "variant": "raster-grid",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 100000000,
+      "bad": null,
+      "validatedGood": true,
+      "validatedBad": null,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 100000000,
+          "instances": 100000000,
+          "geometry": "raster-grid",
+          "groups": 781250,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.753516743433345,
+          "drainedFps": 59.5947556643243,
+          "p95": 18.300000190734863,
+          "completion": "queue",
+          "drainMs": 10.699999809265137,
+          "pass": true,
+          "gpuBindings": [
+            [
+              0,
+              16777216,
+              0,
+              16777216,
+              true,
+              0
+            ],
+            [
+              16777216,
+              16777216,
+              0,
+              16777216,
+              true,
+              1
+            ],
+            [
+              33554432,
+              16777216,
+              0,
+              16777216,
+              true,
+              2
+            ],
+            [
+              50331648,
+              16777216,
+              0,
+              16777216,
+              true,
+              3
+            ],
+            [
+              67108864,
+              16777216,
+              0,
+              16777216,
+              true,
+              4
+            ],
+            [
+              83886080,
+              16777216,
+              0,
+              16777216,
+              true,
+              5
+            ],
+            [
+              100663296,
+              16777216,
+              0,
+              16777216,
+              true,
+              6
+            ],
+            [
+              117440512,
+              16777216,
+              0,
+              16777216,
+              true,
+              7
+            ],
+            [
+              134217728,
+              16777216,
+              0,
+              16777216,
+              true,
+              8
+            ],
+            [
+              150994944,
+              16777216,
+              0,
+              16777216,
+              true,
+              9
+            ],
+            [
+              167772160,
+              16777216,
+              0,
+              16777216,
+              true,
+              10
+            ],
+            [
+              184549376,
+              16777216,
+              0,
+              16777216,
+              true,
+              11
+            ],
+            [
+              201326592,
+              16777216,
+              0,
+              16777216,
+              true,
+              12
+            ],
+            [
+              218103808,
+              16777216,
+              0,
+              16777216,
+              true,
+              13
+            ],
+            [
+              234881024,
+              16777216,
+              0,
+              16777216,
+              true,
+              14
+            ],
+            [
+              251658240,
+              16777216,
+              0,
+              16777216,
+              true,
+              15
+            ],
+            [
+              268435456,
+              16777216,
+              0,
+              16777216,
+              true,
+              16
+            ],
+            [
+              285212672,
+              16777216,
+              0,
+              16777216,
+              true,
+              17
+            ],
+            [
+              301989888,
+              16777216,
+              0,
+              16777216,
+              true,
+              18
+            ],
+            [
+              318767104,
+              16777216,
+              0,
+              16777216,
+              true,
+              19
+            ],
+            [
+              335544320,
+              16777216,
+              0,
+              16777216,
+              true,
+              20
+            ],
+            [
+              352321536,
+              16777216,
+              0,
+              16777216,
+              true,
+              21
+            ],
+            [
+              369098752,
+              16777216,
+              0,
+              16777216,
+              true,
+              22
+            ],
+            [
+              385875968,
+              14124032,
+              0,
+              14124032,
+              true,
+              23
+            ]
+          ],
+          "fixture": "explicit generated C grid; no file import",
+          "gridDispatch": null,
+          "atomStride": 4,
+          "fixtureBytes": null,
+          "rows": 10000,
+          "columns": 10000
+        }
+      ]
+    }
+  },
+  "scaleRuns": {
+    "direct": {
+      "mode": "full",
+      "variant": "raster-index",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 150000000,
+      "bad": 180000000,
+      "validatedGood": true,
+      "validatedBad": true,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 120000000,
+          "instances": 120000000,
+          "geometry": "raster-index",
+          "groups": 942044,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.75202907932082,
+          "drainedFps": 59.58735754332975,
+          "p95": 18.199999809265137,
+          "completion": "queue",
+          "drainMs": 11.100000381469727,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            86,
+            10954,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 10954,
+          "columns": 10955
+        },
+        {
+          "atoms": 150000000,
+          "instances": 150000000,
+          "geometry": "raster-index",
+          "groups": 1175712,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.75351674343334,
+          "drainedFps": 59.5518721563442,
+          "p95": 18.5,
+          "completion": "queue",
+          "drainMs": 13.600000381469727,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            96,
+            12247,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 12247,
+          "columns": 12248
+        },
+        {
+          "atoms": 180000000,
+          "instances": 180000000,
+          "geometry": "raster-index",
+          "groups": 1408680,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.753516743433345,
+          "drainedFps": 58.99124963683595,
+          "p95": 18,
+          "completion": "queue",
+          "drainMs": 51.89999961853027,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            105,
+            13416,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 13416,
+          "columns": 13417
+        },
+        {
+          "atoms": 240000000,
+          "instances": 240000000,
+          "geometry": "raster-index",
+          "groups": 1890024,
+          "width": 1920,
+          "height": 1080,
+          "frames": 166,
+          "commands": 167,
+          "fps": 41.32951574754139,
+          "drainedFps": 40.135396518375245,
+          "p95": 25.600000381469727,
+          "completion": "queue",
+          "drainMs": 119.5,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            122,
+            15492,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 15492,
+          "columns": 15492
+        }
+      ]
+    },
+    "tiled": {
+      "mode": "full",
+      "variant": "raster-index-tiled",
+      "native": true,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "",
+        "device": "",
+        "fallback": false
+      },
+      "device": [
+        1920,
+        1080
+      ],
+      "target": 58.8,
+      "p95Limit": 20.83,
+      "drainLimit": 33.333333333333336,
+      "seconds": 4,
+      "good": 150000000,
+      "bad": 180000000,
+      "validatedGood": true,
+      "validatedBad": true,
+      "reference": "Grid normalized to sphere radius <=0.90 by the viewer, atom radius <=0.042, orthographic vertical half extent 1.10. All billboards stay inside the viewport, but very dense grids can overlap in pixels. No bonds, cell, mesh, or HUD.",
+      "results": [
+        {
+          "atoms": 150000000,
+          "instances": 150000000,
+          "geometry": "raster-index-tiled",
+          "groups": 1175712,
+          "width": 1920,
+          "height": 1080,
+          "frames": 240,
+          "commands": 241,
+          "fps": 59.75351674343334,
+          "drainedFps": 59.523809523809526,
+          "p95": 18.600000381469727,
+          "completion": "queue",
+          "drainMs": 15.5,
+          "pass": true,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            96,
+            12247,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 12247,
+          "columns": 12248
+        },
+        {
+          "atoms": 180000000,
+          "instances": 180000000,
+          "geometry": "raster-index-tiled",
+          "groups": 1408680,
+          "width": 1920,
+          "height": 1080,
+          "frames": 228,
+          "commands": 229,
+          "fps": 56.767254257544074,
+          "drainedFps": 55.54337499086458,
+          "p95": 19.100000381469727,
+          "completion": "queue",
+          "drainMs": 88.5,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            105,
+            13416,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 13416,
+          "columns": 13417
+        },
+        {
+          "atoms": 240000000,
+          "instances": 240000000,
+          "geometry": "raster-index-tiled",
+          "groups": 1890024,
+          "width": 1920,
+          "height": 1080,
+          "frames": 169,
+          "commands": 170,
+          "fps": 42.07643470683431,
+          "drainedFps": 40.853820680202155,
+          "p95": 25.399999618530273,
+          "completion": "queue",
+          "drainMs": 120.19999980926514,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            122,
+            15492,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 15492,
+          "columns": 15492
+        },
+        {
+          "atoms": 300000000,
+          "instances": 300000000,
+          "geometry": "raster-index-tiled",
+          "groups": 2355656,
+          "width": 1920,
+          "height": 1080,
+          "frames": 133,
+          "commands": 134,
+          "fps": 33.113407195319304,
+          "drainedFps": 31.886837688803645,
+          "p95": 31.90000057220459,
+          "completion": "queue",
+          "drainMs": 154.5,
+          "pass": false,
+          "gpuBindings": [],
+          "fixture": "implicit integer C grid; no file import",
+          "gridDispatch": [
+            136,
+            17321,
+            1
+          ],
+          "atomStride": 0,
+          "fixtureBytes": null,
+          "rows": 17321,
+          "columns": 17321
+        }
+      ]
+    }
+  },
+  "visual": {
+    "tiled": {
+      "atoms": 1000000000,
+      "width": 1152,
+      "height": 756,
+      "bg": [
+        9,
+        14,
+        20
+      ],
+      "originalNonBackground": 341046,
+      "rasterNonBackground": 341046,
+      "unionPixels": 341046,
+      "coverageDifference": 0,
+      "changedPixels": 966,
+      "meanChannelError": 0.005719658540685616,
+      "p95MaxChannelError": 0,
+      "maxChannelError": 8
+    },
+    "early": {
+      "atoms": 1000000000,
+      "width": 1152,
+      "height": 756,
+      "bg": [
+        9,
+        14,
+        20
+      ],
+      "originalNonBackground": 341046,
+      "rasterNonBackground": 341046,
+      "unionPixels": 341046,
+      "coverageDifference": 0,
+      "changedPixels": 40082,
+      "meanChannelError": 0.24122063690333073,
+      "p95MaxChannelError": 2,
+      "maxChannelError": 8
+    }
+  },
+  "provenance": {
+    "source": "e3f996e8775b55c65d0ef6080656dcbd0144fa89",
+    "qaCommit": "390a6b8739741d733cacb4306fc2bd166fda579f",
+    "artifactSha256": "c526086af7d14b9312c962f5c8eb7ae3b6388e9282ba1ca6dfa6e6ce85bf10d2",
+    "readinessFix": "3cc0dd16d2e971c6ff081db41013eebd6a7d856f",
+    "hardware": "Apple M5",
+    "memoryBytes": 34359738368,
+    "chrome": "159.0.8154.110"
+  }
+}
