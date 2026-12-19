@@ -380,7 +380,7 @@ impl StreamingXyz {
             || count > crate::snapshot_wire::FULL_DRAW_LIMIT
         {
             return Err(js_error(
-                "全量测试只接受已读完的普通 XYZ，并限制在 4,194,304 个原子内。",
+                "全量测试只接受已读完的普通 XYZ，并限制在 10,000,000 个原子内。",
             ));
         }
         let mut out = Vec::with_capacity(count * RECORD_BYTES);

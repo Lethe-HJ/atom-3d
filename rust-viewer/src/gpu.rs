@@ -16,6 +16,7 @@ use crate::{
 struct Camera {
     view: [[f32; 4]; 4],
     projection: [[f32; 4]; 4],
+    view_projection: [[f32; 4]; 4],
     params: [f32; 4],
     selection: [u32; 4],
 }
@@ -91,6 +92,60 @@ pub struct Gpu {
     camera: wgpu::Buffer,
     bindings: wgpu::BindGroup,
     lost: Arc<AtomicBool>,
+    atom_variant: AtomVariant,
+    #[cfg(feature = "bench-full-draw")]
+    full_raster: Option<crate::full_raster::Raster>,
+}
+
+#[derive(Clone, Copy)]
+enum AtomVariant {
+    Original,
+    Strip,
+    Points,
+    Raster,
+    RasterDirect,
+    RasterPoints,
+}
+impl AtomVariant {
+    fn from_page() -> Self {
+        #[cfg(feature = "bench-full-draw")]
+        if let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) {
+            for param in search.trim_start_matches('?').split('&') {
+                match param {
+                    "fullDrawVariant=strip" => return Self::Strip,
+                    "fullDrawVariant=points" => return Self::Points,
+                    "fullDrawVariant=raster" => return Self::Raster,
+                    "fullDrawVariant=raster-direct" => return Self::RasterDirect,
+                    "fullDrawVariant=raster-points" => return Self::RasterPoints,
+                    _ => {}
+                }
+            }
+        }
+        Self::Original
+    }
+
+    const fn vertices(self) -> u32 {
+        match self {
+            Self::Original | Self::Raster | Self::RasterDirect | Self::RasterPoints => 6,
+            Self::Strip => 4,
+            Self::Points => 1,
+        }
+    }
+    const fn pipeline(self) -> (&'static str, &'static str, wgpu::PrimitiveTopology) {
+        match self {
+            Self::Original | Self::Raster | Self::RasterDirect | Self::RasterPoints => (
+                "atoms_vs",
+                "atoms_fs",
+                wgpu::PrimitiveTopology::TriangleList,
+            ),
+            Self::Strip => (
+                "strip_vs",
+                "strip_fs",
+                wgpu::PrimitiveTopology::TriangleStrip,
+            ),
+            Self::Points => ("points_vs", "points_fs", wgpu::PrimitiveTopology::PointList),
+        }
+    }
 }
 
 impl Gpu {
@@ -195,7 +250,9 @@ impl Gpu {
             label: Some("atoms, bonds and crystal cell"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
         });
+        let atom_variant = AtomVariant::from_page();
         let mut pipelines = PipelineSet {
+            atom_variant,
             shader,
             layout,
             indexed_layout,
@@ -239,6 +296,9 @@ impl Gpu {
             camera,
             bindings,
             lost,
+            atom_variant,
+            #[cfg(feature = "bench-full-draw")]
+            full_raster: None,
         })
     }
 
@@ -281,9 +341,20 @@ impl Gpu {
             .zip(s.elements())
             .map(|(point, element)| {
                 let [r, g, b] = element.rgb();
+                #[cfg(feature = "bench-full-draw")]
+                let alpha = if matches!(
+                    self.atom_variant,
+                    AtomVariant::Raster | AtomVariant::RasterDirect | AtomVariant::RasterPoints
+                ) {
+                    crate::full_raster::pigment([r, g, b])
+                } else {
+                    255
+                };
+                #[cfg(not(feature = "bench-full-draw"))]
+                let alpha = 255;
                 Instance {
                     point: point.to_array(),
-                    color: [r, g, b, 255],
+                    color: [r, g, b, alpha],
                 }
             })
             .collect();
@@ -523,6 +594,7 @@ impl Gpu {
             bytemuck::bytes_of(&Camera {
                 view: view.to_cols_array_2d(),
                 projection: projection.to_cols_array_2d(),
+                view_projection: (projection * view).to_cols_array_2d(),
                 params: [radius, opacity, 0.0, 0.0],
                 selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
             }),
@@ -531,6 +603,39 @@ impl Gpu {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mesh_visible = shell.is_some_and(|mesh| mesh.opacity > 0.0 && mesh.count > 0);
+        #[cfg(feature = "bench-full-draw")]
+        if matches!(
+            self.atom_variant,
+            AtomVariant::Raster | AtomVariant::RasterDirect | AtomVariant::RasterPoints
+        ) && !mesh_visible
+            && self.cell_count == 0
+            && self.bond_count == 0
+            && self.atom_count > 0
+        {
+            if let Some(atoms) = self.atom_vertices.as_ref() {
+                let raster = self.full_raster.get_or_insert_with(|| {
+                    crate::full_raster::Raster::new(&self.device, self.config.format)
+                });
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                raster.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &color,
+                    &self.camera,
+                    atoms,
+                    self.atom_count,
+                    [self.config.width, self.config.height],
+                    self.model_revision,
+                    matches!(self.atom_variant, AtomVariant::RasterPoints),
+                    matches!(self.atom_variant, AtomVariant::Raster),
+                );
+                self.queue.submit([encoder.finish()]);
+                frame.present();
+                return Ok(true);
+            }
+        }
+
         let [w, h] = [self.config.width, self.config.height];
         let aa = mesh_visible && u64::from(w) * u64::from(h) <= MAX_SHELL_MSAA_PIXELS;
         if aa {
@@ -630,7 +735,7 @@ impl Gpu {
                         .expect("active pipeline"),
                 );
                 pass.set_vertex_buffer(0, atoms.slice(..));
-                pass.draw(0..6, 0..self.atom_count);
+                pass.draw(0..self.atom_variant.vertices(), 0..self.atom_count);
             }
             if let Some(mesh) = shell.filter(|_| mesh_visible) {
                 if let (Some(vertices), Some(indices)) = (&mesh.vertices, &mesh.indices) {
@@ -656,6 +761,7 @@ impl Gpu {
 }
 
 struct PipelineSet {
+    atom_variant: AtomVariant,
     shader: wgpu::ShaderModule,
     shell_shader: Option<wgpu::ShaderModule>,
     layout: wgpu::PipelineLayout,
@@ -721,16 +827,17 @@ impl PipelineSet {
             })
         };
         if draw_atoms && self.atoms[mode].is_none() {
+            let (vertex, fragment, topology) = self.atom_variant.pipeline();
             self.atoms[mode] = Some(create_pipeline(
                 "atoms",
-                "atoms_vs",
-                "atoms_fs",
+                vertex,
+                fragment,
                 &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Instance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &ATOM_LAYOUT,
                 }],
-                wgpu::PrimitiveTopology::TriangleList,
+                topology,
                 &self.layout,
                 samples,
             ));

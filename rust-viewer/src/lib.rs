@@ -49,6 +49,9 @@ mod browser;
 #[cfg(all(target_arch = "wasm32", feature = "wasm-ui"))]
 mod gpu;
 
+#[cfg(all(target_arch = "wasm32", feature = "wasm-ui", feature = "bench-full-draw"))]
+mod full_raster;
+
 #[cfg(all(target_arch = "wasm32", feature = "wasm-ui"))]
 mod fps_browser;
 #[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]

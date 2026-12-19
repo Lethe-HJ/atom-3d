@@ -1,6 +1,7 @@
 struct Camera {
     view: mat4x4<f32>,
     projection: mat4x4<f32>,
+    view_projection: mat4x4<f32>,
     params: vec4<f32>,
     selection: vec4<u32>,
 };
@@ -131,4 +132,54 @@ fn make_bond(vertex: u32, first: vec3<f32>, second: vec3<f32>, order: u32) -> Bo
     let point = sprite.point + vec3(0.0, 0.0, front * sprite.half_width);
     let clip = camera.projection * vec4(point, 1.0);
     return SpherePixel(vec4(vec3(0.68, 0.76, 0.86) * shade, 1.0), clamp(clip.z / clip.w, 0.0, 1.0));
+}
+
+// Same orthographic sphere coverage, lighting, and analytic depth as the
+// reference. Four vertices instead of six, one transform per vertex, and
+// no interpolated view-space center or fragment matrix multiply.
+struct FastSprite {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) plane: vec2<f32>,
+    @location(1) @interpolate(flat) pigment: vec4<f32>,
+};
+
+@vertex fn strip_vs(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) index: u32,
+    @location(0) point: vec3<f32>,
+    @location(1) color: vec4<f32>,
+) -> FastSprite {
+    let corner = vec2(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
+    let center = camera.view_projection * vec4(point, 1.0);
+    let projected_radius = camera.params.x * vec2(camera.projection[0].x,camera.projection[1].y);
+    let selected = select(0.0, 1.0, index == camera.selection.x);
+    return FastSprite(center + vec4(corner * projected_radius,0.0,0.0), corner, vec4(color.rgb,selected));
+}
+
+@fragment fn strip_fs(sprite: FastSprite) -> SpherePixel {
+    let r2 = dot(sprite.plane, sprite.plane);
+    if r2 > 1.0 { discard; }
+    let nz = sqrt(max(0.0, 1.0 - r2));
+    let light = normalize(vec3(-0.6,0.9,1.6));
+    let shade = 0.37 + 0.63 * max(0.0, dot(vec3(sprite.plane,nz), light));
+    let color = select(sprite.pigment.rgb * shade,vec3(0.40,1.00,0.86),sprite.pigment.a == 1.0 && r2 > 0.70);
+    return SpherePixel(vec4(color,1.0),sprite.clip.z + camera.projection[2].z * camera.params.x * nz);
+}
+
+// Separately labelled point raster probe (not the same glyph as a sphere).
+struct FastPoint {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) rgb: vec3<f32>,
+};
+
+@vertex fn points_vs(
+    @builtin(instance_index) index: u32,
+    @location(0) point: vec3<f32>,
+    @location(1) color: vec4<f32>,
+) -> FastPoint {
+    return FastPoint(camera.view_projection * vec4(point,1.0),
+        select(color.rgb,vec3(0.40,1.00,0.86),index == camera.selection.x));
+}
+@fragment fn points_fs(p: FastPoint) -> @location(0) vec4<f32> {
+    return vec4(p.rgb,1.0);
 }

@@ -1,6 +1,7 @@
 struct Camera {
     view: mat4x4<f32>,
     projection: mat4x4<f32>,
+    view_projection: mat4x4<f32>,
     params: vec4<f32>,
     selection: vec4<u32>,
 };
