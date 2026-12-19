@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 const NATIVE_STEP = [24576,65536,131072,262144,524288,1048576,2097152,4194304,10000000,20000000];
 const FILE_LIMIT = 20000000;
-const GRID_LIMIT = 100000000;
+const GRID_LIMIT = 1000000000;
 async function fixture(root,n) {
   const file=join(root,`all-atoms-${n}.xyz`);
   const columns=Math.ceil(Math.sqrt(n)), rows=Math.ceil(n/columns);
@@ -44,8 +44,10 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
   assert(['full','release-lod'].includes(mode));
   const variant=process.env.ATOM3D_FULL_DRAW_VARIANT||'original';
   const vertices={original:6,strip:4,points:1,raster:3,'raster-direct':3,'raster-points':3,
-    'raster-grid':3,'raster-grid-early':3,'raster-grid-reverse':3}[variant];
-  const stride=variant.startsWith('raster-grid')?4:16;
+    'raster-grid':3,'raster-grid-early':3,'raster-grid-reverse':3, 'raster-index':3, 'raster-index-tiled':3, 'raster-index-early':3}[variant];
+  const indexed=variant.startsWith('raster-index');
+  assert(!indexed || grid);
+  const stride=indexed?0:variant.startsWith('raster-grid')?4:16;
   assert(!grid || (mode==='full' && computeVariant(variant)));
   function computeVariant(name){return name.startsWith('raster') && name!=='raster-points';}
   const compute=variant.startsWith('raster');
@@ -91,6 +93,9 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
       await poll(canvas+`.dataset.gridAtoms === "${n}"`,120000);
       chunkAtoms=Number(await js(canvas+'.dataset.chunkAtoms'));
       assert(Number.isSafeInteger(chunkAtoms) && chunkAtoms%128===0);
+      spec.columns=Number(await js(canvas+'.dataset.gridCols'));
+      spec.rows=Number(await js(canvas+'.dataset.gridRows'));
+      assert(Number.isSafeInteger(spec.columns) && spec.columns>0 && Math.ceil(n/spec.columns)===spec.rows);
     } else {
       await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
       await js(canvas + '.style.cssText="position:fixed;left:0;top:0;width:'+w+'px;height:'+h+'px"');
@@ -101,7 +106,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
       assert.equal(Number(ready.importDeclared),n);
       assert.equal(Number(ready.importDrawn),expected,'not the requested test build/LOD mode');
     }
-    if(compute) {
+    if(compute && !indexed) {
       const bindings=await js('fullDrawBindings');
       let end=0;
       const sourceEnds=new Map();
@@ -125,17 +130,22 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
       },captureBeyondViewport:true});
       await writeFile(join(captureDir,`${variant}-${n}.png`),Buffer.from(data,'base64'));
     }
+    const dispatch=indexed ? [Math.ceil(spec.columns/128),spec.rows,1] : null;
     const raw=await js(`(async () => {
       const c=document.getElementById('scene');
       const originalDraw=GPURenderPassEncoder.prototype.draw, originalSubmit=GPUQueue.prototype.submit;
       const originalEncoder=GPUDevice.prototype.createCommandEncoder;
       const originalDispatch=GPUComputePassEncoder.prototype.dispatchWorkgroups;
+      const expectedDispatch=${JSON.stringify(dispatch)};
       const controlCompute=${compute};
       GPUComputePassEncoder.prototype.dispatchWorkgroups=function(groups,y,z) {
-        if(controlCompute&&control.on){control.draw+=groups;control.drawCalls++;}
+        if(controlCompute&&control.on){
+          if(expectedDispatch && (groups!==expectedDispatch[0]||y!==expectedDispatch[1]||z!==expectedDispatch[2])) control.badDispatch++;
+          control.draw+=groups*(y??1)*(z??1);control.drawCalls++;
+        }
         return originalDispatch.call(this,groups,y,z);
       };
-      const control={on:false, draw:0, times:[], counts:[], queue:null, drawCalls:0, device:null};
+      const control={on:false, draw:0, times:[], counts:[], queue:null, drawCalls:0, device:null, badDispatch:0};
       GPUDevice.prototype.createCommandEncoder=function(...args) {
         control.device=this;
         return originalEncoder.apply(this,args);
@@ -193,7 +203,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
         control.on=false;
         const beforeDrain=performance.now();
         const completion=await drain();
-        return {window,times:control.times,counts:control.counts,completion,
+        return {window,times:control.times,counts:control.counts,completion,badDispatch:control.badDispatch,
           drainMs:performance.now()-beforeDrain,drawn:c.dataset.gridAtoms??c.dataset.importDrawn};
       } finally {
         GPUComputePassEncoder.prototype.dispatchWorkgroups=originalDispatch;
@@ -206,7 +216,8 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const times=raw.times.filter(t=>t>=start && t<=end);
     assert.equal(raw.counts.length,raw.times.length);
     assert(raw.counts.length>=2,'no actual draw calls observed');
-    const units=compute?Math.ceil(expected/128):expected;
+    assert.equal(raw.badDispatch,0,"grid warp dimension mismatch");
+    const units=indexed?dispatch[0]*dispatch[1]:compute?Math.ceil(expected/128):expected;
     assert(raw.counts.every(n=>n===units),`a frame did not draw exactly ${expected}: ${raw.counts.find(n=>n!==expected)}`);
     assert.equal(Number(raw.drawn),expected);
     const intervals=times.slice(1).map((v,i)=>v-times[i]).sort((a,b)=>a-b);
@@ -216,7 +227,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const drainedFps=raw.completion.startsWith("unavailable")?null:times.length*1000/(wall+raw.drainMs);
     assert.deepEqual(await js('fullDrawGpuErrors'),[],'uncaptured WebGPU error');
     const row={atoms:n,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
-      completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,gpuBindings:compute?await js("fullDrawBindings"):null,fixture:grid?"explicit generated C grid; no file import":"XYZ file",atomStride:stride,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
+      completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,gpuBindings:compute?await js("fullDrawBindings"):null,fixture:indexed?"implicit integer C grid; no file import":grid?"explicit generated C grid; no file import":"XYZ file",gridDispatch:dispatch,atomStride:stride,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
     results.push(row);
     console.log(JSON.stringify({fullDrawCase:row}));
     return row;

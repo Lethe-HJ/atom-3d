@@ -41,6 +41,8 @@ pub struct GridBenchmark {
     gpu: Gpu,
     view: View,
     radius: f32,
+    columns: u32,
+    rows: u32,
 }
 
 #[wasm_bindgen]
@@ -50,9 +52,9 @@ impl GridBenchmark {
         count: u32,
         variant: &str,
     ) -> Result<GridBenchmark, JsValue> {
-        if !(24576..=100_000_000).contains(&count) {
+        if !(24576..=1_000_000_000).contains(&count) {
             return Err(JsValue::from_str(
-                "Expected 24,576 to 100,000,000 grid atoms",
+                "Expected 24,576 to 1,000,000,000 grid atoms",
             ));
         }
         let (width, height) = (canvas.width(), canvas.height());
@@ -60,9 +62,16 @@ impl GridBenchmark {
         gpu.resize(width, height);
         gpu.set_grid_fixture(count, variant)
             .map_err(|e| JsValue::from_str(&e))?;
+        let columns = if count == 1_000_000_000 {
+            32_000
+        } else {
+            columns(count)
+        };
         Ok(Self {
             gpu,
             view: View::default(),
+            columns,
+            rows: grid_rows(count, columns),
             radius: (0.80 / (count as f32).cbrt()).clamp(0.002, ATOM_RADIUS),
         })
     }
@@ -74,6 +83,13 @@ impl GridBenchmark {
         self.gpu
             .draw(&self.view, None, self.radius, false)
             .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn columns(&self) -> u32 {
+        self.columns
+    }
+    pub fn rows(&self) -> u32 {
+        self.rows
     }
 
     pub fn chunk_atoms(&self) -> u32 {

@@ -99,6 +99,8 @@ pub struct Gpu {
     full_atom_chunks: Vec<(wgpu::Buffer, u32)>,
     #[cfg(feature = "bench-full-draw")]
     grid_fixture: Option<(f32, bool)>,
+    #[cfg(feature = "bench-full-draw")]
+    indexed_grid: Option<([u32; 2], u8)>,
 }
 
 #[derive(Clone, Copy)]
@@ -307,6 +309,8 @@ impl Gpu {
             full_atom_chunks: Vec::new(),
             #[cfg(feature = "bench-full-draw")]
             grid_fixture: None,
+            #[cfg(feature = "bench-full-draw")]
+            indexed_grid: None,
         })
     }
 
@@ -339,15 +343,32 @@ impl Gpu {
     #[cfg(feature = "bench-full-draw")]
     pub(crate) fn set_grid_fixture(&mut self, count: u32, variant: &str) -> Result<(), String> {
         use crate::{full_raster::GRID_CHUNK, grid_bench::*};
+        let index = match variant {
+            "raster-index" => 1,
+            "raster-index-early" => 2,
+            "raster-index-tiled" => 3,
+            _ => 0,
+        };
+        if count > 100_000_000 && index == 0 {
+            return Err(
+                "The explicit upload benchmark is capped at 100M; use an indexed grid variant."
+                    .into(),
+            );
+        }
         let (packed, early, reverse) = match variant {
             "raster-direct" => (false, false, false),
             "raster" => (false, false, false),
             "raster-grid" => (true, false, false),
             "raster-grid-early" => (true, true, false),
             "raster-grid-reverse" => (true, true, true),
+            _ if index != 0 => (true, false, false),
             _ => return Err(format!("unknown grid raster variant: {variant}")),
         };
-        let columns = columns(count);
+        let columns = if count == 1_000_000_000 {
+            32_000
+        } else {
+            columns(count)
+        };
         let rows = grid_rows(count, columns);
         let scale = grid_scale(columns, rows);
         self.atom_variant = if variant == "raster" {
@@ -363,6 +384,10 @@ impl Gpu {
         self.cell_count = 0;
         self.bond_count = 0;
         self.atom_count = count;
+        self.indexed_grid = (index != 0).then_some(([columns, rows], index));
+        if index != 0 {
+            return Ok(());
+        }
         let mut staging =
             Vec::<u32>::with_capacity(GRID_CHUNK as usize * if packed { 1 } else { 4 });
         for base in (0..count).step_by(GRID_CHUNK as usize) {
@@ -704,6 +729,14 @@ impl Gpu {
         let grid_scale = self.grid_fixture.map_or(0.0, |(scale, _)| scale);
         #[cfg(not(feature = "bench-full-draw"))]
         let grid_scale = 0.0;
+        #[cfg(feature = "bench-full-draw")]
+        let indexed_atoms = if self.indexed_grid.is_some() {
+            self.atom_count
+        } else {
+            0
+        };
+        #[cfg(not(feature = "bench-full-draw"))]
+        let indexed_atoms = 0;
         self.queue.write_buffer(
             &self.camera,
             0,
@@ -712,7 +745,12 @@ impl Gpu {
                 projection: projection.to_cols_array_2d(),
                 view_projection: (projection * view).to_cols_array_2d(),
                 params: [radius, opacity, grid_scale, 0.0],
-                selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
+                selection: [
+                    selected.map(|i| i as u32).unwrap_or(u32::MAX),
+                    indexed_atoms,
+                    0,
+                    0,
+                ],
             }),
         );
         let color = frame
@@ -728,12 +766,16 @@ impl Gpu {
             && self.bond_count == 0
             && self.atom_count > 0
         {
-            if self.atom_vertices.is_some() || !self.full_atom_chunks.is_empty() {
+            if self.atom_vertices.is_some()
+                || !self.full_atom_chunks.is_empty()
+                || self.indexed_grid.is_some()
+            {
                 let raster = self.full_raster.get_or_insert_with(|| {
                     crate::full_raster::Raster::new(
                         &self.device,
                         self.config.format,
                         self.grid_fixture.is_some(),
+                        self.indexed_grid.map_or(0, |(_, mode)| mode),
                     )
                 });
                 let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -745,6 +787,7 @@ impl Gpu {
                     &self.camera,
                     self.atom_vertices.as_ref(),
                     &self.full_atom_chunks,
+                    self.indexed_grid.map(|(dimensions, _)| dimensions),
                     self.atom_count,
                     [self.config.width, self.config.height],
                     self.model_revision,

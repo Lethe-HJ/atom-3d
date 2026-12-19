@@ -29,18 +29,21 @@ pub(crate) struct Raster {
     pixels: Option<w::Buffer>,
     color: Option<w::BindGroup>,
     atom_groups: Vec<(w::BindGroup, u32)>,
+    index_group: Option<w::BindGroup>,
     key: ([u32; 2], u64),
 }
 
 impl Raster {
-    pub fn new(device: &w::Device, format: w::TextureFormat, packed: bool) -> Self {
+    pub fn new(device: &w::Device, format: w::TextureFormat, packed: bool, indexed: u8) -> Self {
         let shader = |source: &'static str| {
             device.create_shader_module(w::ShaderModuleDescriptor {
                 label: None,
                 source: w::ShaderSource::Wgsl(source.into()),
             })
         };
-        let cs = shader(if packed {
+        let cs = shader(if indexed != 0 {
+            include_str!("full_index_raster.wgsl")
+        } else if packed {
             include_str!("full_grid_raster.wgsl")
         } else {
             include_str!("full_raster.wgsl")
@@ -50,7 +53,13 @@ impl Raster {
             label: Some("full atoms raster"),
             layout: None,
             module: &cs,
-            entry_point: Some(if packed { "grid_splat" } else { "splat" }),
+            entry_point: Some(match indexed {
+                1 => "index_direct",
+                2 => "index_early",
+                3 => "index_tiled",
+                _ if packed => "grid_splat",
+                _ => "splat",
+            }),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -89,6 +98,7 @@ impl Raster {
             pixels: None,
             color: None,
             atom_groups: Vec::new(),
+            index_group: None,
             key: ([0; 2], 0),
         }
     }
@@ -102,6 +112,7 @@ impl Raster {
         camera: &w::Buffer,
         atoms: Option<&w::Buffer>,
         chunks: &[(w::Buffer, u32)],
+        grid: Option<[u32; 2]>,
         n: u32,
         size: [u32; 2],
         revision: u64,
@@ -131,20 +142,20 @@ impl Raster {
                 ],
             }));
             self.pixels = Some(pixels);
+            let [third, fourth] = grid.unwrap_or([u32::from(dots), u32::from(tiled)]);
             queue.write_buffer(
                 &self.settings,
                 0,
-                bytemuck::cast_slice(&[width, height, u32::from(dots), u32::from(tiled)]),
+                bytemuck::cast_slice(&[width, height, third, fourth]),
             );
         }
         let pixels = self.pixels.as_ref().expect("pixel storage");
         if (size, revision) != self.key {
             self.atom_groups.clear();
             let layout = self.compute.get_bind_group_layout(0);
-            let mut bind_range = |buffer: &w::Buffer, count: u32, from: u32, separate: bool| {
-                let label = separate.then(|| format!("complete atom range@{from}"));
-                let bind = device.create_bind_group(&w::BindGroupDescriptor {
-                    label: Some(label.as_deref().unwrap_or("complete atom range")),
+            if grid.is_some() {
+                self.index_group = Some(device.create_bind_group(&w::BindGroupDescriptor {
+                    label: Some("complete indexed grid"),
                     layout: &layout,
                     entries: &[
                         w::BindGroupEntry {
@@ -156,36 +167,58 @@ impl Raster {
                             resource: self.settings.as_entire_binding(),
                         },
                         w::BindGroupEntry {
-                            binding: 2,
-                            resource: w::BindingResource::Buffer(w::BufferBinding {
-                                buffer,
-                                offset: if separate {
-                                    0
-                                } else {
-                                    u64::from(from) * self.stride
-                                },
-                                size: NonZeroU64::new(u64::from(count) * self.stride),
-                            }),
-                        },
-                        w::BindGroupEntry {
                             binding: 3,
                             resource: pixels.as_entire_binding(),
                         },
                     ],
-                });
-                self.atom_groups.push((bind, count.div_ceil(WG)));
-            };
-            if let Some(buffer) = atoms {
-                for from in (0..n).step_by(CHUNK as usize) {
-                    bind_range(buffer, (n - from).min(CHUNK), from, false);
-                }
+                }));
             } else {
-                let mut from = 0;
-                for (buffer, count) in chunks {
-                    bind_range(buffer, *count, from, true);
-                    from += count;
+                let mut bind_range = |buffer: &w::Buffer, count: u32, from: u32, separate: bool| {
+                    let label = separate.then(|| format!("complete atom range@{from}"));
+                    let bind = device.create_bind_group(&w::BindGroupDescriptor {
+                        label: Some(label.as_deref().unwrap_or("complete atom range")),
+                        layout: &layout,
+                        entries: &[
+                            w::BindGroupEntry {
+                                binding: 0,
+                                resource: camera.as_entire_binding(),
+                            },
+                            w::BindGroupEntry {
+                                binding: 1,
+                                resource: self.settings.as_entire_binding(),
+                            },
+                            w::BindGroupEntry {
+                                binding: 2,
+                                resource: w::BindingResource::Buffer(w::BufferBinding {
+                                    buffer,
+                                    offset: if separate {
+                                        0
+                                    } else {
+                                        u64::from(from) * self.stride
+                                    },
+                                    size: NonZeroU64::new(u64::from(count) * self.stride),
+                                }),
+                            },
+                            w::BindGroupEntry {
+                                binding: 3,
+                                resource: pixels.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    self.atom_groups.push((bind, count.div_ceil(WG)));
+                };
+                if let Some(buffer) = atoms {
+                    for from in (0..n).step_by(CHUNK as usize) {
+                        bind_range(buffer, (n - from).min(CHUNK), from, false);
+                    }
+                } else {
+                    let mut from = 0;
+                    for (buffer, count) in chunks {
+                        bind_range(buffer, *count, from, true);
+                        from += count;
+                    }
+                    assert_eq!(from, n);
                 }
-                assert_eq!(from, n);
             }
             self.key = (size, revision);
         }
@@ -196,6 +229,10 @@ impl Raster {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.compute);
+            if let (Some([cols, rows]), Some(bind)) = (grid, &self.index_group) {
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(cols.div_ceil(WG), rows, 1);
+            }
             for (bind, groups) in &self.atom_groups {
                 pass.set_bind_group(0, bind, &[]);
                 pass.dispatch_workgroups(*groups, 1, 1);
