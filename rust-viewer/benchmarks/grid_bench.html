@@ -13,7 +13,7 @@ c.width=Number(params.get('w'));
 c.height=Number(params.get('h'));
 await init();
 let rotation=0, pending=false;
-if(mode==='raster-js-xyz'){
+if(mode==='raster-js-xyz'||mode==='raster-js-xyz-packed'){
   let uploadQueue;
   const originalSubmit=GPUQueue.prototype.submit;
   GPUQueue.prototype.submit=function(commands){
@@ -28,6 +28,8 @@ if(mode==='raster-js-xyz'){
   try {
     var bench=await GridBenchmark.create(c,count,mode);
     const columns=bench.columns(), rows=bench.rows(), chunkAtoms=bench.chunk_atoms();
+    const mixed=params.get('fixture')==='mixed';
+    if(mixed && count>50000) throw new Error('mixed fixture is restricted to correctness QA');
     const bent=params.get('fixture')==='bent';
     for(let from=0;from<count;from+=chunkAtoms){
       const length=Math.min(count-from,chunkAtoms);
@@ -43,6 +45,11 @@ if(mode==='raster-js-xyz'){
           xyz[idx++]=bent && col>=width/2 ? Math.floor(columns/2) : 0;
         }
         row++;col=0;
+      }
+      if(mixed) {
+        for(let i=0;i<length;i++) xyz[i*3+2]=(i*7)%29-14;
+        // Force a raw block and an odd final lane; signed values exercise bit boundaries.
+        xyz.set([-32768,32767,-32768,32767,-32768,32767],128*3);
       }
       chunks.push(xyz);
       if(bench.upload_js_xyz(xyz)!==from+length || !uploadQueue)

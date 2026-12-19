@@ -15,5 +15,5 @@ if [ -x "$opt" ]; then
     --enable-multivalue --strip-dwarf -o "$input.opt"
   mv "$input.opt" "$input"
 fi
-cp benchmarks/grid_bench.html "$dist/"
+cp benchmarks/grid_bench.html src/full_grid_raster.wgsl "$dist/"
 printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Grid benchmark bootstrap</title>' >"$dist/index.html"

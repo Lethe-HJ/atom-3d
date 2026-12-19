@@ -44,8 +44,11 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
   assert(['full','release-lod'].includes(mode));
   const variant=process.env.ATOM3D_FULL_DRAW_VARIANT||'original';
   const vertices={original:6,strip:4,points:1,raster:3,'raster-direct':3,'raster-points':3,
-    'raster-grid':3,'raster-grid-early':3,'raster-grid-reverse':3, 'raster-index':3, 'raster-index-tiled':3, 'raster-index-early':3, 'raster-js-xyz':3}[variant];
-  const jsXYZ=variant==='raster-js-xyz';
+    'raster-grid':3,'raster-grid-early':3,'raster-grid-reverse':3, 'raster-index':3, 'raster-index-tiled':3, 'raster-index-early':3, 'raster-js-xyz':3,'raster-js-xyz-packed':3}[variant];
+  const packedXYZ=variant==='raster-js-xyz-packed';
+  const jsXYZ=variant==='raster-js-xyz'||packedXYZ;
+  const codecQA=process.env.ATOM3D_CODEC_QA==='1';
+  assert(!codecQA || (jsXYZ && coarse.length===1 && coarse[0] <= 50000));
   assert(!jsXYZ || grid);
   const indexed=variant.startsWith('raster-index');
   assert(!indexed || grid);
@@ -59,7 +62,22 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
   const captureDir=process.env.ATOM3D_FULL_DRAW_CAPTURE_DIR;
   if(captureDir) await mkdir(captureDir,{recursive:true});
   await send('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
-    window.fullDrawBindings=[]; window.fullDrawGpuErrors=[];
+    window.fullDrawBindings=[]; window.fullDrawGpuErrors=[]; window.fullDrawQABuffers=[];
+    const groups=new WeakMap();
+    if (${codecQA} && typeof GPUComputePassEncoder !== 'undefined') {
+      const set=GPUComputePassEncoder.prototype.setBindGroup;
+      const dispatch=GPUComputePassEncoder.prototype.dispatchWorkgroups;
+      const bound=new WeakMap();
+      window.codecDispatch=[];
+      GPUComputePassEncoder.prototype.setBindGroup=function(i,g,...rest){
+        if(i===0) bound.set(this,groups.get(g));
+        return set.call(this,i,g,...rest);
+      };
+      GPUComputePassEncoder.prototype.dispatchWorkgroups=function(x,y,z){
+        if(bound.get(this)) codecDispatch.push([bound.get(this),x,y??1,z??1]);
+        return dispatch.call(this,x,y,z);
+      };
+    }
     if (typeof GPUDevice === 'undefined') return;
     const original=GPUDevice.prototype.createBindGroup, devices=new WeakSet(), sources=new WeakMap();
     let nextSource=0;
@@ -70,12 +88,21 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
       }
       if(d.label?.startsWith('complete atom range')){
         const {buffer,offset,size}=d.entries.find(e=>e.binding===2).resource;
-        const base=d.label.split('@')[1];
+        const [,base,count]=d.label.split('@');
         if(!sources.has(buffer)) sources.set(buffer,nextSource++);
         fullDrawBindings.push([base===undefined?Number(offset??0):Number(base)*${stride},Number(size),
-          Number(offset??0),buffer.size,base!==undefined,sources.get(buffer)]);
+          Number(offset??0),buffer.size,base!==undefined,sources.get(buffer),Number(base),Number(count)]);
       }
-      return original.call(this,d);
+      const group=original.call(this,d);
+      if (${codecQA} && d.label?.startsWith('complete atom range')){
+        const [,base,count]=d.label.split('@');
+        const atoms=d.entries.find(e=>e.binding===2).resource.buffer;
+        const pixels=d.entries.find(e=>e.binding===3).resource.buffer;
+        const row=fullDrawQABuffers.length+1;
+        groups.set(group,row);
+        fullDrawQABuffers.push({base:+base,count:+count,device:this,atoms,pixels});
+      }
+      return group;
     };
   })()`});
   async function measure(n) {
@@ -123,24 +150,80 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
       return r;
     }
     const jsResident=await resident();
+    let gpuBytes=null;
     if(compute && !indexed) {
       const bindings=await js('fullDrawBindings');
-      let end=0;
+      let end=0, logical=0;
       const sourceEnds=new Map();
-      for (const [offset,bytes,actualOffset,capacity,separate,id] of bindings) {
+      for (const [offset,bytes,actualOffset,capacity,separate,id,base,count] of bindings) {
         assert.equal(actualOffset,sourceEnds.get(id)??0,"gap or overlap in a physical buffer");
         sourceEnds.set(id,actualOffset+bytes);
         assert(actualOffset+bytes<=capacity);
         if(separate) assert(actualOffset===0 && bytes===capacity);
         else assert.equal(actualOffset,offset);
-        assert.equal(offset,end,'full raster binding has a gap or overlap');
+        if(packedXYZ) {
+          assert(separate && Number.isSafeInteger(count));
+          assert.equal(base,logical);
+          assert.equal(count,Math.min(chunkAtoms,expected-logical));
+          logical+=count;
+        } else assert.equal(offset,end,'full raster binding has a gap or overlap');
         assert(Number.isSafeInteger(bytes) && bytes>0 && bytes%4===0);
         if(!jsXYZ) assert.equal(bytes%stride,0);
         end+=bytes;
       }
-      assert.equal(end,jsXYZ?Math.ceil(expected*stride/4)*4:expected*stride,'not every atom is in the GPU dispatch inputs');
+      if (packedXYZ) assert.equal(logical,expected,'incomplete logical XYZ coverage');
+      else assert.equal(end,jsXYZ?Math.ceil(expected*stride/4)*4:expected*stride,'not every atom is in the GPU dispatch inputs');
+      gpuBytes=end;
       assert.equal(bindings.length,Math.ceil(expected/chunkAtoms));
     }
+    const qa=codecQA?await js(`(async()=>{
+      const b=fullDrawQABuffers;
+      const initial=codecDispatch.slice();
+      if(b.length!==1 || b[0].base!==0 || b[0].count!==${expected} ||
+        JSON.stringify(initial)!==JSON.stringify([[1,Math.ceil(${expected}/128),1,1]])) throw Error('Wrong binding/dispatch identity');
+      const {device:d,atoms,pixels,count}=b[0];
+      d.pushErrorScope('validation');
+      const read=async (source)=>{
+        const dest=d.createBuffer({size:source.size,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+        try{
+          const c=d.createCommandEncoder();
+          c.copyBufferToBuffer(source,0,dest,0,source.size);
+          d.queue.submit([c.finish()]);
+          await dest.mapAsync(GPUMapMode.READ);
+          return dest.getMappedRange().slice(0);
+        }finally{dest.destroy()}
+      };
+      const pixelData=await read(pixels);
+      const covered=new Uint32Array(pixelData).reduce((n,key)=>n+(key!==0),0);
+      if(!covered) throw Error('Empty pixel buffer');
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',pixelData)),x=>x.toString(16).padStart(2,'0')).join('');
+      let checked=0;
+      if(${packedXYZ}){
+        const module=d.createShaderModule({code:await (await fetch('./full_grid_raster.wgsl')).text()});
+        const p=await d.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'grid_xyz_unpack_check'}});
+        const padded=Math.ceil(count/128)*128;
+        const dest=d.createBuffer({size:padded*16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+        try{
+          const bind=d.createBindGroup({layout:p.getBindGroupLayout(0),entries:[
+            {binding:2,resource:{buffer:atoms}}, {binding:4,resource:{buffer:dest}}
+          ]});
+          const enc=d.createCommandEncoder();const pass=enc.beginComputePass();
+          pass.setPipeline(p);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(padded/128);pass.end();
+          d.queue.submit([enc.finish()]);
+          const xyz=new Int32Array(await read(dest));
+          const source=atom3dJsCoordinates[0];
+          for(let i=0;i<count;i++){
+            for(let j=0;j<3;j++) if(xyz[4*i+j]!==source[3*i+j]) throw Error('Decode mismatch '+i+':'+j);
+            if(xyz[4*i+3]!==1) throw Error('Undrawn record '+i);
+            checked++;
+          }
+          for(let i=count;i<padded;i++) if(xyz[4*i+3]!==0) throw Error('Padding rendered '+i);
+        }finally{dest.destroy()}
+      }
+      const error=await d.popErrorScope();
+      if(error) throw Error(error.message);
+      return {hash,covered,checked,initial};
+    })()`):null;
     if(captureDir) {
       await js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
       const {data}=await send('Page.captureScreenshot',{format:'png',clip:{
@@ -245,7 +328,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const drainedFps=raw.completion.startsWith("unavailable")?null:times.length*1000/(wall+raw.drainMs);
     assert.deepEqual(await js('fullDrawGpuErrors'),[],'uncaptured WebGPU error');
     assert.deepEqual(await resident(),jsResident,"JS backing arrays must survive the timing and fence");
-    const row={atoms:n,jsResident,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
+    const row={atoms:n,jsResident,gpuBytes,qa,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
       completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,gpuBindings:compute?await js("fullDrawBindings"):null,fixture:jsXYZ?"retained JS Int16Array XYZ; no file import":indexed?"implicit integer C grid; no file import":grid?"explicit generated C grid; no file import":"XYZ file",gridDispatch:dispatch,atomStride:stride,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
     results.push(row);
     console.log(JSON.stringify({fullDrawCase:row}));

@@ -104,6 +104,8 @@ pub struct Gpu {
     #[cfg(feature = "bench-full-draw")]
     js_xyz_expected: u32,
     #[cfg(feature = "bench-full-draw")]
+    js_xyz_packed: bool,
+    #[cfg(feature = "bench-full-draw")]
     js_xyz_staging: Vec<i16>,
 }
 
@@ -318,6 +320,8 @@ impl Gpu {
             #[cfg(feature = "bench-full-draw")]
             js_xyz_expected: 0,
             #[cfg(feature = "bench-full-draw")]
+            js_xyz_packed: false,
+            #[cfg(feature = "bench-full-draw")]
             js_xyz_staging: Vec::new(),
         })
     }
@@ -351,7 +355,8 @@ impl Gpu {
     #[cfg(feature = "bench-full-draw")]
     pub(crate) fn set_grid_fixture(&mut self, count: u32, variant: &str) -> Result<(), String> {
         use crate::{full_raster::GRID_CHUNK, grid_bench::*};
-        let js_xyz = variant == "raster-js-xyz";
+        self.js_xyz_packed = variant == "raster-js-xyz-packed";
+        let js_xyz = variant == "raster-js-xyz" || self.js_xyz_packed;
         let index = match variant {
             "raster-index" => 1,
             "raster-index-early" => 2,
@@ -451,7 +456,13 @@ impl Gpu {
         // owned by JS. Optional final u16 pad makes the WebGPU write 4-aligned.
         self.js_xyz_staging.resize((words + words % 2) as usize, 0);
         source.copy_to(&mut self.js_xyz_staging[..words as usize]);
-        let bytes: &[u8] = bytemuck::cast_slice(&self.js_xyz_staging);
+        let encoded;
+        let bytes: &[u8] = if self.js_xyz_packed {
+            encoded = crate::xyz_pack::pack(&self.js_xyz_staging[..words as usize]);
+            bytemuck::cast_slice(&encoded)
+        } else {
+            bytemuck::cast_slice(&self.js_xyz_staging)
+        };
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("JS-owned XYZ upload"),
             size: bytes.len() as u64,
@@ -819,6 +830,7 @@ impl Gpu {
                         self.grid_fixture.is_some(),
                         self.indexed_grid.map_or(0, |(_, mode)| mode),
                         self.js_xyz_expected != 0,
+                        self.js_xyz_packed,
                     )
                 });
                 let mut encoder = self.device.create_command_encoder(&Default::default());

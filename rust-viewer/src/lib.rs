@@ -101,3 +101,6 @@ mod feature_registry;
     test
 ))]
 pub(crate) const EDIT_LIMIT: u32 = 100_000;
+
+#[cfg(all(feature = "bench-full-draw", any(test, all(target_arch = "wasm32", feature = "wasm-ui"))))]
+mod xyz_pack;

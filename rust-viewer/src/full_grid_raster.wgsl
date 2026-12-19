@@ -96,3 +96,52 @@ fn grid_xyz_splat(@builtin(global_invocation_id) id: vec3<u32>) {
     let z = sign_extend_i16(select(second,second>>16u,odd));
     raster_xyz(vec3(x,y,z));
 }
+
+// Four header words per 128 source records; payload offsets are absolute
+// u32 indices into this single chunk. No coordinate is inferred from id.
+fn xyz_offset(start: u32, bit: u32, width: u32) -> u32 {
+    if width == 0u { return 0u; }
+    let word = start + bit / 32u;
+    let shift = bit & 31u;
+    var v = atoms[word] >> shift;
+    if shift + width > 32u { v |= atoms[word + 1u] << (32u - shift); }
+    return v & ((1u << width) - 1u);
+}
+fn xyz_packed_valid(group: u32, lane: u32) -> bool {
+    return lane < (atoms[group * 4u + 2u] >> 16u);
+}
+fn xyz_unpack(group: u32, lane: u32) -> vec3<f32> {
+    let head = group * 4u;
+    let first = atoms[head];
+    let xy = atoms[head + 1u];
+    let z = atoms[head + 2u];
+    let format = atoms[head + 3u];
+    let base = vec3(sign_extend_i16(xy), sign_extend_i16(xy >> 16u), sign_extend_i16(z));
+    if format == 8u {
+        let dx = (atoms[first + lane / 4u] >> ((lane & 3u) * 8u)) & 255u;
+        return base + vec3(f32(dx), 0.0, 0.0);
+    }
+    let w = vec3(format & 31u, (format >> 5u) & 31u, (format >> 10u) & 31u);
+    let bit = lane * (w.x + w.y + w.z);
+    let vx = xyz_offset(first, bit, w.x);
+    let vy = xyz_offset(first, bit + w.x, w.y);
+    let vz = xyz_offset(first, bit + w.x + w.y, w.z);
+    if (format & 32768u) != 0u {
+        return vec3(sign_extend_i16(vx), sign_extend_i16(vy), sign_extend_i16(vz));
+    }
+    return base + vec3(f32(vx), f32(vy), f32(vz));
+}
+@compute @workgroup_size(128)
+fn grid_xyz_packed_splat(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    if !xyz_packed_valid(group.x, lane) { return; }
+    raster_xyz(xyz_unpack(group.x, lane));
+}
+
+// Untimed decoder oracle: QA can read the actual uploaded buffer through
+// the same decoder used by the render entry point.
+@group(0) @binding(4) var<storage,read_write> decoded_xyz: array<vec4<i32>>;
+@compute @workgroup_size(128)
+fn grid_xyz_unpack_check(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    if !xyz_packed_valid(group.x, lane) { return; }
+    decoded_xyz[group.x * 128u + lane] = vec4(vec3<i32>(xyz_unpack(group.x, lane)), 1);
+}

@@ -24,6 +24,7 @@ pub(crate) fn pigment(rgb: [u8; 3]) -> u8 {
 pub(crate) struct Raster {
     compute: w::ComputePipeline,
     stride: u64,
+    js_xyz_packed: bool,
     present: w::RenderPipeline,
     settings: w::Buffer,
     pixels: Option<w::Buffer>,
@@ -40,6 +41,7 @@ impl Raster {
         packed: bool,
         indexed: u8,
         js_xyz: bool,
+        js_xyz_packed: bool,
     ) -> Self {
         let shader = |source: &'static str| {
             device.create_shader_module(w::ShaderModuleDescriptor {
@@ -63,6 +65,7 @@ impl Raster {
                 1 => "index_direct",
                 2 => "index_early",
                 3 => "index_tiled",
+                _ if js_xyz_packed => "grid_xyz_packed_splat",
                 _ if js_xyz => "grid_xyz_splat",
                 _ if packed => "grid_splat",
                 _ => "splat",
@@ -99,6 +102,7 @@ impl Raster {
         });
         Self {
             compute,
+            js_xyz_packed,
             stride: if js_xyz {
                 6
             } else if packed {
@@ -137,7 +141,7 @@ impl Raster {
             let pixels = device.create_buffer(&w::BufferDescriptor {
                 label: Some("full raster pixels"),
                 size: u64::from(width) * u64::from(height) * 4,
-                usage: w::BufferUsages::STORAGE | w::BufferUsages::COPY_DST,
+                usage: w::BufferUsages::STORAGE | w::BufferUsages::COPY_DST | w::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             self.color = Some(device.create_bind_group(&w::BindGroupDescriptor {
@@ -187,7 +191,7 @@ impl Raster {
                 }));
             } else {
                 let mut bind_range = |buffer: &w::Buffer, count: u32, from: u32, separate: bool| {
-                    let label = separate.then(|| format!("complete atom range@{from}"));
+                    let label = separate.then(|| format!("complete atom range@{from}@{count}"));
                     let bind = device.create_bind_group(&w::BindGroupDescriptor {
                         label: Some(label.as_deref().unwrap_or("complete atom range")),
                         layout: &layout,
@@ -210,7 +214,7 @@ impl Raster {
                                         u64::from(from) * self.stride
                                     },
                                     size: NonZeroU64::new(
-                                        (u64::from(count) * self.stride).next_multiple_of(4),
+                                        if self.js_xyz_packed { buffer.size() } else { (u64::from(count) * self.stride).next_multiple_of(4) },
                                     ),
                                 }),
                             },
