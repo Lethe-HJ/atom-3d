@@ -1,0 +1,13 @@
+{
+  "source": "34c8b649ed4f27d24fd6ed9dbcc2d93034df355b",
+  "sha256": "a50e95779d018c550ebd9cf9280b541425ed31dcddb3e0c88d9b38753ed0ec76",
+  "bytes": 578784,
+  "parts": [
+    "site-0.part",
+    "site-1.part",
+    "site-2.part",
+    "site-3.part",
+    "site-4.part",
+    "site-5.part"
+  ]
+}
