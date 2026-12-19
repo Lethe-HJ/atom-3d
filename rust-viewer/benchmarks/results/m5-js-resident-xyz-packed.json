@@ -1,0 +1,454 @@
+{
+  "ab-1": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 4,
+    "cases": [
+      {
+        "atoms": 150000000,
+        "geometry": "raster-js-xyz",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 900000000,
+        "jsResident": {
+          "bytes": 900000000,
+          "chunks": 36,
+          "setupMs": 586.6999998092651,
+          "valid": true
+        },
+        "drainedFps": 59.522333275464405,
+        "p95": 17.5,
+        "drainMs": 15.5,
+        "completion": "queue",
+        "pass": true,
+        "qa": null,
+        "decodeScan": null
+      },
+      {
+        "atoms": 180000000,
+        "geometry": "raster-js-xyz",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 1080000000,
+        "jsResident": {
+          "bytes": 1080000000,
+          "chunks": 43,
+          "setupMs": 645.7000007629395,
+          "valid": true
+        },
+        "drainedFps": 52.828902517247876,
+        "p95": 20.700000762939453,
+        "drainMs": 91.10000038146973,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": null
+      }
+    ]
+  },
+  "ab-2": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 4,
+    "cases": [
+      {
+        "atoms": 150000000,
+        "geometry": "raster-js-xyz-packed",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 170403264,
+        "jsResident": {
+          "bytes": 900000000,
+          "chunks": 36,
+          "setupMs": 888.3000001907349,
+          "valid": true
+        },
+        "drainedFps": 54.52907811524121,
+        "p95": 19.799999237060547,
+        "drainMs": 91.30000019073486,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": null
+      },
+      {
+        "atoms": 180000000,
+        "geometry": "raster-js-xyz-packed",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 204416784,
+        "jsResident": {
+          "bytes": 1080000000,
+          "chunks": 43,
+          "setupMs": 974.1999998092651,
+          "valid": true
+        },
+        "drainedFps": 45.58459821667759,
+        "p95": 23.300000190734863,
+        "drainMs": 107.70000076293945,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": null
+      }
+    ]
+  },
+  "ab-3": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 4,
+    "cases": [
+      {
+        "atoms": 150000000,
+        "geometry": "raster-js-xyz-packed",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 170403264,
+        "jsResident": {
+          "bytes": 900000000,
+          "chunks": 36,
+          "setupMs": 881.9000005722046,
+          "valid": true
+        },
+        "drainedFps": 48.206851213888754,
+        "p95": 30,
+        "drainMs": 90.80000019073486,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": null
+      },
+      {
+        "atoms": 180000000,
+        "geometry": "raster-js-xyz-packed",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 204416784,
+        "jsResident": {
+          "bytes": 1080000000,
+          "chunks": 43,
+          "setupMs": 993,
+          "valid": true
+        },
+        "drainedFps": 45.05813953904755,
+        "p95": 23.199999809265137,
+        "drainMs": 111.39999961853027,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": null
+      }
+    ]
+  },
+  "ab-4": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 4,
+    "cases": [
+      {
+        "atoms": 150000000,
+        "geometry": "raster-js-xyz",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 900000000,
+        "jsResident": {
+          "bytes": 900000000,
+          "chunks": 36,
+          "setupMs": 466.29999923706055,
+          "valid": true
+        },
+        "drainedFps": 58.15099545799471,
+        "p95": 17.600000381469727,
+        "drainMs": 41.90000057220459,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": null
+      },
+      {
+        "atoms": 180000000,
+        "geometry": "raster-js-xyz",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 1080000000,
+        "jsResident": {
+          "bytes": 1080000000,
+          "chunks": 43,
+          "setupMs": 619.5,
+          "valid": true
+        },
+        "drainedFps": 53.85646400166125,
+        "p95": 20.100000381469727,
+        "drainMs": 87.09999942779541,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": null
+      }
+    ]
+  },
+  "qa-raster-js-xyz-packed": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 2,
+    "cases": [
+      {
+        "atoms": 24577,
+        "geometry": "raster-js-xyz-packed",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 50960,
+        "jsResident": {
+          "bytes": 147462,
+          "chunks": 1,
+          "setupMs": 11,
+          "valid": true
+        },
+        "drainedFps": 59.42359116008014,
+        "p95": 17.5,
+        "drainMs": 2.8000001907348633,
+        "completion": "queue",
+        "pass": true,
+        "qa": {
+          "hash": "b70b74e2d527d19a7df2146a9c7e1c379e52242e9e878ab29aa3ae8164305a23",
+          "covered": 385816,
+          "checked": 24577,
+          "initial": [
+            [
+              1,
+              193,
+              1,
+              1
+            ]
+          ]
+        },
+        "decodeScan": null
+      }
+    ]
+  },
+  "qa-raster-js-xyz": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 2,
+    "cases": [
+      {
+        "atoms": 24577,
+        "geometry": "raster-js-xyz",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 147464,
+        "jsResident": {
+          "bytes": 147462,
+          "chunks": 1,
+          "setupMs": 20.300000190734863,
+          "valid": true
+        },
+        "drainedFps": 59.31491275764915,
+        "p95": 17.300000190734863,
+        "drainMs": 6.5,
+        "completion": "queue",
+        "pass": true,
+        "qa": {
+          "hash": "b70b74e2d527d19a7df2146a9c7e1c379e52242e9e878ab29aa3ae8164305a23",
+          "covered": 385816,
+          "checked": 0,
+          "initial": [
+            [
+              1,
+              193,
+              1,
+              1
+            ]
+          ]
+        },
+        "decodeScan": null
+      }
+    ]
+  },
+  "scan-1": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 2,
+    "cases": [
+      {
+        "atoms": 150000000,
+        "geometry": "raster-js-xyz",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 900000000,
+        "jsResident": {
+          "bytes": 900000000,
+          "chunks": 36,
+          "setupMs": 439.1000003814697,
+          "valid": true
+        },
+        "drainedFps": 59.052211980812984,
+        "p95": 17.5,
+        "drainMs": 15.40000057220459,
+        "completion": "queue",
+        "pass": true,
+        "qa": null,
+        "decodeScan": {
+          "ms": [
+            12.600000381469727,
+            12.600000381469727,
+            12.399999618530273,
+            12.5,
+            12.600000381469727
+          ],
+          "checks": [
+            249708544,
+            246298624
+          ],
+          "median": 12.600000381469727
+        }
+      },
+      {
+        "atoms": 180000000,
+        "geometry": "raster-js-xyz",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 1080000000,
+        "jsResident": {
+          "bytes": 1080000000,
+          "chunks": 43,
+          "setupMs": 526.1000003814697,
+          "valid": true
+        },
+        "drainedFps": 55.57930741143068,
+        "p95": 18.5,
+        "drainMs": 88.59999942779541,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": {
+          "ms": [
+            15,
+            15.100000381469727,
+            14.899999618530273,
+            15,
+            15.100000381469727
+          ],
+          "checks": [
+            240245504,
+            267300864
+          ],
+          "median": 15
+        }
+      }
+    ]
+  },
+  "scan-2": {
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "description": "",
+      "device": "",
+      "fallback": false
+    },
+    "seconds": 2,
+    "cases": [
+      {
+        "atoms": 150000000,
+        "geometry": "raster-js-xyz-packed",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 170403264,
+        "jsResident": {
+          "bytes": 900000000,
+          "chunks": 36,
+          "setupMs": 874.1999998092651,
+          "valid": true
+        },
+        "drainedFps": 57.64796309473917,
+        "p95": 17.800000190734863,
+        "drainMs": 65.10000038146973,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": {
+          "ms": [
+            14,
+            14.200000762939453,
+            14.199999809265137,
+            14.09999942779541,
+            14.100000381469727
+          ],
+          "checks": [
+            249708544,
+            246298624
+          ],
+          "median": 14.100000381469727
+        }
+      },
+      {
+        "atoms": 180000000,
+        "geometry": "raster-js-xyz-packed",
+        "width": 1920,
+        "height": 1080,
+        "gpuBytes": 204416784,
+        "jsResident": {
+          "bytes": 1080000000,
+          "chunks": 43,
+          "setupMs": 969.8999996185303,
+          "valid": true
+        },
+        "drainedFps": 48.15181985120887,
+        "p95": 20.800000190734863,
+        "drainMs": 101.80000019073486,
+        "completion": "queue",
+        "pass": false,
+        "qa": null,
+        "decodeScan": {
+          "ms": [
+            16.899999618530273,
+            17,
+            16.899999618530273,
+            16.90000057220459,
+            17
+          ],
+          "checks": [
+            240245504,
+            267300864
+          ],
+          "median": 16.90000057220459
+        }
+      }
+    ]
+  }
+}
