@@ -7,7 +7,7 @@ use glam::DVec3;
 pub(crate) const RECORD_BYTES: usize = 29;
 pub(crate) const SNAPSHOT_BUDGET: usize = 24_576;
 #[cfg(feature = "bench-full-draw")]
-pub(crate) const FULL_DRAW_LIMIT: usize = 10_000_000;
+pub(crate) const FULL_DRAW_LIMIT: usize = 20_000_000;
 #[cfg(feature = "wasm-ui")]
 pub(crate) const MAX_FILE_BYTES: f64 = 2_147_483_648.0;
 pub(crate) fn record_size(has_ids: bool) -> usize {

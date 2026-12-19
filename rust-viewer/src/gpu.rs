@@ -95,6 +95,8 @@ pub struct Gpu {
     atom_variant: AtomVariant,
     #[cfg(feature = "bench-full-draw")]
     full_raster: Option<crate::full_raster::Raster>,
+    #[cfg(feature = "bench-full-draw")]
+    full_atom_chunks: Vec<(wgpu::Buffer, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -299,6 +301,8 @@ impl Gpu {
             atom_variant,
             #[cfg(feature = "bench-full-draw")]
             full_raster: None,
+            #[cfg(feature = "bench-full-draw")]
+            full_atom_chunks: Vec::new(),
         })
     }
 
@@ -335,28 +339,65 @@ impl Gpu {
         if self.is_lost() {
             return;
         }
+        let instance = |(point, element): (&glam::Vec3, &crate::structure::Element)| {
+            let [r, g, b] = element.rgb();
+            #[cfg(feature = "bench-full-draw")]
+            let alpha = if matches!(
+                self.atom_variant,
+                AtomVariant::Raster | AtomVariant::RasterDirect | AtomVariant::RasterPoints
+            ) {
+                crate::full_raster::pigment([r, g, b])
+            } else {
+                255
+            };
+            #[cfg(not(feature = "bench-full-draw"))]
+            let alpha = 255;
+            Instance {
+                point: point.to_array(),
+                color: [r, g, b, alpha],
+            }
+        };
+        #[cfg(feature = "bench-full-draw")]
+        {
+            self.full_atom_chunks.clear();
+            let count = display.points.len().min(s.elements().len());
+            if count as u64 * ATOM_STRIDE > self.device.limits().max_buffer_size {
+                // Each chunk is both a bounded staging allocation and one full
+                // compute binding. Never request a monolithic buffer > device max.
+                self.atom_vertices = None;
+                self.atom_capacity = 0;
+                self.atom_storage = None;
+                self.atom_storage_slots = 0;
+                self.cell_vertices = None;
+                self.cell_count = 0;
+                let mut staging = Vec::with_capacity(crate::full_raster::CHUNK as usize);
+                for (points, elements) in display.points[..count]
+                    .chunks(crate::full_raster::CHUNK as usize)
+                    .zip(s.elements()[..count].chunks(crate::full_raster::CHUNK as usize))
+                {
+                    staging.clear();
+                    staging.extend(points.iter().zip(elements).map(instance));
+                    let bytes: &[u8] = bytemuck::cast_slice(&staging);
+                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("immutable full draw atom chunk"),
+                        size: bytes.len() as u64,
+                        usage: wgpu::BufferUsages::VERTEX
+                            | wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    self.queue.write_buffer(&buffer, 0, bytes);
+                    self.full_atom_chunks.push((buffer, points.len() as u32));
+                }
+                self.atom_count = count as u32;
+                return;
+            }
+        }
         let instances: Vec<_> = display
             .points
             .iter()
             .zip(s.elements())
-            .map(|(point, element)| {
-                let [r, g, b] = element.rgb();
-                #[cfg(feature = "bench-full-draw")]
-                let alpha = if matches!(
-                    self.atom_variant,
-                    AtomVariant::Raster | AtomVariant::RasterDirect | AtomVariant::RasterPoints
-                ) {
-                    crate::full_raster::pigment([r, g, b])
-                } else {
-                    255
-                };
-                #[cfg(not(feature = "bench-full-draw"))]
-                let alpha = 255;
-                Instance {
-                    point: point.to_array(),
-                    color: [r, g, b, alpha],
-                }
-            })
+            .map(instance)
             .collect();
         let coords: Vec<_> = display.cell_lines.iter().map(|p| p.to_array()).collect();
         self.atom_count = instances.len() as u32;
@@ -377,7 +418,9 @@ impl Gpu {
         if !atom_bytes.is_empty() {
             let size = atom_bytes.len() as u64;
             if size > self.atom_capacity {
-                self.atom_capacity = size.next_power_of_two();
+                self.atom_capacity = size
+                    .next_power_of_two()
+                    .min(self.device.limits().max_buffer_size);
                 self.atom_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("shared atom vertex and bond position buffer"),
                     size: self.atom_capacity,
@@ -612,7 +655,7 @@ impl Gpu {
             && self.bond_count == 0
             && self.atom_count > 0
         {
-            if let Some(atoms) = self.atom_vertices.as_ref() {
+            if self.atom_vertices.is_some() || !self.full_atom_chunks.is_empty() {
                 let raster = self.full_raster.get_or_insert_with(|| {
                     crate::full_raster::Raster::new(&self.device, self.config.format)
                 });
@@ -623,7 +666,8 @@ impl Gpu {
                     &mut encoder,
                     &color,
                     &self.camera,
-                    atoms,
+                    self.atom_vertices.as_ref(),
+                    &self.full_atom_chunks,
                     self.atom_count,
                     [self.config.width, self.config.height],
                     self.model_revision,
@@ -661,7 +705,7 @@ impl Gpu {
             &self.device,
             self.config.format,
             mode,
-            self.atom_count > 0 && self.atom_vertices.is_some(),
+            self.atom_count > 0,
             cell_vertices.is_some(),
             self.bond_count > 0
                 && self.indexed_bond_vertices.is_some()
@@ -736,6 +780,18 @@ impl Gpu {
                 );
                 pass.set_vertex_buffer(0, atoms.slice(..));
                 pass.draw(0..self.atom_variant.vertices(), 0..self.atom_count);
+            }
+            #[cfg(feature = "bench-full-draw")]
+            if !self.full_atom_chunks.is_empty() {
+                pass.set_pipeline(
+                    self.pipelines.atoms[mode]
+                        .as_ref()
+                        .expect("active pipeline"),
+                );
+                for (buffer, count) in &self.full_atom_chunks {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..self.atom_variant.vertices(), 0..*count);
+                }
             }
             if let Some(mesh) = shell.filter(|_| mesh_visible) {
                 if let (Some(vertices), Some(indices)) = (&mesh.vertices, &mesh.indices) {

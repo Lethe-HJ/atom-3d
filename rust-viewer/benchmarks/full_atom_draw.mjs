@@ -7,8 +7,8 @@ import { once } from 'node:events';
 import { writeFile, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const NATIVE_STEP = [24576,65536,131072,262144,524288,1048576,2097152,4194304,10000000];
-const LIMIT = 10000000;
+const NATIVE_STEP = [24576,65536,131072,262144,524288,1048576,2097152,4194304,10000000,20000000];
+const LIMIT = 20000000;
 async function fixture(root,n) {
   const file=join(root,`all-atoms-${n}.xyz`);
   const columns=Math.ceil(Math.sqrt(n)), rows=Math.ceil(n/columns);
@@ -51,15 +51,19 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
   await send('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
     window.fullDrawBindings=[]; window.fullDrawGpuErrors=[];
     if (typeof GPUDevice === 'undefined') return;
-    const original=GPUDevice.prototype.createBindGroup, devices=new WeakSet();
+    const original=GPUDevice.prototype.createBindGroup, devices=new WeakSet(), sources=new WeakMap();
+    let nextSource=0;
     GPUDevice.prototype.createBindGroup=function(d){
       if(!devices.has(this)){
         devices.add(this);
         this.addEventListener('uncapturederror',e=>fullDrawGpuErrors.push(String(e.error?.message)));
       }
-      if(d.label==='complete atom range'){
-        const {offset,size}=d.entries.find(e=>e.binding===2).resource;
-        fullDrawBindings.push([Number(offset??0),Number(size)]);
+      if(d.label?.startsWith('complete atom range')){
+        const {buffer,offset,size}=d.entries.find(e=>e.binding===2).resource;
+        const base=d.label.split('@')[1];
+        if(!sources.has(buffer)) sources.set(buffer,nextSource++);
+        fullDrawBindings.push([base===undefined?Number(offset??0):Number(base)*16,Number(size),
+          Number(offset??0),buffer.size,base!==undefined,sources.get(buffer)]);
       }
       return original.call(this,d);
     };
@@ -82,12 +86,19 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     if(compute) {
       const bindings=await js('fullDrawBindings');
       let end=0;
-      for (const [offset,bytes] of bindings) {
+      const sourceEnds=new Map();
+      for (const [offset,bytes,actualOffset,capacity,separate,id] of bindings) {
+        assert.equal(actualOffset,sourceEnds.get(id)??0,"gap or overlap in a physical buffer");
+        sourceEnds.set(id,actualOffset+bytes);
+        assert(actualOffset+bytes<=capacity);
+        if(separate) assert(actualOffset===0 && bytes===capacity);
+        else assert.equal(actualOffset,offset);
         assert.equal(offset,end,'full raster binding has a gap or overlap');
         assert(Number.isSafeInteger(bytes) && bytes>0 && bytes%16===0);
         end+=bytes;
       }
       assert.equal(end,expected*16,'not every atom is in the GPU dispatch inputs');
+      assert.equal(bindings.length,Math.ceil(expected/2097152));
     }
     if(captureDir) {
       await js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
@@ -187,7 +198,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const drainedFps=raw.completion.startsWith("unavailable")?null:times.length*1000/(wall+raw.drainMs);
     assert.deepEqual(await js('fullDrawGpuErrors'),[],'uncaptured WebGPU error');
     const row={atoms:n,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
-      completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
+      completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,gpuBindings:compute?await js("fullDrawBindings"):null,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
     results.push(row);
     console.log(JSON.stringify({fullDrawCase:row}));
     return row;

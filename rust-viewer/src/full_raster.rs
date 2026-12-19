@@ -2,7 +2,7 @@
 use std::num::NonZeroU64;
 use wgpu as w;
 
-const CHUNK: u32 = 2_097_152;
+pub(crate) const CHUNK: u32 = 2_097_152;
 pub(crate) const WG: u32 = 128;
 
 pub(crate) fn pigment(rgb: [u8; 3]) -> u8 {
@@ -93,7 +93,8 @@ impl Raster {
         encoder: &mut w::CommandEncoder,
         target: &w::TextureView,
         camera: &w::Buffer,
-        atoms: &w::Buffer,
+        atoms: Option<&w::Buffer>,
+        chunks: &[(w::Buffer, u32)],
         n: u32,
         size: [u32; 2],
         revision: u64,
@@ -133,10 +134,10 @@ impl Raster {
         if (size, revision) != self.key {
             self.atom_groups.clear();
             let layout = self.compute.get_bind_group_layout(0);
-            for from in (0..n).step_by(CHUNK as usize) {
-                let count = (n - from).min(CHUNK);
+            let mut bind_range = |buffer: &w::Buffer, count: u32, from: u32, separate: bool| {
+                let label = separate.then(|| format!("complete atom range@{from}"));
                 let bind = device.create_bind_group(&w::BindGroupDescriptor {
-                    label: Some("complete atom range"),
+                    label: Some(label.as_deref().unwrap_or("complete atom range")),
                     layout: &layout,
                     entries: &[
                         w::BindGroupEntry {
@@ -150,8 +151,8 @@ impl Raster {
                         w::BindGroupEntry {
                             binding: 2,
                             resource: w::BindingResource::Buffer(w::BufferBinding {
-                                buffer: atoms,
-                                offset: u64::from(from) * 16,
+                                buffer,
+                                offset: if separate { 0 } else { u64::from(from) * 16 },
                                 size: NonZeroU64::new(u64::from(count) * 16),
                             }),
                         },
@@ -162,6 +163,18 @@ impl Raster {
                     ],
                 });
                 self.atom_groups.push((bind, count.div_ceil(WG)));
+            };
+            if let Some(buffer) = atoms {
+                for from in (0..n).step_by(CHUNK as usize) {
+                    bind_range(buffer, (n - from).min(CHUNK), from, false);
+                }
+            } else {
+                let mut from = 0;
+                for (buffer, count) in chunks {
+                    bind_range(buffer, *count, from, true);
+                    from += count;
+                }
+                assert_eq!(from, n);
             }
             self.key = (size, revision);
         }
