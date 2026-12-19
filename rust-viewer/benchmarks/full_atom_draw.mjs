@@ -90,7 +90,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const expected=mode==='full'?n:Math.min(24576,n);
     let chunkAtoms=2097152;
     if(grid) {
-      await poll(canvas+`.dataset.gridAtoms === "${n}"`,120000);
+      await poll(canvas+`?.dataset.gridAtoms === "${n}"`,120000);
       chunkAtoms=Number(await js(canvas+'.dataset.chunkAtoms'));
       assert(Number.isSafeInteger(chunkAtoms) && chunkAtoms%128===0);
       spec.columns=Number(await js(canvas+'.dataset.gridCols'));
