@@ -1,8 +1,0 @@
-{
-  "name": "atom3d-build-tools",
-  "version": "1.0.0",
-  "private": true,
-  "devDependencies": {
-    "binaryen": "123.0.0"
-  }
-}
