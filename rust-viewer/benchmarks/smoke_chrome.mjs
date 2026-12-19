@@ -206,9 +206,10 @@ try {
     probeSource = '(' + probe.toString() + ')()';
   }
   await send('Page.navigate', { url });
-  await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
+  if (process.env.ATOM3D_FULL_DRAW_GRID !== '1') await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
   if (probeSource) await js(probeSource);
-  assert.match(await js('document.querySelector("#structure").textContent'), /28/);
+  if (process.env.ATOM3D_FULL_DRAW_GRID !== "1")
+    assert.match(await js('document.querySelector("#structure").textContent'), /28/);
   if (process.env.ATOM3D_WORKBENCH_UI === '1') {
     const screenshotDir = process.env.ATOM3D_UI_SCREENSHOTS;
     const screenshot = async name => {

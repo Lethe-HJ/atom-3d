@@ -8,7 +8,8 @@ import { writeFile, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const NATIVE_STEP = [24576,65536,131072,262144,524288,1048576,2097152,4194304,10000000,20000000];
-const LIMIT = 20000000;
+const FILE_LIMIT = 20000000;
+const GRID_LIMIT = 100000000;
 async function fixture(root,n) {
   const file=join(root,`all-atoms-${n}.xyz`);
   const columns=Math.ceil(Math.sqrt(n)), rows=Math.ceil(n/columns);
@@ -30,6 +31,7 @@ async function fixture(root,n) {
 
 export async function runFullDraw({ root, url, js, poll, send, choose, metrics, adapter, native, unexpected }) {
   const [w,h]=native?[1920,1080]:[1280,720];
+  const grid=process.env.ATOM3D_FULL_DRAW_GRID==='1';
   const coarse=(process.env.ATOM3D_FULL_DRAW_STEPS||NATIVE_STEP.join(',')).split(',').map(Number);
   const exhaustive=process.env.ATOM3D_FULL_DRAW_EXHAUSTIVE==='1';
   const refine=exhaustive||process.env.ATOM3D_FULL_DRAW_REFINE==='0'?0:3;
@@ -37,11 +39,15 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
   const target=Number(process.env.ATOM3D_FULL_DRAW_TARGET||'58.8');
   const p95Limit=20.83, drainLimit=1000/30;
   assert(seconds>=2&&seconds<=20);
-  assert(coarse.every((n,i)=>Number.isSafeInteger(n)&&n>0&&n<=LIMIT&&(!i||n>coarse[i-1])));
+  assert(coarse.every((n,i)=>Number.isSafeInteger(n)&&n>0&&n<=(grid?GRID_LIMIT:FILE_LIMIT)&&(!i||n>coarse[i-1])));
   const mode=process.env.ATOM3D_FULL_DRAW_MODE||'full';
   assert(['full','release-lod'].includes(mode));
   const variant=process.env.ATOM3D_FULL_DRAW_VARIANT||'original';
-  const vertices={original:6,strip:4,points:1,raster:3,'raster-direct':3,'raster-points':3}[variant];
+  const vertices={original:6,strip:4,points:1,raster:3,'raster-direct':3,'raster-points':3,
+    'raster-grid':3,'raster-grid-early':3,'raster-grid-reverse':3}[variant];
+  const stride=variant.startsWith('raster-grid')?4:16;
+  assert(!grid || (mode==='full' && computeVariant(variant)));
+  function computeVariant(name){return name.startsWith('raster') && name!=='raster-points';}
   const compute=variant.startsWith('raster');
   assert(vertices);
   const canvas='document.getElementById("scene")';
@@ -62,27 +68,39 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
         const {buffer,offset,size}=d.entries.find(e=>e.binding===2).resource;
         const base=d.label.split('@')[1];
         if(!sources.has(buffer)) sources.set(buffer,nextSource++);
-        fullDrawBindings.push([base===undefined?Number(offset??0):Number(base)*16,Number(size),
+        fullDrawBindings.push([base===undefined?Number(offset??0):Number(base)*${stride},Number(size),
           Number(offset??0),buffer.size,base!==undefined,sources.get(buffer)]);
       }
       return original.call(this,d);
     };
   })()`});
   async function measure(n) {
-    if(!fixtures.has(n)) fixtures.set(n,await fixture(root,n));
-    const spec=fixtures.get(n);
-    const page=new URL(url);
+    let spec={bytes:null,rows:null,columns:null};
+    const page=new URL(grid?'grid_bench.html':url,url);
     page.searchParams.set('fullDrawVariant',variant);
+    if(grid) {
+      for (const [k,val] of Object.entries({count:n,w,h})) page.searchParams.set(k,String(val));
+    } else {
+      if(!fixtures.has(n)) fixtures.set(n,await fixture(root,n));
+      spec=fixtures.get(n);
+    }
     await send('Page.navigate',{url:page.href});
-    await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
-    await js(canvas + '.style.cssText="position:fixed;left:0;top:0;width:'+w+'px;height:'+h+'px"');
-    await poll(canvas+'.width === '+w+' && '+canvas+'.height === '+h);
-    await choose(spec.file,'#file');
-    await poll(canvas+`.dataset.importState === "complete" && ${canvas}.dataset.importFirstPreviewMs`,120000);
-    const ready=await metrics();
-    assert.equal(Number(ready.importDeclared),n);
     const expected=mode==='full'?n:Math.min(24576,n);
-    assert.equal(Number(ready.importDrawn),expected,'not the requested test build/LOD mode');
+    let chunkAtoms=2097152;
+    if(grid) {
+      await poll(canvas+`.dataset.gridAtoms === "${n}"`,120000);
+      chunkAtoms=Number(await js(canvas+'.dataset.chunkAtoms'));
+      assert(Number.isSafeInteger(chunkAtoms) && chunkAtoms%128===0);
+    } else {
+      await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
+      await js(canvas + '.style.cssText="position:fixed;left:0;top:0;width:'+w+'px;height:'+h+'px"');
+      await poll(canvas+'.width === '+w+' && '+canvas+'.height === '+h);
+      await choose(spec.file,'#file');
+      await poll(canvas+`.dataset.importState === "complete" && ${canvas}.dataset.importFirstPreviewMs`,120000);
+      const ready=await metrics();
+      assert.equal(Number(ready.importDeclared),n);
+      assert.equal(Number(ready.importDrawn),expected,'not the requested test build/LOD mode');
+    }
     if(compute) {
       const bindings=await js('fullDrawBindings');
       let end=0;
@@ -94,11 +112,11 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
         if(separate) assert(actualOffset===0 && bytes===capacity);
         else assert.equal(actualOffset,offset);
         assert.equal(offset,end,'full raster binding has a gap or overlap');
-        assert(Number.isSafeInteger(bytes) && bytes>0 && bytes%16===0);
+        assert(Number.isSafeInteger(bytes) && bytes>0 && bytes%stride===0);
         end+=bytes;
       }
-      assert.equal(end,expected*16,'not every atom is in the GPU dispatch inputs');
-      assert.equal(bindings.length,Math.ceil(expected/2097152));
+      assert.equal(end,expected*stride,'not every atom is in the GPU dispatch inputs');
+      assert.equal(bindings.length,Math.ceil(expected/chunkAtoms));
     }
     if(captureDir) {
       await js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
@@ -176,7 +194,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
         const beforeDrain=performance.now();
         const completion=await drain();
         return {window,times:control.times,counts:control.counts,completion,
-          drainMs:performance.now()-beforeDrain,drawn:c.dataset.importDrawn};
+          drainMs:performance.now()-beforeDrain,drawn:c.dataset.gridAtoms??c.dataset.importDrawn};
       } finally {
         GPUComputePassEncoder.prototype.dispatchWorkgroups=originalDispatch;
         GPUDevice.prototype.createCommandEncoder=originalEncoder;
@@ -198,7 +216,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const drainedFps=raw.completion.startsWith("unavailable")?null:times.length*1000/(wall+raw.drainMs);
     assert.deepEqual(await js('fullDrawGpuErrors'),[],'uncaptured WebGPU error');
     const row={atoms:n,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
-      completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,gpuBindings:compute?await js("fullDrawBindings"):null,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
+      completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,gpuBindings:compute?await js("fullDrawBindings"):null,fixture:grid?"explicit generated C grid; no file import":"XYZ file",atomStride:stride,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
     results.push(row);
     console.log(JSON.stringify({fullDrawCase:row}));
     return row;

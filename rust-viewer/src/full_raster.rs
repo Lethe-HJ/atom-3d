@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 use wgpu as w;
 
 pub(crate) const CHUNK: u32 = 2_097_152;
+pub(crate) const GRID_CHUNK: u32 = 4_194_304;
 pub(crate) const WG: u32 = 128;
 
 pub(crate) fn pigment(rgb: [u8; 3]) -> u8 {
@@ -22,6 +23,7 @@ pub(crate) fn pigment(rgb: [u8; 3]) -> u8 {
 
 pub(crate) struct Raster {
     compute: w::ComputePipeline,
+    stride: u64,
     present: w::RenderPipeline,
     settings: w::Buffer,
     pixels: Option<w::Buffer>,
@@ -31,20 +33,24 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
-    pub fn new(device: &w::Device, format: w::TextureFormat) -> Self {
+    pub fn new(device: &w::Device, format: w::TextureFormat, packed: bool) -> Self {
         let shader = |source: &'static str| {
             device.create_shader_module(w::ShaderModuleDescriptor {
                 label: None,
                 source: w::ShaderSource::Wgsl(source.into()),
             })
         };
-        let cs = shader(include_str!("full_raster.wgsl"));
+        let cs = shader(if packed {
+            include_str!("full_grid_raster.wgsl")
+        } else {
+            include_str!("full_raster.wgsl")
+        });
         let color = shader(include_str!("full_raster_color.wgsl"));
         let compute = device.create_compute_pipeline(&w::ComputePipelineDescriptor {
             label: Some("full atoms raster"),
             layout: None,
             module: &cs,
-            entry_point: Some("splat"),
+            entry_point: Some(if packed { "grid_splat" } else { "splat" }),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -77,6 +83,7 @@ impl Raster {
         });
         Self {
             compute,
+            stride: if packed { 4 } else { 16 },
             present,
             settings,
             pixels: None,
@@ -152,8 +159,12 @@ impl Raster {
                             binding: 2,
                             resource: w::BindingResource::Buffer(w::BufferBinding {
                                 buffer,
-                                offset: if separate { 0 } else { u64::from(from) * 16 },
-                                size: NonZeroU64::new(u64::from(count) * 16),
+                                offset: if separate {
+                                    0
+                                } else {
+                                    u64::from(from) * self.stride
+                                },
+                                size: NonZeroU64::new(u64::from(count) * self.stride),
                             }),
                         },
                         w::BindGroupEntry {

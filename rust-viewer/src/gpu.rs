@@ -97,6 +97,8 @@ pub struct Gpu {
     full_raster: Option<crate::full_raster::Raster>,
     #[cfg(feature = "bench-full-draw")]
     full_atom_chunks: Vec<(wgpu::Buffer, u32)>,
+    #[cfg(feature = "bench-full-draw")]
+    grid_fixture: Option<(f32, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -303,6 +305,8 @@ impl Gpu {
             full_raster: None,
             #[cfg(feature = "bench-full-draw")]
             full_atom_chunks: Vec::new(),
+            #[cfg(feature = "bench-full-draw")]
+            grid_fixture: None,
         })
     }
 
@@ -330,6 +334,71 @@ impl Gpu {
 
     pub(crate) fn model_revision(&self) -> u64 {
         self.model_revision
+    }
+
+    #[cfg(feature = "bench-full-draw")]
+    pub(crate) fn set_grid_fixture(&mut self, count: u32, variant: &str) -> Result<(), String> {
+        use crate::{full_raster::GRID_CHUNK, grid_bench::*};
+        let (packed, early, reverse) = match variant {
+            "raster-direct" => (false, false, false),
+            "raster" => (false, false, false),
+            "raster-grid" => (true, false, false),
+            "raster-grid-early" => (true, true, false),
+            "raster-grid-reverse" => (true, true, true),
+            _ => return Err(format!("unknown grid raster variant: {variant}")),
+        };
+        let columns = columns(count);
+        let rows = grid_rows(count, columns);
+        let scale = grid_scale(columns, rows);
+        self.atom_variant = if variant == "raster" {
+            AtomVariant::Raster
+        } else {
+            AtomVariant::RasterDirect
+        };
+        self.model_revision = self.model_revision.wrapping_add(1);
+        self.full_atom_chunks.clear();
+        self.grid_fixture = packed.then_some((scale as f32, early));
+        self.full_raster = None;
+        self.atom_vertices = None;
+        self.cell_count = 0;
+        self.bond_count = 0;
+        self.atom_count = count;
+        let mut staging =
+            Vec::<u32>::with_capacity(GRID_CHUNK as usize * if packed { 1 } else { 4 });
+        for base in (0..count).step_by(GRID_CHUNK as usize) {
+            let len = (count - base).min(GRID_CHUNK);
+            staging.clear();
+            for idx in base..base + len {
+                let ordered = if reverse { count - 1 - idx } else { idx };
+                if packed {
+                    staging.push(packed_coordinates(ordered, count, columns, rows));
+                } else {
+                    let [x, y] = grid_point(ordered, count, columns, rows);
+                    staging.extend_from_slice(
+                        &[
+                            (f64::from(x) * scale) as f32,
+                            (f64::from(y) * scale) as f32,
+                            0.0,
+                        ]
+                        .map(f32::to_bits),
+                    );
+                    staging.push(u32::from_le_bytes([133, 157, 177, 2]));
+                }
+            }
+            let bytes: &[u8] = bytemuck::cast_slice(&staging);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("explicit grid atoms"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buffer, 0, bytes);
+            // Submit each upload immediately so one frame doesn't retain a
+            // single monolithic set of unsubmitted staging writes.
+            self.queue.submit([]);
+            self.full_atom_chunks.push((buffer, len));
+        }
+        Ok(())
     }
 
     pub fn set_model(&mut self, s: &Structure, display: &DisplayModel) {
@@ -631,6 +700,10 @@ impl Gpu {
             view.matrices(self.config.width as f32 / self.config.height as f32);
         let shell = self.shell.active();
         let opacity = shell.map_or(0., |mesh| mesh.opacity);
+        #[cfg(feature = "bench-full-draw")]
+        let grid_scale = self.grid_fixture.map_or(0.0, |(scale, _)| scale);
+        #[cfg(not(feature = "bench-full-draw"))]
+        let grid_scale = 0.0;
         self.queue.write_buffer(
             &self.camera,
             0,
@@ -638,7 +711,7 @@ impl Gpu {
                 view: view.to_cols_array_2d(),
                 projection: projection.to_cols_array_2d(),
                 view_projection: (projection * view).to_cols_array_2d(),
-                params: [radius, opacity, 0.0, 0.0],
+                params: [radius, opacity, grid_scale, 0.0],
                 selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
             }),
         );
@@ -657,7 +730,11 @@ impl Gpu {
         {
             if self.atom_vertices.is_some() || !self.full_atom_chunks.is_empty() {
                 let raster = self.full_raster.get_or_insert_with(|| {
-                    crate::full_raster::Raster::new(&self.device, self.config.format)
+                    crate::full_raster::Raster::new(
+                        &self.device,
+                        self.config.format,
+                        self.grid_fixture.is_some(),
+                    )
                 });
                 let mut encoder = self.device.create_command_encoder(&Default::default());
                 raster.encode(
@@ -671,7 +748,8 @@ impl Gpu {
                     self.atom_count,
                     [self.config.width, self.config.height],
                     self.model_revision,
-                    matches!(self.atom_variant, AtomVariant::RasterPoints),
+                    matches!(self.atom_variant, AtomVariant::RasterPoints)
+                        || self.grid_fixture.is_some_and(|(_, early)| early),
                     matches!(self.atom_variant, AtomVariant::Raster),
                 );
                 self.queue.submit([encoder.finish()]);
