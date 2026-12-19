@@ -1,3 +1,0 @@
-# Preserve exact byte offsets and CRLF in the regression samples.
-*.xyz -text whitespace=cr-at-eol
-*.extxyz -text whitespace=cr-at-eol
