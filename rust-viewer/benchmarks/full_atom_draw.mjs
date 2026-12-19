@@ -1,3 +1,4 @@
+import { scanCoordinates } from './codec_scan.mjs';
 // Local synthetic fixture generator + full draw capacity probe.
 // No application shader or renderer change; the benchmark-only Rust feature
 // pins one complete XYZ snapshot rather than selecting a camera-dependent LOD.
@@ -48,6 +49,8 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
   const packedXYZ=variant==='raster-js-xyz-packed';
   const jsXYZ=variant==='raster-js-xyz'||packedXYZ;
   const codecQA=process.env.ATOM3D_CODEC_QA==='1';
+  const scan=process.env.ATOM3D_CODEC_SCAN==='1';
+  assert(!scan || jsXYZ);
   assert(!codecQA || (jsXYZ && coarse.length===1 && coarse[0] <= 50000));
   assert(!jsXYZ || grid);
   const indexed=variant.startsWith('raster-index');
@@ -94,7 +97,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
           Number(offset??0),buffer.size,base!==undefined,sources.get(buffer),Number(base),Number(count)]);
       }
       const group=original.call(this,d);
-      if (${codecQA} && d.label?.startsWith('complete atom range')){
+      if (${codecQA||scan} && d.label?.startsWith('complete atom range')){
         const [,base,count]=d.label.split('@');
         const atoms=d.entries.find(e=>e.binding===2).resource.buffer;
         const pixels=d.entries.find(e=>e.binding===3).resource.buffer;
@@ -328,7 +331,10 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const drainedFps=raw.completion.startsWith("unavailable")?null:times.length*1000/(wall+raw.drainMs);
     assert.deepEqual(await js('fullDrawGpuErrors'),[],'uncaptured WebGPU error');
     assert.deepEqual(await resident(),jsResident,"JS backing arrays must survive the timing and fence");
-    const row={atoms:n,jsResident,gpuBytes,qa,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
+    const decodeScan=scan?await js(`(${scanCoordinates.toString()})(${packedXYZ},${expected})`):null;
+    assert.deepEqual(await js('fullDrawGpuErrors'),[],'uncaptured WebGPU error after scan');
+    assert.deepEqual(await resident(),jsResident,'scan did not retain the source coordinates');
+    const row={atoms:n,jsResident,gpuBytes,qa,decodeScan,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
       completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,gpuBindings:compute?await js("fullDrawBindings"):null,fixture:jsXYZ?"retained JS Int16Array XYZ; no file import":indexed?"implicit integer C grid; no file import":grid?"explicit generated C grid; no file import":"XYZ file",gridDispatch:dispatch,atomStride:stride,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
     results.push(row);
     console.log(JSON.stringify({fullDrawCase:row}));
