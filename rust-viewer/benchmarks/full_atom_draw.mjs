@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createWriteStream } from 'node:fs';
 import { once } from 'node:events';
-import { writeFile, stat } from 'node:fs/promises';
+import { writeFile, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const NATIVE_STEP = [24576,65536,131072,262144,524288,1048576,2097152,4194304,10000000];
@@ -46,6 +46,24 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
   assert(vertices);
   const canvas='document.getElementById("scene")';
   const results=[], fixtures=new Map();
+  const captureDir=process.env.ATOM3D_FULL_DRAW_CAPTURE_DIR;
+  if(captureDir) await mkdir(captureDir,{recursive:true});
+  await send('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
+    window.fullDrawBindings=[]; window.fullDrawGpuErrors=[];
+    if (typeof GPUDevice === 'undefined') return;
+    const original=GPUDevice.prototype.createBindGroup, devices=new WeakSet();
+    GPUDevice.prototype.createBindGroup=function(d){
+      if(!devices.has(this)){
+        devices.add(this);
+        this.addEventListener('uncapturederror',e=>fullDrawGpuErrors.push(String(e.error?.message)));
+      }
+      if(d.label==='complete atom range'){
+        const {offset,size}=d.entries.find(e=>e.binding===2).resource;
+        fullDrawBindings.push([Number(offset??0),Number(size)]);
+      }
+      return original.call(this,d);
+    };
+  })()`});
   async function measure(n) {
     if(!fixtures.has(n)) fixtures.set(n,await fixture(root,n));
     const spec=fixtures.get(n);
@@ -61,6 +79,23 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     assert.equal(Number(ready.importDeclared),n);
     const expected=mode==='full'?n:Math.min(24576,n);
     assert.equal(Number(ready.importDrawn),expected,'not the requested test build/LOD mode');
+    if(compute) {
+      const bindings=await js('fullDrawBindings');
+      let end=0;
+      for (const [offset,bytes] of bindings) {
+        assert.equal(offset,end,'full raster binding has a gap or overlap');
+        assert(Number.isSafeInteger(bytes) && bytes>0 && bytes%16===0);
+        end+=bytes;
+      }
+      assert.equal(end,expected*16,'not every atom is in the GPU dispatch inputs');
+    }
+    if(captureDir) {
+      await js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
+      const {data}=await send('Page.captureScreenshot',{format:'png',clip:{
+        x:w*0.20,y:h*0.15,width:w*0.60,height:h*0.70,scale:1
+      },captureBeyondViewport:true});
+      await writeFile(join(captureDir,`${variant}-${n}.png`),Buffer.from(data,'base64'));
+    }
     const raw=await js(`(async () => {
       const c=document.getElementById('scene');
       const originalDraw=GPURenderPassEncoder.prototype.draw, originalSubmit=GPUQueue.prototype.submit;
@@ -150,6 +185,7 @@ export async function runFullDraw({ root, url, js, poll, send, choose, metrics, 
     const wall=end-start;
     const fps=times.length*1000/wall;
     const drainedFps=raw.completion.startsWith("unavailable")?null:times.length*1000/(wall+raw.drainMs);
+    assert.deepEqual(await js('fullDrawGpuErrors'),[],'uncaptured WebGPU error');
     const row={atoms:n,instances:expected,geometry:variant,groups:compute?units:null,width:w,height:h,frames:times.length,commands,fps,drainedFps,p95,
       completion:raw.completion,drainMs:raw.drainMs,pass:drainedFps!==null&&drainedFps>=target&&p95<=p95Limit&&raw.drainMs<=drainLimit,fixtureBytes:spec.bytes,rows:spec.rows,columns:spec.columns};
     results.push(row);
