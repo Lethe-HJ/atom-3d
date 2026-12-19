@@ -85,6 +85,12 @@ impl GridBenchmark {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    pub fn upload_js_xyz(&mut self, data: &js_sys::Int16Array) -> Result<u32, JsValue> {
+        self.gpu
+            .upload_js_xyz(data)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
     pub fn columns(&self) -> u32 {
         self.columns
     }

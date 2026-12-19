@@ -13,7 +13,53 @@ c.width=Number(params.get('w'));
 c.height=Number(params.get('h'));
 await init();
 let rotation=0, pending=false;
-const bench=await GridBenchmark.create(c,count,mode);
+if(mode==='raster-js-xyz'){
+  let uploadQueue;
+  const originalSubmit=GPUQueue.prototype.submit;
+  GPUQueue.prototype.submit=function(commands){
+    uploadQueue=this;
+    return originalSubmit.call(this,commands);
+  };
+  const started=performance.now();
+  const chunks=[];
+  // Retain the original JS-owned arrays for the full benchmark, including
+  // queue drain. No array is transferred, detached, or generated in WGSL.
+  Object.defineProperty(window,'atom3dJsCoordinates',{value:chunks});
+  try {
+    var bench=await GridBenchmark.create(c,count,mode);
+    const columns=bench.columns(), rows=bench.rows(), chunkAtoms=bench.chunk_atoms();
+    const bent=params.get('fixture')==='bent';
+    for(let from=0;from<count;from+=chunkAtoms){
+      const length=Math.min(count-from,chunkAtoms);
+      const xyz=new Int16Array(length*3);
+      let idx=0, row=Math.floor(from/columns), col=from%columns;
+      while(idx<xyz.length){
+        const width=Math.min(columns,count-row*columns);
+        const until=Math.min(width,col+(xyz.length-idx)/3);
+        const y=2*row-(rows-1);
+        for(;col<until;col++){
+          xyz[idx++]=2*col-(width-1);
+          xyz[idx++]=y;
+          xyz[idx++]=bent && col>=width/2 ? Math.floor(columns/2) : 0;
+        }
+        row++;col=0;
+      }
+      chunks.push(xyz);
+      if(bench.upload_js_xyz(xyz)!==from+length || !uploadQueue)
+        throw new Error('Rust/WebGPU did not receive the complete JS coordinate chunk');
+      // At most one bounded staging chunk can be queued. This is outside the
+      // frame-rate measurement and limits memory pressure for the billion run.
+      await uploadQueue.onSubmittedWorkDone();
+      if(window.fullDrawGpuErrors?.length) throw new Error(fullDrawGpuErrors.join('; '));
+    }
+    Object.freeze(chunks);
+    c.dataset.gridSetupMs=String(performance.now()-started);
+  } finally {
+    GPUQueue.prototype.submit=originalSubmit;
+  }
+} else {
+  var bench=await GridBenchmark.create(c,count,mode);
+}
 function scheduledDraw(){
   pending=false;
   bench.draw(rotation);

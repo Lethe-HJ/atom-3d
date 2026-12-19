@@ -40,13 +40,8 @@ fn sample_sphere(pixel: vec2<i32>, normal_xy: vec2<f32>, q: f32, dz: f32, best: 
     atomicMax(&image[at], (z << 12u) | (2u << 8u) | u32(shade*255.0 + 0.5));
 }
 
-@compute @workgroup_size(128)
-fn grid_splat(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= arrayLength(&atoms) { return; }
-    let coord = atoms[id.x];
-    let x = f32(bitcast<i32>(coord << 16u) >> 16);
-    let y = f32(bitcast<i32>(coord) >> 16);
-    let q = (camera.view_projection * vec4(x * camera.params.z, y * camera.params.z, 0.0, 1.0)).xyz;
+fn raster_xyz(xyz: vec3<f32>) {
+    let q = (camera.view_projection * vec4(xyz * camera.params.z, 1.0)).xyz;
     let half_size = 0.5 * vec2(f32(size.width), f32(size.height));
     let p = (q.xy * vec2(0.5,-0.5) + 0.5) * vec2(f32(size.width), f32(size.height));
     let radius = abs(vec2(camera.projection[0].x, camera.projection[1].y) * camera.params.x) * half_size;
@@ -73,4 +68,31 @@ fn grid_splat(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
+}
+
+@compute @workgroup_size(128)
+fn grid_splat(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= arrayLength(&atoms) { return; }
+    let coord = atoms[id.x];
+    let x = f32(bitcast<i32>(coord << 16u) >> 16);
+    let y = f32(bitcast<i32>(coord) >> 16);
+    raster_xyz(vec3(x,y,0.0));
+}
+
+fn sign_extend_i16(bits: u32) -> f32 {
+    return f32(bitcast<i32>(bits << 16u) >> 16);
+}
+
+// All three components come from the uploaded Int16 XYZ buffer, even Z.
+// Two u32 GPU loads recover a 6-byte record without quantizing it further.
+@compute @workgroup_size(128)
+fn grid_xyz_splat(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= arrayLength(&atoms)*2u/3u { return; }
+    let first = atoms[id.x*3u/2u];
+    let second = atoms[id.x*3u/2u+1u];
+    let odd = id.x % 2u != 0u;
+    let x = sign_extend_i16(select(first,first>>16u,odd));
+    let y = sign_extend_i16(select(first>>16u,second,odd));
+    let z = sign_extend_i16(select(second,second>>16u,odd));
+    raster_xyz(vec3(x,y,z));
 }

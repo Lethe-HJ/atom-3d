@@ -34,7 +34,13 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
-    pub fn new(device: &w::Device, format: w::TextureFormat, packed: bool, indexed: u8) -> Self {
+    pub fn new(
+        device: &w::Device,
+        format: w::TextureFormat,
+        packed: bool,
+        indexed: u8,
+        js_xyz: bool,
+    ) -> Self {
         let shader = |source: &'static str| {
             device.create_shader_module(w::ShaderModuleDescriptor {
                 label: None,
@@ -57,6 +63,7 @@ impl Raster {
                 1 => "index_direct",
                 2 => "index_early",
                 3 => "index_tiled",
+                _ if js_xyz => "grid_xyz_splat",
                 _ if packed => "grid_splat",
                 _ => "splat",
             }),
@@ -92,7 +99,13 @@ impl Raster {
         });
         Self {
             compute,
-            stride: if packed { 4 } else { 16 },
+            stride: if js_xyz {
+                6
+            } else if packed {
+                4
+            } else {
+                16
+            },
             present,
             settings,
             pixels: None,
@@ -196,7 +209,9 @@ impl Raster {
                                     } else {
                                         u64::from(from) * self.stride
                                     },
-                                    size: NonZeroU64::new(u64::from(count) * self.stride),
+                                    size: NonZeroU64::new(
+                                        (u64::from(count) * self.stride).next_multiple_of(4),
+                                    ),
                                 }),
                             },
                             w::BindGroupEntry {

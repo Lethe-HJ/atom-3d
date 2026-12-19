@@ -101,6 +101,10 @@ pub struct Gpu {
     grid_fixture: Option<(f32, bool)>,
     #[cfg(feature = "bench-full-draw")]
     indexed_grid: Option<([u32; 2], u8)>,
+    #[cfg(feature = "bench-full-draw")]
+    js_xyz_expected: u32,
+    #[cfg(feature = "bench-full-draw")]
+    js_xyz_staging: Vec<i16>,
 }
 
 #[derive(Clone, Copy)]
@@ -311,6 +315,10 @@ impl Gpu {
             grid_fixture: None,
             #[cfg(feature = "bench-full-draw")]
             indexed_grid: None,
+            #[cfg(feature = "bench-full-draw")]
+            js_xyz_expected: 0,
+            #[cfg(feature = "bench-full-draw")]
+            js_xyz_staging: Vec::new(),
         })
     }
 
@@ -343,13 +351,14 @@ impl Gpu {
     #[cfg(feature = "bench-full-draw")]
     pub(crate) fn set_grid_fixture(&mut self, count: u32, variant: &str) -> Result<(), String> {
         use crate::{full_raster::GRID_CHUNK, grid_bench::*};
+        let js_xyz = variant == "raster-js-xyz";
         let index = match variant {
             "raster-index" => 1,
             "raster-index-early" => 2,
             "raster-index-tiled" => 3,
             _ => 0,
         };
-        if count > 100_000_000 && index == 0 {
+        if count > 100_000_000 && index == 0 && !js_xyz {
             return Err(
                 "The explicit upload benchmark is capped at 100M; use an indexed grid variant."
                     .into(),
@@ -361,7 +370,7 @@ impl Gpu {
             "raster-grid" => (true, false, false),
             "raster-grid-early" => (true, true, false),
             "raster-grid-reverse" => (true, true, true),
-            _ if index != 0 => (true, false, false),
+            _ if index != 0 || js_xyz => (true, false, false),
             _ => return Err(format!("unknown grid raster variant: {variant}")),
         };
         let columns = if count == 1_000_000_000 {
@@ -383,9 +392,10 @@ impl Gpu {
         self.atom_vertices = None;
         self.cell_count = 0;
         self.bond_count = 0;
-        self.atom_count = count;
+        self.atom_count = if js_xyz { 0 } else { count };
+        self.js_xyz_expected = if js_xyz { count } else { 0 };
         self.indexed_grid = (index != 0).then_some(([columns, rows], index));
-        if index != 0 {
+        if index != 0 || js_xyz {
             return Ok(());
         }
         let mut staging =
@@ -424,6 +434,38 @@ impl Gpu {
             self.full_atom_chunks.push((buffer, len));
         }
         Ok(())
+    }
+
+    #[cfg(feature = "bench-full-draw")]
+    pub(crate) fn upload_js_xyz(&mut self, source: &js_sys::Int16Array) -> Result<u32, String> {
+        let words = source.length();
+        let count = words / 3;
+        let expect = self
+            .js_xyz_expected
+            .saturating_sub(self.atom_count)
+            .min(crate::full_raster::GRID_CHUNK);
+        if self.js_xyz_expected == 0 || words % 3 != 0 || count == 0 || count != expect {
+            return Err("Unexpected size/order for JavaScript XYZ chunk".into());
+        }
+        // Only this bounded copy crosses into WASM; the source arrays remain
+        // owned by JS. Optional final u16 pad makes the WebGPU write 4-aligned.
+        self.js_xyz_staging.resize((words + words % 2) as usize, 0);
+        source.copy_to(&mut self.js_xyz_staging[..words as usize]);
+        let bytes: &[u8] = bytemuck::cast_slice(&self.js_xyz_staging);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("JS-owned XYZ upload"),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, bytes);
+        self.queue.submit([]);
+        self.full_atom_chunks.push((buffer, count));
+        self.atom_count += count;
+        if self.atom_count == self.js_xyz_expected {
+            self.js_xyz_staging = Vec::new();
+        }
+        Ok(self.atom_count)
     }
 
     pub fn set_model(&mut self, s: &Structure, display: &DisplayModel) {
@@ -776,6 +818,7 @@ impl Gpu {
                         self.config.format,
                         self.grid_fixture.is_some(),
                         self.indexed_grid.map_or(0, |(_, mode)| mode),
+                        self.js_xyz_expected != 0,
                     )
                 });
                 let mut encoder = self.device.create_command_encoder(&Default::default());
