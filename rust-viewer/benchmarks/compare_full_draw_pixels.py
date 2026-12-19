@@ -47,4 +47,7 @@ def compare(prefix,n):
     return dict(atoms=n,width=aw,height=ah,bg=list(bg),originalNonBackground=orig,rasterNonBackground=rs,
         unionPixels=union,coverageDifference=miss,changedPixels=diff,meanChannelError=total/(3*union),
         p95MaxChannelError=p95,maxChannelError=max(hist))
-d=pathlib.Path(sys.argv[1]); print(json.dumps([compare(d,n) for n in [24576,10000000]]))
+if __name__ == '__main__':
+    directory = pathlib.Path(sys.argv[1])
+    counts = [int(count) for count in sys.argv[2:]] or [24576, 10000000]
+    print(json.dumps([compare(directory, count) for count in counts]))
