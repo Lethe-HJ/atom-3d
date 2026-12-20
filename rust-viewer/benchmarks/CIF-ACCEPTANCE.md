@@ -1,8 +1,7 @@
 # CIF 1.1 import acceptance
 
-This branch first adds the bounded Rust tokenizer and fixtures; it does **not**
-yet make CIF available in the browser. The display/worker path is unchanged.
-Use the [IUCr CIF 1.1 syntax](https://www.iucr.org/what-we-do/digital-standards/cif/cif1/file-syntax).
+This branch adds read-only CIF 1.1 import in the structure Worker, with
+the existing renderer, selection and lattice panel. Use the [IUCr CIF 1.1 syntax](https://www.iucr.org/what-we-do/digital-standards/cif/cif1/file-syntax).
 Reuse the existing browser's file-stream transport, not the XYZ line grammar.
 The tokenizer handles ASCII and intentionally discards semicolon text bodies.
 That is a preview policy, not a promise of lossless CIF round trips.
@@ -19,3 +18,24 @@ That is a preview policy, not a promise of lossless CIF round trips.
 Do not publish a partially parsed scene. Staging can report progress, but
 structure and selection replace the prior committed document only after
 successful EOF, scientific checks and a valid render snapshot.
+
+## Run
+
+```sh
+cargo test --locked --test cif
+ATOM3D_CIF_SN_IN=/path/to/4003024.cif ATOM3D_CIF_QUARTZ=/path/to/1011172.cif \
+  cargo test --locked --test cif -- --ignored
+ATOM3D_CIF=1 ATOM3D_CIF_SN_IN=/path/to/4003024.cif ATOM3D_CIF_QUARTZ=/path/to/1011172.cif \
+  node benchmarks/smoke_chrome.mjs "/path/to/headless-chrome"
+```
+
+Public acceptance file SHA-256:
+- 4003024, revision 220443: `4d275080e6064c946f08d19b0f1fa21c630a82e4c8907f65ba6aed0097aaeb3b`
+- 1011172, revision 130149: `6eefcfba00c5cfe57099af00a9c525e114f796a170ed420b59e1760f4a1d7e3f`
+
+Quartz has Si typed as Si4+ and a special position written with rounded 0.3333.
+Preserve that source value and type label; require the file's multiplicity to
+agree with the deduplicated count, and disclose when the wider tolerance was
+needed. A separate synthetic screw test checks mixed coordinate axes, rational
+translations and loop closure. The incomplete body-centered control catches
+valid-looking primitive-only operations in an I-centered declared cell.

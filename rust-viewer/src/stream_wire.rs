@@ -856,3 +856,188 @@ const DRAW_SNAPSHOT_RECORDS: usize = crate::snapshot_wire::SNAPSHOT_WIRE_RECORDS
 const BOND_INPUT_RECORDS: usize = 24_576;
 #[cfg(feature = "bond-inference")]
 const FULL_FRAME_BOND_RECORDS: usize = 24_576;
+
+/// The ordinary structure worker hosts a staged parser, then one read-only CIF
+/// preview. No source-site strings or all-site positions cross to the UI.
+#[cfg(feature = "wasm-structure")]
+#[wasm_bindgen]
+pub struct CifPreview {
+    parser: Option<crate::cif::Parser>,
+    crystal: Option<crate::cif::Crystal>,
+    scene: StreamScene,
+    coincident: std::collections::HashMap<[u64; 3], Vec<u32>>,
+}
+
+#[cfg(feature = "wasm-structure")]
+#[wasm_bindgen]
+impl CifPreview {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            parser: Some(crate::cif::Parser::default()),
+            crystal: None,
+            scene: StreamScene::new(),
+            coincident: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.parser
+            .as_mut()
+            .ok_or_else(|| JsValue::from_str("CIF is no longer receiving input."))?
+            .push(bytes)
+            .map_err(js_error)
+    }
+
+    pub fn finish(&mut self) -> Result<(), JsValue> {
+        let crystal = self
+            .parser
+            .take()
+            .ok_or_else(|| JsValue::from_str("CIF is no longer receiving input."))?
+            .finish()
+            .map_err(js_error)?;
+        let mut scene = StreamScene::new();
+        for (id, image) in crystal.images.iter().enumerate() {
+            let site = &crystal.sites[image.source_site as usize];
+            if site.occupancy > 0.0 {
+                scene.push(id as u32, crystal.cartesian(image.fractional), site.element);
+            }
+        }
+        if scene.len() == 0 {
+            return Err(JsValue::from_str(
+                "CIF has no positively occupied sites to display.",
+            ));
+        }
+        // Exact overlaps of positive partial sites need one click to expose
+        // alternative occupants, independently of sphere depth tie-breaking.
+        for image in &crystal.images {
+            let occupancy = crystal.sites[image.source_site as usize].occupancy;
+            if occupancy > 0. && occupancy < 1. {
+                self.coincident
+                    .entry(Self::position_key(image.fractional))
+                    .or_default();
+            }
+        }
+        if !self.coincident.is_empty() {
+            for (id, image) in crystal.images.iter().enumerate() {
+                if crystal.sites[image.source_site as usize].occupancy > 0. {
+                    if let Some(ids) = self
+                        .coincident
+                        .get_mut(&Self::position_key(image.fractional))
+                    {
+                        ids.push(id as u32);
+                    }
+                }
+            }
+            self.coincident.retain(|_, ids| ids.len() > 1);
+        }
+        self.scene = scene;
+        self.crystal = Some(crystal);
+        Ok(())
+    }
+
+    pub fn declared(&self) -> u32 {
+        self.scene.len()
+    }
+
+    pub fn lattice(&self) -> Box<[f64]> {
+        self.crystal
+            .as_ref()
+            .map(|c| {
+                c.cell
+                    .iter()
+                    .flat_map(|v| v.to_array())
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn bounds(&self) -> Box<[f64]> {
+        if self.crystal.is_none() {
+            return Box::default();
+        }
+        let (lo, hi) = self.scene.bounds();
+        Box::new([lo.x, lo.y, lo.z, hi.x, hi.y, hi.z])
+    }
+
+    pub fn summary(&self) -> Option<String> {
+        let c = self.crystal.as_ref()?;
+        let mut description = format!(
+            "CIF 只读 · {} 个源位点 · {} 条展开记录",
+            c.sites.len(),
+            c.images.len()
+        );
+        if let Some(group) = &c.declared_group {
+            description.push_str(&format!(" · 文件声明 {group}"));
+        } else if let Some(number) = c.declared_number {
+            description.push_str(&format!(" · 文件声明空间群 #{number}"));
+        }
+        if c.file_operations {
+            description.push_str(&format!(
+                " · 已应用 {} 条文件操作（未重新识别空间群）",
+                c.operations.len()
+            ));
+        } else {
+            description.push_str(" · 按声明 P 1 使用恒等操作");
+        }
+        if c.rounded_special_positions {
+            description.push_str(" · 按文件多重性合并舍入造成的特殊位点近重合");
+        }
+        Some(description)
+    }
+
+    fn position_key(p: DVec3) -> [u64; 3] {
+        p.to_array().map(|v| if v == 0. { 0 } else { v.to_bits() })
+    }
+
+    pub fn site_info(&self, id: u32) -> Option<String> {
+        let c = self.crystal.as_ref()?;
+        let image = c.images.get(id as usize)?;
+        let s = &c.sites[image.source_site as usize];
+        let p = image.fractional;
+        let mut text = format!(
+            "CIF 位点 {} · {} · 源位点 #{} · 操作 #{} · 占位率 {}{} · 分数 ({:.6}, {:.6}, {:.6})",
+            s.label,
+            s.type_symbol,
+            image.source_site + 1,
+            image.operation + 1,
+            s.occupancy,
+            if s.occupancy_explicit {
+                ""
+            } else {
+                "（缺省）"
+            },
+            p.x,
+            p.y,
+            p.z
+        );
+        if let Some(ids) = self.coincident.get(&Self::position_key(p)) {
+            use std::fmt::Write;
+            text.push_str(" · 同坐标占位：");
+            for (shown, &alt) in ids.iter().filter(|&&n| n != id).take(4).enumerate() {
+                let site = &c.sites[c.images[alt as usize].source_site as usize];
+                if shown != 0 {
+                    text.push_str("、");
+                }
+                let _ = write!(text, "{} {}", site.label, site.occupancy);
+            }
+            if ids.len() > 5 {
+                let _ = write!(text, " 等 {} 条", ids.len() - 1);
+            }
+        }
+        Some(text)
+    }
+
+    pub fn snapshot(&self, params: &[f64]) -> Result<Box<[u8]>, JsValue> {
+        if self.crystal.is_none() {
+            return Err(JsValue::from_str("CIF is not ready for a preview."));
+        }
+        let atoms = self.scene.snapshot(&view_request(params)?);
+        let mut out = Vec::with_capacity(atoms.len() * RECORD_BYTES);
+        for atom in atoms {
+            encode_atom(&mut out, atom.id, atom.point, atom.element);
+        }
+        Ok(out.into_boxed_slice())
+    }
+}

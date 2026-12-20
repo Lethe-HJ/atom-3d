@@ -201,6 +201,7 @@ struct Progressive {
     declared: u32,
     periodic: Option<ReplicaGrid>,
     extended_info: Option<ExtendedInfo>,
+    cif_summary: Option<String>,
     done: bool,
     edit_mode: u8,
     first_preview: bool,
@@ -223,6 +224,7 @@ impl Progressive {
             declared: 0,
             periodic: None,
             extended_info: None,
+            cif_summary: None,
             done: false,
             edit_mode: 0,
             first_preview: false,
@@ -767,6 +769,21 @@ impl App {
                 "{label} · {element} · ({:.4}, {:.4}, {:.4}) Å",
                 p.x, p.y, p.z
             )));
+            if self.progressive_view
+                && self
+                    .progressive
+                    .as_ref()
+                    .is_some_and(|load| load.cif_summary.is_some())
+            {
+                if let Some(worker) = &self.import {
+                    let request = Object::new();
+                    if set_field(&request, "kind", "cif-site".into()).is_ok()
+                        && set_field(&request, "row", id.into()).is_ok()
+                    {
+                        let _ = worker.send(&request);
+                    }
+                }
+            }
             let now = self.now();
             if self.progressive_view {
                 if let Some(load) = &mut self.progressive {
@@ -805,12 +822,13 @@ impl App {
             self.rollback_replacement();
         }
         self.cancel_canvas_gesture();
-        let saved = if self.editor.available
-            && self.trajectory.is_none()
-            && self
-                .progressive
-                .as_ref()
-                .is_some_and(|load| load.done && load.declared <= crate::EDIT_LIMIT)
+        let saved = if self.trajectory.is_none()
+            && self.progressive_view
+            && self.progressive.as_ref().is_some_and(|load| {
+                load.done
+                    && (load.cif_summary.is_some()
+                        || (self.editor.available && load.declared <= crate::EDIT_LIMIT))
+            })
             && self.import.is_some()
         {
             Some(EditableImportBackup {
@@ -912,7 +930,7 @@ impl App {
             self.editor.can_redo = saved.can_redo;
             self.editor.dirty = saved.dirty;
             self.editor.drag_mode.set_checked(saved.drag_mode);
-            self.sync_editor_selection(true);
+            self.set_selection(self.selected);
         }
     }
 
@@ -964,6 +982,22 @@ impl App {
         } else {
             0
         };
+        if let Some(cif) = &load.cif_summary {
+            self.summary.set_text_content(Some(&format!(
+                "{} · {cif} · 当前绘制 {drawn}",
+                load.filename
+            )));
+            let _ = self
+                .canvas
+                .set_attribute("data-import-drawn", &drawn.to_string());
+            if self.progressive_view {
+                self.set_status("CIF 预览已加载。点击原子查看源位点、操作和占位率。");
+                self.bond_feature
+                    .status
+                    .set_text_content(Some("CIF 预览暂不推断化学键。"));
+            }
+            return;
+        }
         if let Some(grid) = load.periodic {
             let [a, b, c] = grid.repeats();
             self.summary.set_text_content(Some(&format!(
@@ -1049,7 +1083,10 @@ impl App {
         load.sequence = load.sequence.wrapping_add(1);
         Reflect::set(&request, &"kind".into(), &"view".into())?;
         Reflect::set(&request, &"params".into(), &params)?;
-        let bonds = self.bond_feature.policy.request(load.done, bond_mode);
+        let bonds = self
+            .bond_feature
+            .policy
+            .request(load.done && load.cif_summary.is_none(), bond_mode);
         set_field(&request, "bonds", (bonds != BondRequest::None).into())?;
         set_field(&request, "bondDocument", scope.document.into())?;
         set_field(&request, "bondRevision", scope.policy.into())?;
@@ -1504,6 +1541,26 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.sync_editor_selection(false);
             Ok(())
         }
+        Some("cif-site") => {
+            if app
+                .progressive
+                .as_ref()
+                .is_some_and(|load| load.cif_summary.is_some())
+                && number(message, "row").is_some_and(|row| app.selected_id == Some(row))
+            {
+                if let Some(text) = Reflect::get(message, &"text".into())
+                    .ok()
+                    .and_then(|v| v.as_string())
+                {
+                    let previous = app.details.text_content().unwrap_or_default();
+                    if !previous.contains("CIF 位点") {
+                        app.details
+                            .set_text_content(Some(&format!("{previous} · {text}")));
+                    }
+                }
+            }
+            Ok(())
+        }
         Some("progress") => {
             let invalid = || "无效的 XYZ 进度消息。".to_string();
             let parsed = number(message, "parsed").ok_or_else(invalid)?;
@@ -1554,6 +1611,13 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 }
                 load.extended_info =
                     Some(ExtendedInfo::from_worker(&metadata).ok_or_else(invalid)?);
+            }
+            if let Ok(value) = Reflect::get(message, &"cifSummary".into()) {
+                if let Some(summary) = value.as_string() {
+                    load.cif_summary = Some(summary);
+                    // Display occupancy alternatives without inferring a single
+                    // chemical-bond topology from coincident fractional sites.
+                }
             }
             if parsed < load.parsed {
                 return Err(invalid());
@@ -1832,7 +1896,14 @@ fn open_structure(state: &State, file: File) {
         && set_field(
             &request,
             "kind",
-            if molfile { "molfile" } else { "open" }.into(),
+            if molfile {
+                "molfile"
+            } else if name.ends_with(".cif") {
+                "cif"
+            } else {
+                "open"
+            }
+            .into(),
         )
         .is_ok()
         && set_field(&request, "file", file.clone().into()).is_ok()
@@ -1893,7 +1964,7 @@ fn bind_viewport_drop(state: &State, canvas: &HtmlCanvasElement) -> Result<(), J
             return;
         };
         let name = file.name().to_ascii_lowercase();
-        if [".xyz", ".extxyz", ".mol", ".sdf"]
+        if [".xyz", ".extxyz", ".mol", ".sdf", ".cif"]
             .iter()
             .any(|ext| name.ends_with(ext))
         {
@@ -1901,7 +1972,7 @@ fn bind_viewport_drop(state: &State, canvas: &HtmlCanvasElement) -> Result<(), J
         } else {
             state
                 .borrow()
-                .set_status("这里接受单帧 XYZ、ExtXYZ、MOL 或 SDF；轨迹请使用顶部打开菜单。");
+                .set_status("这里接受单帧 XYZ、ExtXYZ、MOL、SDF 或 CIF；轨迹请使用顶部打开菜单。");
         }
     })
 }

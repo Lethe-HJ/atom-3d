@@ -22,6 +22,27 @@ not performance guarantees. Strict ExtXYZ and first-record V2000 MOL/SDF also
 open locally; use the separate trajectory picker for multi-frame XYZ/ExtXYZ.
 The built-in LiFePO₄ crystal shows its 28 atoms and unit cell.
 
+## Read-only CIF preview
+
+Choose or drop a local single-block CIF 1.1 file (ASCII, max 32 MiB).
+The structure Worker reads bounded blocks, preserves source-site labels and
+occupancies, validates the input through EOF, then sends the first preview.
+The inspector displays the reported cell and symmetry, and a picked image's
+source site, applied operation, occupancy, and fractional coordinates. Exact
+coincident partial occupancies are shown together in the picked-site details.
+Zero-occupancy records are retained in the model but not drawn.
+
+The supported subset requires fractional coordinates and explicit per-site
+element symbols. File operations are validated for identity, closure and
+cell metric; supported centering declarations are checked, but the
+space group is **not inferred**. Only a declared P 1 may omit operations.
+When a file states site multiplicity, known rounded special positions
+(e.g. 0.3333) may be deduplicated within a documented 1e-4 fractional
+tolerance, keeping the source coordinates and marking that approximation.
+Unsupported or incomplete data fails without replacing the previous document.
+CIF editing, derived export, visualization of disorder configurations and
+CIF bond inference are not enabled. See [acceptance](benchmarks/CIF-ACCEPTANCE.md).
+
 ## Edit and export
 
 Open a plain single-frame XYZ (up to 100,000 atoms), then expand **编辑与导出**.

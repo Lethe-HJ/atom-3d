@@ -1,6 +1,6 @@
 import {SnapshotCache} from './snapshot-cache.js';
 import init, * as capabilities from './pkg/structure.js';
-const { BondSnapshot, ExplicitMolecule, PeriodicCrystal, StreamingXyz } = capabilities;
+const { BondSnapshot, CifPreview, ExplicitMolecule, PeriodicCrystal, StreamingXyz } = capabilities;
 
 const FIRST_BYTES = 64 * 1024;
 const INITIAL_BYTES = 512 * 1024;
@@ -15,6 +15,7 @@ let scene;
 let bondCache;
 let streamingSource = false;
 let explicit = false;
+let cif = false;
 let retainedSource;
 let streamReader;
 let started = false;
@@ -187,7 +188,7 @@ self.onmessage = ({ data }) => {
         }
         Object.assign(message,{bonds:pairs,bondOrders:orders,bondExplicit:true});
         transfers.push(pairs.buffer, orders.buffer);
-      } else if (data.bonds === true && typeof BondSnapshot === 'function') {
+      } else if (data.bonds === true && !cif && typeof BondSnapshot === 'function') {
         const begin = performance.now();
         bondCache ??= new BondSnapshot();
         message.bondMode = data.bondMode;
@@ -245,6 +246,11 @@ self.onmessage = ({ data }) => {
     }
     return;
   }
+  if (data.kind === 'cif-site' && cif && scene && Number.isInteger(data.row) && data.row >= 0) {
+    const text = scene.site_info(data.row);
+    if (typeof text === 'string') self.postMessage({kind:'cif-site', row:data.row, text});
+    return;
+  }
   if (data.kind === 'source-row' && retainedSource && scene && Number.isInteger(data.row)
       && data.row >= 0 && data.row < scene.parsed()) {
     const [lo, hi] = scene.row_range(data.row);
@@ -255,7 +261,7 @@ self.onmessage = ({ data }) => {
     return;
   }
   if (started) return;
-  if (data.kind === 'open' || data.kind === 'molfile' || data.kind === 'sample') {
+  if (data.kind === 'open' || data.kind === 'molfile' || data.kind === 'cif' || data.kind === 'sample') {
     started = true;
     (async()=>{
       let file=data.file;
@@ -276,6 +282,22 @@ self.onmessage = ({ data }) => {
         const count=scene.source_count();
         self.postMessage({kind:'progress',parsed:count,declared:count,done:true,bounds:scene.bounds(),
           metadata:{lattice:scene.lattice(),pbc:new Uint8Array(),hasIds:false}});
+      } else if(data.kind==='cif'){
+        if (!(0 < file.size && file.size <= 32*1024*1024)) throw new Error('CIF 预览支持非空且不超过 32 MiB 的文件。');
+        await init();
+        scene = new CifPreview();
+        cif = true;
+        const stride = 256 * 1024;
+        for (let from = 0; from < file.size; from += stride) {
+          const end = Math.min(file.size, from + stride);
+          const bytes = new Uint8Array(await file.slice(from, end).arrayBuffer());
+          if (bytes.byteLength !== end - from) throw new Error('CIF 文件字节数不一致。');
+          scene.feed(bytes);
+        }
+        scene.finish();
+        const declared = scene.declared();
+        self.postMessage({kind:'progress',parsed:declared,declared,done:true,bounds:scene.bounds(),
+          metadata:{lattice:scene.lattice(),pbc:Uint8Array.of(1,1,1),hasIds:false},cifSummary:scene.summary()});
       } else if(data.kind==='molfile' || data.format==='molfile'){
         if (!(0 < file.size && file.size <= 8*1024*1024)) throw new Error('支持至多 8 MiB 的单记录 V2000 MOL/SDF。');
         await init();

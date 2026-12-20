@@ -242,6 +242,51 @@ try {
   await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
   if (probeSource) await js(probeSource);
   assert.match(await js('document.querySelector("#structure").textContent'), /28/);
+  if (process.env.ATOM3D_CIF === '1') {
+    const fixtures = fileURLToPath(new URL('../tests/fixtures/', import.meta.url));
+    const summary = 'document.querySelector("#structure").textContent';
+    const details = 'document.querySelector("#selection").textContent';
+    const waitForCif = async (count, text) => {
+      await poll(state("importState") + ' === "complete" && ' + state("importDrawn") +
+        ' === "' + count + '" && ' + state("importFirstPreviewMs") + ' && ' + summary + '.includes(' + JSON.stringify(text) + ')');
+      assert((await metrics()).importFirstPreviewMs);
+    };
+    assert.match(await js('document.querySelector("#file").accept'), /\.cif/);
+    for (const [path, count, check] of [
+      [process.env.ATOM3D_CIF_SN_IN, 6, '应用 48 条文件操作'],
+      [process.env.ATOM3D_CIF_QUARTZ, 9, '特殊位点近重合'],
+    ]) {
+      if (!path) continue;
+      await choose(resolve(path));
+      await waitForCif(count,check);
+    }
+    const shifted = join(fixtures,'cif-shifted-inversion.cif');
+    await choose(shifted);
+    await waitForCif(1,'应用 2 条文件操作');
+    const atCenter = async () => {
+      const pt = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+      await send('Input.dispatchMouseEvent', {type:'mousePressed', ...pt, button:'left',clickCount:1});
+      await send('Input.dispatchMouseEvent', {type:'mouseReleased', ...pt, button:'left',clickCount:1});
+    };
+
+    const mixed = join(root,'mixed.cif');
+    const base = await readFile(shifted,'utf8');
+    await writeFile(mixed, base.replace('_space_group_IT_number 2','_space_group_IT_number 1').replace("\n'1/2-x,-y,-z'", '').replace('C1 C 0.25 0 0 1', 'Sn1 Sn .5 .5 .5 0.9\nIn1 In .5 .5 .5 0.0672'));
+    await choose(mixed);
+    await waitForCif(2,'2 个源位点');
+    await atCenter();
+    await poll(details+'.includes("同坐标占位") && '+details+'.includes("0.0672") && '+details+'.includes("0.9") && '+details+'.includes("分数 (0.500000, 0.500000, 0.500000)")');
+    const invalid = join(root,'broken.cif');
+    await writeFile(invalid,base.replace('C1 C 0.25 0 0 1','C1 C 0.25 0 0'));
+    await choose(invalid);
+    await poll(state("importState") + ' === "error"');
+    assert.match(await js(summary), /mixed\.cif/);
+    await atCenter();
+    await poll(details+'.includes("同坐标占位") && '+details+'.includes("0.0672")');
+    console.log('CIF: picker, read-only lattice preview, source coordinates, coincident occupancy and rollback passed.');
+    await js('document.querySelector("#demo").click()');
+    await poll(summary+'.includes("LiFePO")');
+  }
   if (process.env.ATOM3D_WORKBENCH_UI === '1') {
     const screenshotDir = process.env.ATOM3D_UI_SCREENSHOTS;
     const screenshot = async name => {
