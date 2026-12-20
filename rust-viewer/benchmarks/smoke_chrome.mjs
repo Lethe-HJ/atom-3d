@@ -1038,8 +1038,9 @@ try {
     await poll('!'+state('bondCount'));
   }
 
-  let atomChunkArena = 0;
+  let atomChunkArena = 0, atomChunkCapacity = 0;
   if (uploadChunks) {
+    const priorCapacity = await js('atomUploadWrites.at(-1)?.[3] ?? 0');
     const file = join(root, 'atom-upload-8193.xyz');
     const n = 8193;
     const lines = Array.from({length:n}, (_,i) => `${i % 2 ? 'O':'C'} ${i%121} ${Math.floor(i/121)} 0`);
@@ -1049,13 +1050,14 @@ try {
     await poll('atomUploadDraws.at(-1)?.[2] === 8193');
     const result = await js('({draw:atomUploadDraws.at(-1),writes:atomUploadWrites.slice(-3)})');
     atomChunkArena = result.draw[0];
+    atomChunkCapacity = Math.max(priorCapacity, 196608);
     assert.deepEqual(result.draw, [atomChunkArena,6,8193,0]);
     assert.deepEqual(result.writes, [
-      [atomChunkArena,0,65536,196608],
-      [atomChunkArena,65536,65536,196608],
-      [atomChunkArena,131072,16,196608],
+      [atomChunkArena,0,65536,atomChunkCapacity],
+      [atomChunkArena,65536,65536,atomChunkCapacity],
+      [atomChunkArena,131072,16,atomChunkCapacity],
     ]);
-    console.log('Atom upload: three contiguous writes into one 192 KiB arena; one 8193-instance draw.');
+    console.log('Atom upload: three contiguous writes into one shared arena; one 8193-instance draw.');
   }
 
   const single = join(root, 'exact-one.xyz');
@@ -1066,7 +1068,7 @@ try {
   if (uploadChunks) {
     await poll('atomUploadDraws.at(-1)?.[2] === 1');
     assert.deepEqual(await js('atomUploadDraws.at(-1)'),[atomChunkArena,6,1,0]);
-    assert.deepEqual(await js('atomUploadWrites.at(-1)'),[atomChunkArena,0,16,196608]);
+    assert.deepEqual(await js('atomUploadWrites.at(-1)'),[atomChunkArena,0,16,atomChunkCapacity]);
   }
   const { x, y } = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
