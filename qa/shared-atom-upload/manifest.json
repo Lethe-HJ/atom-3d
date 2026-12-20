@@ -1,0 +1,14 @@
+{
+  "source": "38aff6ae61e0123297f9536977c2372a679f2811",
+  "bytes": 503641,
+  "sha256": "5cbec5850b4d0850435be85692da9387970639a7dc58af25ae0e75615bb7905d",
+  "parts": [
+    "qa/shared-atom-upload/part-00",
+    "qa/shared-atom-upload/part-01",
+    "qa/shared-atom-upload/part-02",
+    "qa/shared-atom-upload/part-03",
+    "qa/shared-atom-upload/part-04",
+    "qa/shared-atom-upload/part-05",
+    "qa/shared-atom-upload/part-06"
+  ]
+}
