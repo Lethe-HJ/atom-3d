@@ -5,7 +5,7 @@ use crate::structure::{Element, Structure};
 use glam::DVec3;
 
 pub(crate) const RECORD_BYTES: usize = 29;
-pub(crate) const SNAPSHOT_BUDGET: usize = 24_576;
+pub(crate) const SNAPSHOT_WIRE_RECORDS: usize = 24_576;
 #[cfg(feature = "wasm-ui")]
 pub(crate) const MAX_FILE_BYTES: f64 = 2_147_483_648.0;
 pub(crate) fn record_size(has_ids: bool) -> usize {
@@ -22,7 +22,7 @@ pub(crate) struct ViewSnapshot {
 #[cfg(feature = "wasm-ui")]
 pub(crate) fn decode_snapshot(bytes: &[u8], has_ids: bool) -> Result<ViewSnapshot, &'static str> {
     let width = record_size(has_ids);
-    if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
+    if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_WIRE_RECORDS {
         return Err("无效的 Worker 预览缓冲。");
     }
     let count = bytes.len() / width;

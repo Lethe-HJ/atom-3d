@@ -456,8 +456,7 @@ fn message(app: &mut App, owner: MeshOwner, m: JsValue) -> Result<(), String> {
                 DVec3::from_slice(&lattice[i * 3..])
             }));
             let frame = Frame::from_bounds(meta_bounds(&model));
-            app.replace_model(&name, model, Some([true; 3]));
-            app.reframe_model(frame);
+            app.replace_model(&name, model, Some([true; 3]), Some(frame))?;
             feature_browser::document(app, DocumentEvent::DensityReady);
 
             let meta = DensityMeta {

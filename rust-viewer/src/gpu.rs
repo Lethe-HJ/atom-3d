@@ -6,6 +6,7 @@ use std::sync::{
 use web_sys::HtmlCanvasElement;
 
 use crate::{
+    atom_upload::AtomUpload,
     render_mesh::{MeshGeometry, MeshHandle, MeshSlot},
     structure::Structure,
     view::{DisplayModel, View},
@@ -36,6 +37,7 @@ const INDEXED_BOND_LAYOUT: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array!
 const BOND_INDEX_MASK: u32 = (1 << 29) - 1;
 const MAX_DRAW_INDEXED_BONDS: usize = 262_144;
 const ATOM_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
+const _: () = assert!(std::mem::size_of::<Instance>() == crate::atom_upload::RECORD_BYTES);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
 const SAMPLE_COUNTS: [u32; 2] = [1, 4];
@@ -87,6 +89,7 @@ pub struct Gpu {
     atom_count: u32,
     model_revision: u64,
     atom_capacity: u64,
+    atom_staging: Vec<Instance>,
     cell_count: u32,
     camera: wgpu::Buffer,
     bindings: wgpu::BindGroup,
@@ -235,6 +238,7 @@ impl Gpu {
             atom_count: 0,
             model_revision: 0,
             atom_capacity: 0,
+            atom_staging: Vec::new(),
             cell_count: 0,
             camera,
             bindings,
@@ -268,81 +272,87 @@ impl Gpu {
         self.model_revision
     }
 
-    pub fn set_model(&mut self, s: &Structure, display: &DisplayModel) {
-        self.model_revision = self.model_revision.wrapping_add(1);
-        // Snapshot-local bond slots must be revalidated before drawing a new model.
-        self.bond_count = 0;
+    pub fn set_model(&mut self, s: &Structure, display: &DisplayModel) -> Result<(), String> {
         if self.is_lost() {
-            return;
+            return Err("WebGPU 设备已断开，请重新加载页面。".into());
         }
-        let instances: Vec<_> = display
-            .points
-            .iter()
-            .zip(s.elements())
-            .map(|(point, element)| {
-                let [r, g, b] = element.rgb();
-                Instance {
-                    point: point.to_array(),
-                    color: [r, g, b, 255],
-                }
-            })
-            .collect();
-        let coords: Vec<_> = display.cell_lines.iter().map(|p| p.to_array()).collect();
-        self.atom_count = instances.len() as u32;
-        self.cell_count = coords.len() as u32;
-        let upload = |label, data: &[u8]| {
-            (!data.is_empty()).then(|| {
-                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size: data.len() as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                self.queue.write_buffer(&buffer, 0, data);
-                buffer
-            })
-        };
-        let atom_bytes: &[u8] = bytemuck::cast_slice(&instances);
-        if !atom_bytes.is_empty() {
-            let size = atom_bytes.len() as u64;
-            if size > self.atom_capacity {
-                self.atom_capacity = size.next_power_of_two();
-                self.atom_vertices = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("shared atom vertex and bond position buffer"),
-                    size: self.atom_capacity,
-                    usage: wgpu::BufferUsages::VERTEX
-                        | wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-                let vertices = self.atom_vertices.as_ref().unwrap();
-                let storage_bytes = self.atom_capacity.min(u64::from(
-                    self.device.limits().max_storage_buffer_binding_size,
-                ));
-                let storage_bytes = storage_bytes / ATOM_STRIDE * ATOM_STRIDE;
-                self.atom_storage_slots = (storage_bytes / ATOM_STRIDE) as u32;
-                self.atom_storage = std::num::NonZeroU64::new(storage_bytes).map(|size| {
-                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("shared atom positions"),
-                        layout: &self.atom_storage_layout,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: vertices,
-                                offset: 0,
-                                size: Some(size),
-                            }),
-                        }],
-                    })
-                });
-            }
-            if let Some(vertices) = &self.atom_vertices {
-                self.queue.write_buffer(vertices, 0, atom_bytes);
-            }
+        let count = display.points.len();
+        if count != s.elements().len() {
+            return Err("原子坐标与元素数量不一致。".into());
         }
-        self.cell_vertices = upload("cell lines", bytemuck::cast_slice(&coords));
-    }
+        let limits = self.device.limits();
+        let limit = limits
+            .max_buffer_size
+            .min(u64::from(limits.max_storage_buffer_binding_size));
+        let plan = AtomUpload::plan(count, self.atom_capacity, limit)
+            .ok_or("当前原子预览超出普通渲染缓冲预算。")?;
 
+        // One arena preserves global instance slots, and the same read-only
+        // storage binding still covers both endpoints of every visible bond.
+        if plan.capacity > self.atom_capacity {
+            let vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shared atom vertex and bond position buffer"),
+                size: plan.capacity,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let storage = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shared atom positions"),
+                layout: &self.atom_storage_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: vertices.as_entire_binding(),
+                }],
+            });
+            self.atom_capacity = plan.capacity;
+            self.atom_storage_slots = (plan.capacity / ATOM_STRIDE) as u32;
+            self.atom_vertices = Some(vertices);
+            self.atom_storage = Some(storage);
+        }
+        if let Some(vertices) = &self.atom_vertices {
+            for slots in plan.blocks() {
+                self.atom_staging.clear();
+                self.atom_staging.extend(
+                    display.points[slots.clone()]
+                        .iter()
+                        .zip(&s.elements()[slots.clone()])
+                        .map(|(point, element)| {
+                            let [r, g, b] = element.rgb();
+                            Instance {
+                                point: point.to_array(),
+                                color: [r, g, b, 255],
+                            }
+                        }),
+                );
+                self.queue.write_buffer(
+                    vertices,
+                    slots.start as u64 * ATOM_STRIDE,
+                    bytemuck::cast_slice(&self.atom_staging),
+                );
+            }
+        }
+
+        let coords: Vec<_> = display.cell_lines.iter().map(|p| p.to_array()).collect();
+        self.cell_vertices = (!coords.is_empty()).then(|| {
+            let data: &[u8] = bytemuck::cast_slice(&coords);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cell lines"),
+                size: data.len() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buffer, 0, data);
+            buffer
+        });
+        self.atom_count = count as u32;
+        self.cell_count = coords.len() as u32;
+        self.model_revision = self.model_revision.wrapping_add(1);
+        // Snapshot-local bond slots must be revalidated before drawing new atoms.
+        self.bond_count = 0;
+        Ok(())
+    }
     /// Preview changes only the position words of one existing draw slot.
     /// The original snapshot and revision remain authoritative.
     pub(crate) fn write_atom_preview(

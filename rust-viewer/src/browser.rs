@@ -671,23 +671,23 @@ impl App {
         self.bond_feature.policy.visible && self.bond_feature.policy.can_infer()
     }
 
-    fn reframe_model(&mut self, frame: Frame) {
-        let display = frame.display(
-            &self.structure,
-            self.lattice.map_or(DVec3::ZERO, |i| i.origin),
+    fn replace_model(
+        &mut self,
+        name: &str,
+        structure: Structure,
+        pbc: Option<[bool; 3]>,
+        frame: Option<Frame>,
+    ) -> Result<(), String> {
+        let display = frame.map_or_else(
+            || DisplayModel::new(&structure),
+            |frame| frame.display(&structure, DVec3::ZERO),
         );
-        self.gpu.set_model(&self.structure, &display);
-        self.display = display;
-    }
-
-    fn replace_model(&mut self, name: &str, structure: Structure, pbc: Option<[bool; 3]>) {
+        self.gpu.set_model(&structure, &display)?;
         self.backup = None;
         self.editable_backup = None;
         self.bond_feature.policy.begin();
         self.bond_feature.sync(&self.canvas);
         self.clear_bonds();
-        let display = DisplayModel::new(&structure);
-        self.gpu.set_model(&structure, &display);
         let cell = if structure.cell.is_some() {
             " · 晶胞"
         } else {
@@ -710,6 +710,7 @@ impl App {
         self.periodic_identity = None;
         self.progressive_view = false;
         self.set_selection(None);
+        Ok(())
     }
 
     fn pick_stamp(&self) -> SceneStamp {
@@ -876,7 +877,10 @@ impl App {
         self.sync_timeline();
         self.progressive_view = false;
         if let Some(backup) = self.backup.take() {
-            self.gpu.set_model(&backup.structure, &backup.display);
+            // Restore the CPU document even if the device itself was lost.
+            if let Err(error) = self.gpu.set_model(&backup.structure, &backup.display) {
+                self.set_status(&error);
+            }
             self.structure = backup.structure;
             self.display = backup.display;
             self.source_ids = backup.ids;
@@ -936,11 +940,14 @@ impl App {
                 load.frame = Some(frame);
                 load.frame_epoch = load.frame_epoch.wrapping_add(1);
                 if self.progressive_view {
-                    self.display = frame.display(
+                    let display = frame.display(
                         &self.structure,
                         self.lattice.map_or(DVec3::ZERO, |i| i.origin),
                     );
-                    self.gpu.set_model(&self.structure, &self.display);
+                    match self.gpu.set_model(&self.structure, &display) {
+                        Ok(()) => self.display = display,
+                        Err(error) => self.set_status(&error),
+                    }
                 }
             }
         }
@@ -1674,7 +1681,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 .display(&sample, lattice.map_or(DVec3::ZERO, |i| i.origin));
             app.cancel_atom_move();
             let load = app.progressive.as_mut().ok_or("结构已关闭。")?;
-            app.gpu.set_model(&sample, &display);
+            app.gpu.set_model(&sample, &display)?;
             app.selected = app
                 .selected_id
                 .and_then(|id| ids.iter().position(|candidate| *candidate == id));
@@ -2252,7 +2259,8 @@ pub async fn start() -> Result<(), JsValue> {
             display,
             ..
         } = &mut *app;
-        gpu.set_model(structure, display);
+        gpu.set_model(structure, display)
+            .map_err(|error| JsValue::from_str(&error))?;
         app.summary.set_text_content(Some(&format!(
             "LiFePO₄ · {} 个原子 · 晶胞",
             app.structure.len()
@@ -2333,10 +2341,10 @@ pub async fn start() -> Result<(), JsValue> {
         cancel_import(&mut app);
         app.abandon_partial();
         match parse_crystal_json(FIXTURE) {
-            Ok(model) => {
-                app.replace_model("LiFePO₄", model, Some([true; 3]));
-                app.set_status("已载入内置晶体。");
-            }
+            Ok(model) => match app.replace_model("LiFePO₄", model, Some([true; 3]), None) {
+                Ok(()) => app.set_status("已载入内置晶体。"),
+                Err(error) => app.set_status(&error),
+            },
             Err(e) => app.set_status(&e.to_string()),
         }
         drop(app);

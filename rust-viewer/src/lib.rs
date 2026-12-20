@@ -1,3 +1,5 @@
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
+mod atom_upload;
 pub mod bond_order;
 #[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
 mod bond_policy;

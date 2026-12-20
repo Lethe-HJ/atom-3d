@@ -203,6 +203,41 @@ try {
     };
     probeSource = '(' + probe.toString() + ')()';
   }
+  const uploadChunks = process.env.ATOM3D_ATOM_UPLOAD_CHUNKS === '1';
+  if (uploadChunks) {
+    await send('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+      const label = 'shared atom vertex and bond position buffer';
+      const writes = window.atomUploadWrites = [];
+      const draws = window.atomUploadDraws = [];
+      const buffers = new WeakMap();
+      const bound = new WeakMap();
+      const write = GPUQueue.prototype.writeBuffer;
+      const set = GPURenderPassEncoder.prototype.setVertexBuffer;
+      const draw = GPURenderPassEncoder.prototype.draw;
+      let next = 0;
+      const identity = buffer => {
+        if (!buffers.has(buffer)) buffers.set(buffer, ++next);
+        return buffers.get(buffer);
+      };
+      GPUQueue.prototype.writeBuffer = function (buffer, offset, data, start=0, length) {
+        if (buffer.label === label) {
+          const elementBytes = data.BYTES_PER_ELEMENT ?? 1;
+          const bytes = length === undefined ? data.byteLength-start*elementBytes : length*elementBytes;
+          writes.push([identity(buffer), offset, bytes, buffer.size]);
+        }
+        return write.apply(this, arguments);
+      };
+      GPURenderPassEncoder.prototype.setVertexBuffer = function (slot, buffer) {
+        if (slot === 0) bound.set(this, buffer?.label === label ? identity(buffer) : 0);
+        return set.apply(this, arguments);
+      };
+      GPURenderPassEncoder.prototype.draw = function (vertices, instances, firstVertex=0, firstInstance=0) {
+        const id = bound.get(this);
+        if (id) draws.push([id,vertices,instances,firstInstance]);
+        return draw.apply(this, arguments);
+      };
+    })()`});
+  }
   await send('Page.navigate', { url });
   await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
   if (probeSource) await js(probeSource);
@@ -1003,11 +1038,36 @@ try {
     await poll('!'+state('bondCount'));
   }
 
+  let atomChunkArena = 0;
+  if (uploadChunks) {
+    const file = join(root, 'atom-upload-8193.xyz');
+    const n = 8193;
+    const lines = Array.from({length:n}, (_,i) => `${i % 2 ? 'O':'C'} ${i%121} ${Math.floor(i/121)} 0`);
+    await writeFile(file, [n, 'chunked upload smoke', ...lines, ''].join('\n'));
+    await choose(file);
+    await poll(state('importState') + ' === "complete" && ' + state('importDrawn') + ' === "8193"');
+    await poll('atomUploadDraws.at(-1)?.[2] === 8193');
+    const result = await js('({draw:atomUploadDraws.at(-1),writes:atomUploadWrites.slice(-3)})');
+    atomChunkArena = result.draw[0];
+    assert.deepEqual(result.draw, [atomChunkArena,6,8193,0]);
+    assert.deepEqual(result.writes, [
+      [atomChunkArena,0,65536,196608],
+      [atomChunkArena,65536,65536,196608],
+      [atomChunkArena,131072,16,196608],
+    ]);
+    console.log('Atom upload: three contiguous writes into one 192 KiB arena; one 8193-instance draw.');
+  }
+
   const single = join(root, 'exact-one.xyz');
   await writeFile(single, '1\r\nsmoke\r\nAu 2.5 -3.125 1.25');
   await choose(single);
   await poll(state('importState') + ' === "complete" && ' + state('importFirstPreviewMs'));
   assert.equal((await metrics()).importDrawn, '1');
+  if (uploadChunks) {
+    await poll('atomUploadDraws.at(-1)?.[2] === 1');
+    assert.deepEqual(await js('atomUploadDraws.at(-1)'),[atomChunkArena,6,1,0]);
+    assert.deepEqual(await js('atomUploadWrites.at(-1)'),[atomChunkArena,0,16,196608]);
+  }
   const { x, y } = await js('(()=>{let r=' + canvas + '.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });

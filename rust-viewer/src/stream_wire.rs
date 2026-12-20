@@ -13,7 +13,7 @@ use crate::{
     EDIT_LIMIT,
 };
 use crate::{
-    snapshot_wire::{record_size, RECORD_BYTES, SNAPSHOT_BUDGET},
+    snapshot_wire::{record_size, RECORD_BYTES},
     stream_scene::{LodRequest, StreamScene},
     structure::Element,
     xyz_stream::XyzStream,
@@ -543,7 +543,7 @@ fn view_request(params: &[f64]) -> Result<LodRequest, JsValue> {
         rotation,
         half_width,
         half_height,
-        budget: SNAPSHOT_BUDGET,
+        budget: DRAW_SNAPSHOT_RECORDS,
     })
 }
 
@@ -569,7 +569,7 @@ pub struct BondSnapshot {
 
 #[cfg(feature = "bond-inference")]
 const BOND_LIMITS: BondLimits = BondLimits {
-    max_atoms: SNAPSHOT_BUDGET,
+    max_atoms: BOND_INPUT_RECORDS,
     max_candidate_pairs: 1_500_000,
     max_bonds: 49_152,
 };
@@ -585,7 +585,7 @@ fn bond_mode(id: u8) -> Result<BondMode, JsValue> {
 
 fn bond_rows(bytes: &[u8], has_ids: bool) -> Result<impl Iterator<Item = &[u8]>, JsValue> {
     let width = record_size(has_ids);
-    if bytes.len() % width != 0 || bytes.len() / width > SNAPSHOT_BUDGET {
+    if bytes.len() % width != 0 || bytes.len() / width > BOND_INPUT_RECORDS {
         return Err(JsValue::from_str("成键坐标缓冲无效。"));
     }
     Ok(bytes.chunks_exact(width))
@@ -643,7 +643,7 @@ impl BondSnapshot {
         let has_ids = scene.parser.has_ids();
         let count = scene.parsed() as usize;
         let formal = scene.parser.formal_charges();
-        if id != 1 || count > SNAPSHOT_BUDGET {
+        if id != 1 || count > FULL_FRAME_BOND_RECORDS {
             self.full = None;
             return self.visible(
                 bytes,
@@ -850,3 +850,9 @@ impl ExplicitMolecule {
         Ok(out.into_boxed_slice())
     }
 }
+
+// Independent budgets: increasing visible geometry must not change chemistry.
+const DRAW_SNAPSHOT_RECORDS: usize = crate::snapshot_wire::SNAPSHOT_WIRE_RECORDS;
+const BOND_INPUT_RECORDS: usize = 24_576;
+#[cfg(feature = "bond-inference")]
+const FULL_FRAME_BOND_RECORDS: usize = 24_576;
