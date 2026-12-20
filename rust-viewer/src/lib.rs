@@ -5,6 +5,7 @@ pub mod bond_order;
 mod bond_policy;
 pub mod bonds;
 pub mod chgcar;
+pub mod cif_lexer;
 pub mod density_mesh;
 #[cfg(all(
     target_arch = "wasm32",
