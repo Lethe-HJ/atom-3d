@@ -16,6 +16,10 @@ let bondCache;
 let streamingSource = false;
 let explicit = false;
 let cif = false;
+let cifReady = false;
+let cifRevision = 0;
+let cifPlan;
+let nextCifPlan = 0;
 let retainedSource;
 let streamReader;
 let started = false;
@@ -156,19 +160,93 @@ async function ingest(file, extended) {
 
 }
 
+const isCifRevision = data => (data.cifRevision ?? 0) === cifRevision;
+const cifShape = () => ({
+  bounds: scene.bounds(), declared: scene.declared(),
+  metadata: {lattice: scene.lattice(), pbc: Uint8Array.of(1,1,1), hasIds: false},
+  cifSummary: scene.summary(),
+  baseCell: scene.base_parameters(), repeats: scene.repeats(), history: scene.history_flags(),
+  cifRevision,
+});
+
+function cifCommand(data) {
+  const requestId = data.requestId;
+  try {
+    if (!cifReady || data.cifRevision !== cifRevision) {
+      throw new Error('晶胞修订已变化，请按当前结构重试。');
+    }
+    if (data.kind === 'cif-change') {
+      if (cifRevision >= Number.MAX_SAFE_INTEGER) throw new Error('晶胞修订超出范围。');
+      const oldSelection = Number.isInteger(data.row) && data.row >= 0 &&
+        data.row <= 0xffffffff ? scene.selection_key(data.row) : new Uint32Array();
+      let changed;
+      if (data.command === 'repeats') {
+        const a = data.values;
+        if (!Array.isArray(a) || a.length !== 3 || a.some(n => !Number.isInteger(n) || n < 1 || n > 0xffffffff)) {
+          throw new Error('请输入三个有效的正整数。');
+        }
+        changed = scene.set_repeats(Uint32Array.from(a));
+      } else {
+        const values = data.command === 'apply' ? data.values : [];
+        if (!Array.isArray(values) || (data.command === 'apply' && (values.length !== 6 || !values.every(Number.isFinite)))) {
+          throw new Error('请输入三个有效边长及三个有效角度。');
+        }
+        changed = scene.change_cell(data.command, Float64Array.from(values), data.keepCartesian === true);
+      }
+      if (changed) {
+        cifRevision++;
+        cifPlan = undefined;
+      }
+      self.postMessage({
+        kind: 'cif-result', requestId, changed, selectedRow: scene.row_for_key(oldSelection),
+        ...cifShape(),
+      });
+    } else if (data.kind === 'cif-export-prepare') {
+      cifPlan = undefined;
+      const [rows, bytes, stride] = scene.prepare_export();
+      const id = ++nextCifPlan;
+      cifPlan = {id, rows, stride, next: 0};
+      self.postMessage({kind: 'cif-export-ready', requestId, cifRevision, planId: id, rows, bytes, stride});
+    } else if (data.kind === 'cif-export-next') {
+      const plan = cifPlan;
+      if (!plan || data.planId !== plan.id || data.from !== plan.next) {
+        throw new Error('导出计划已失效，请重新准备。');
+      }
+      const bytes = scene.export_chunk(plan.next);
+      const from = plan.next;
+      plan.next += plan.stride;
+      const done = plan.next >= plan.rows;
+      if (done) cifPlan = undefined;
+      self.postMessage({kind:'cif-export-chunk', requestId, cifRevision, planId:plan.id, from, done, bytes}, [bytes.buffer]);
+    } else if (data.kind === 'cif-export-cancel') {
+      if (cifPlan?.id === data.planId) cifPlan = undefined;
+    }
+  } catch (error) {
+    self.postMessage({kind:'cif-error', requestId, cifRevision, error:String(error)});
+  }
+}
+
 self.onmessage = ({ data }) => {
   if (failed) return;
+  if (cif && ['cif-change','cif-export-prepare','cif-export-next','cif-export-cancel'].includes(data.kind)) {
+    cifCommand(data);
+    return;
+  }
   if (data.kind === 'view') {
-    if (!scene) return;
+    if (!scene || (cif && !cifReady)) return;
+    if (cif && !isCifRevision(data)) {
+      self.postMessage({kind:'cif-stale-view',seq:data.seq,cifRevision});
+      return;
+    }
     try {
       const start = performance.now();
       const bytes = scene.snapshot(data.params);
       timings.sampleMs += performance.now() - start;
-      if (snapshotCache.avoids(bytes,data,data.seq,editRevision)) {
-        self.postMessage({kind:'unchanged',seq:data.seq,bondDocument:data.bondDocument,bondRevision:data.bondRevision,reused:snapshotCache.reused,sent:snapshotCache.sent});
+      if (snapshotCache.avoids(bytes,data,data.seq,cif ? cifRevision : editRevision)) {
+        self.postMessage({kind:'unchanged',seq:data.seq,...(cif ? {cifRevision} : {}),bondDocument:data.bondDocument,bondRevision:data.bondRevision,reused:snapshotCache.reused,sent:snapshotCache.sent});
         return;
       }
-      const message = { kind: 'snapshot', seq: data.seq, bondDocument:data.bondDocument,bondRevision:data.bondRevision, bytes, sampleMs: timings.sampleMs, reused:snapshotCache.reused, sent:snapshotCache.sent };
+      const message = { kind: 'snapshot', seq: data.seq, ...(cif ? {cifRevision} : {}), bondDocument:data.bondDocument,bondRevision:data.bondRevision, bytes, sampleMs: timings.sampleMs, reused:snapshotCache.reused, sent:snapshotCache.sent };
       const transfers = [bytes.buffer];
       if (editRevision !== 0) {
         const ids = scene.stable_editor_ids(bytes);
@@ -246,9 +324,9 @@ self.onmessage = ({ data }) => {
     }
     return;
   }
-  if (data.kind === 'cif-site' && cif && scene && Number.isInteger(data.row) && data.row >= 0) {
+  if (data.kind === 'cif-site' && cifReady && isCifRevision(data) && Number.isInteger(data.row) && data.row >= 0 && data.row <= 0xffffffff) {
     const text = scene.site_info(data.row);
-    if (typeof text === 'string') self.postMessage({kind:'cif-site', row:data.row, text});
+    if (typeof text === 'string') self.postMessage({kind:'cif-site', row:data.row, cifRevision, text});
     return;
   }
   if (data.kind === 'source-row' && retainedSource && scene && Number.isInteger(data.row)
@@ -263,7 +341,7 @@ self.onmessage = ({ data }) => {
   if (started) return;
   if (data.kind === 'cif-probe') {
     // Do not emit unsolicited messages to older open tabs.
-    if (typeof CifPreview === 'function') self.postMessage({ cifProtocol: 1 });
+    if (typeof CifPreview === 'function') self.postMessage({ cifProtocol: 1, cifEditProtocol: typeof CifPreview.prototype.change_cell === 'function' ? 1 : 0 });
     return;
   }
   if (data.kind === 'open' || data.kind === 'molfile' || data.kind === 'cif' || data.kind === 'sample') {
@@ -300,9 +378,10 @@ self.onmessage = ({ data }) => {
           scene.feed(bytes);
         }
         scene.finish();
-        const declared = scene.declared();
-        self.postMessage({kind:'progress',parsed:declared,declared,done:true,bounds:scene.bounds(),
-          metadata:{lattice:scene.lattice(),pbc:Uint8Array.of(1,1,1),hasIds:false},cifSummary:scene.summary()});
+        cifReady = true;
+        const shape = cifShape();
+        if (data.cifEditProtocol !== 1) shape.cifSummary = shape.cifSummary.replace(/^CIF ·/, "CIF 只读 ·");
+        self.postMessage({kind:'progress', parsed:shape.declared, done:true, ...shape});
       } else if(data.kind==='molfile' || data.format==='molfile'){
         if (!(0 < file.size && file.size <= 8*1024*1024)) throw new Error('支持至多 8 MiB 的单记录 V2000 MOL/SDF。');
         await init();

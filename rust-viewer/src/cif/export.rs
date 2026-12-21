@@ -10,10 +10,16 @@ pub const P1_EXPORT_ROWS: u64 = 512;
 /// checked for row and byte limits before any output target is opened.
 pub struct P1Export<'a> {
     replicas: CifReplicas<'a>,
+    plan: P1Plan,
+}
+
+/// An already measured export plan. It is valid only for the exact immutable
+/// revision that prepared it. The WASM host invalidates it on edits and resizes.
+#[derive(Clone)]
+pub(crate) struct P1Plan {
     header: String,
     bytes: usize,
 }
-
 impl<'a> P1Export<'a> {
     pub fn prepare(replicas: CifReplicas<'a>) -> Result<Self, Error> {
         if !replicas.can_reopen_by_row_count() {
@@ -40,11 +46,10 @@ impl<'a> P1Export<'a> {
         let header = format!("data_atom3d_derived\n# Explicit sites, not a symmetry determination.\n_cell_length_a {a:e}\n_cell_length_b {b:e}\n_cell_length_c {c:e}\n_cell_angle_alpha {alpha:e}\n_cell_angle_beta {beta:e}\n_cell_angle_gamma {gamma:e}\n_space_group_name_H-M_alt 'P 1'\n_space_group_IT_number 1\n_space_group_symop_operation_xyz 'x,y,z'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n");
         let mut plan = Self {
             replicas,
-            header,
-            bytes: 0,
+            plan: P1Plan { header, bytes: 0 },
         };
         let mut row = String::with_capacity(128);
-        let mut bytes = plan.header.len();
+        let mut bytes = plan.plan.header.len();
         for i in 0..plan.row_count() {
             plan.write_row(&mut row, i)?;
             bytes = bytes
@@ -53,8 +58,21 @@ impl<'a> P1Export<'a> {
                 .ok_or_else(|| fail("derived CIF exceeds the 32 MiB reopen limit"))?;
             row.clear();
         }
-        plan.bytes = bytes;
+        plan.plan.bytes = bytes;
         Ok(plan)
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-structure"))]
+    pub(crate) fn into_plan(self) -> P1Plan {
+        self.plan
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-structure"))]
+    pub(crate) fn from_plan(replicas: CifReplicas<'a>, plan: &P1Plan) -> Self {
+        Self {
+            replicas,
+            plan: plan.clone(),
+        }
     }
 
     pub fn row_count(&self) -> u64 {
@@ -62,7 +80,7 @@ impl<'a> P1Export<'a> {
     }
 
     pub fn byte_count(&self) -> usize {
-        self.bytes
+        self.plan.bytes
     }
 
     pub fn chunk(&self, from: u64) -> Result<Vec<u8>, Error> {
@@ -71,7 +89,7 @@ impl<'a> P1Export<'a> {
         }
         let mut out = String::new();
         if from == 0 {
-            out.push_str(&self.header);
+            out.push_str(&self.plan.header);
         }
         for row in from..(from + P1_EXPORT_ROWS).min(self.row_count()) {
             self.write_row(&mut out, row)?;
@@ -170,6 +188,25 @@ mod tests {
         }
         assert!(exporter.chunk(1).is_err());
         assert!(exporter.chunk(2 * P1_EXPORT_ROWS).is_err());
+    }
+
+    #[test]
+    fn bare_inapplicable_disorder_columns_do_not_block_export() {
+        let raw = include_str!("../../tests/fixtures/cif-shifted-inversion.cif");
+        let edited = |value: &str| {
+            raw.replace(
+                "C1 C 0.25 0 0 1",
+                &format!("_atom_site_disorder_assembly\n_atom_site_disorder_group\nC1 C 0.25 0 0 1 . {value}"),
+            )
+        };
+        let absent = parse(edited(".").as_bytes());
+        assert!(P1Export::prepare(CifReplicas::new(&absent, None, [1; 3], 100).unwrap()).is_ok());
+
+        let literal = parse(edited("'.'").as_bytes());
+        assert!(P1Export::prepare(CifReplicas::new(&literal, None, [1; 3], 100).unwrap()).is_err());
+
+        let mut parser = Parser::default();
+        assert!(parser.push(edited("?").as_bytes()).is_err());
     }
 
     #[test]

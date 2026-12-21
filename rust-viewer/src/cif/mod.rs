@@ -8,6 +8,8 @@ use crate::{
     structure::Element as ChemicalElement,
 };
 pub use cell_edit::{CellCoordinates, CellEdit, CellHistory};
+#[cfg(all(target_arch = "wasm32", feature = "wasm-structure"))]
+pub(crate) use export::P1Plan;
 pub use export::{P1Export, P1_EXPORT_ROWS};
 use glam::DVec3;
 pub use replicas::{CifReplicaKey, CifReplicas};

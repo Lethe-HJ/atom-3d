@@ -1,6 +1,6 @@
 //! Bounded preview sampling of a virtual supercell. No expanded atom array.
 use crate::{
-    periodic::{PeriodicAtom, PeriodicView, ReplicaId},
+    periodic::{PeriodicAtom, PeriodicCell, PeriodicView, ReplicaId},
     stream_scene::{LodRequest, MAX_LOD_ATOMS},
 };
 use glam::DVec3;
@@ -24,6 +24,36 @@ pub fn full_bounds(model: &PeriodicView<'_>) -> Option<[f64; 6]> {
 }
 
 pub fn samples(model: &PeriodicView<'_>, request: &LodRequest) -> Vec<PeriodicAtom> {
+    let cell = model.cell();
+    let mut source_lo = DVec3::splat(f64::INFINITY);
+    let mut source_hi = DVec3::splat(f64::NEG_INFINITY);
+    for &p in model.source().positions() {
+        let Some(f) = cell.cartesian_to_fractional(p) else {
+            return Vec::new();
+        };
+        source_lo = source_lo.min(f);
+        source_hi = source_hi.max(f);
+    }
+    sample_from(
+        model.cell(),
+        model.grid().repeats(),
+        (source_lo, source_hi),
+        model.source().len(),
+        request,
+        |id| model.atom(id),
+    )
+}
+
+/// Share the bounded draw sampler without forcing an atom copy or a dense
+/// scanned bounding box. CIF caches unit-cell fractional bounds per edit.
+pub(crate) fn sample_from(
+    cell: PeriodicCell,
+    dims: [u32; 3],
+    (source_lo, source_hi): (DVec3, DVec3),
+    per_cell: usize,
+    request: &LodRequest,
+    mut atom: impl FnMut(ReplicaId) -> Option<PeriodicAtom>,
+) -> Vec<PeriodicAtom> {
     let budget = request.budget.min(MAX_LOD_ATOMS);
     if budget == 0
         || !request.center.is_finite()
@@ -38,7 +68,6 @@ pub fn samples(model: &PeriodicView<'_>, request: &LodRequest) -> Vec<PeriodicAt
     {
         return Vec::new();
     }
-    let cell = model.cell();
     let inv = request.rotation.conjugate().as_dquat();
     let half_w = f64::from(request.half_width);
     let half_h = f64::from(request.half_height);
@@ -56,18 +85,8 @@ pub fn samples(model: &PeriodicView<'_>, request: &LodRequest) -> Vec<PeriodicAt
             }
         }
     }
-    let mut source_lo = DVec3::splat(f64::INFINITY);
-    let mut source_hi = DVec3::splat(f64::NEG_INFINITY);
-    for &p in model.source().positions() {
-        let Some(f) = cell.cartesian_to_fractional(p) else {
-            return Vec::new();
-        };
-        source_lo = source_lo.min(f);
-        source_hi = source_hi.max(f);
-    }
     let min = (view_lo - source_hi - DVec3::splat(1.0e-8)).ceil();
     let max = (view_hi - source_lo + DVec3::splat(1.0e-8)).floor();
-    let dims = model.grid().repeats();
     let mut starts = [0; 3];
     let mut spans = [0; 3];
     for i in 0..3 {
@@ -79,7 +98,7 @@ pub fn samples(model: &PeriodicView<'_>, request: &LodRequest) -> Vec<PeriodicAt
         starts[i] = start as u32;
         spans[i] = end as u32 - starts[i] + 1;
     }
-    let per_cell = model.source().len() as u64;
+    let per_cell = per_cell as u64;
     let width = u64::from(spans[0]);
     let plane = width * u64::from(spans[1]);
     let total = plane * u64::from(spans[2]) * per_cell;
@@ -108,7 +127,7 @@ pub fn samples(model: &PeriodicView<'_>, request: &LodRequest) -> Vec<PeriodicAt
                 source_index: (index % per_cell) as usize,
                 image,
             };
-            let Some(atom) = model.atom(id) else {
+            let Some(atom) = atom(id) else {
                 continue;
             };
             let view =
