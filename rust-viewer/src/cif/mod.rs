@@ -1,5 +1,6 @@
 //! Read-only single-block CIF preview. No default space-group inference.
 mod cell_edit;
+pub mod contacts;
 mod draft;
 pub use draft::p1_draft;
 mod export;
@@ -56,6 +57,7 @@ pub struct Crystal {
     pub declared_number: Option<u16>,
     pub file_operations: bool,
     pub rounded_special_positions: bool,
+    pub has_declared_bond_geometry: bool,
     pub operations: Vec<Operation>,
     pub sites: Vec<Site>,
     pub images: Vec<Image>,
@@ -164,6 +166,7 @@ struct Collector {
     operations: Vec<Operation>,
     sites: Vec<Site>,
     saw_site_loop: bool,
+    has_declared_bond_geometry: bool,
 }
 
 fn value(token: Token<'_>) -> Option<&str> {
@@ -343,6 +346,18 @@ impl Collector {
             }
             return Ok(());
         }
+        // Retain the presence of unhandled file topology. Its omission from
+        // the preview must not be permission to substitute inferred bonds.
+        if tag
+            && (bare
+                .get(..11)
+                .is_some_and(|p| p.eq_ignore_ascii_case("_geom_bond_"))
+                || bare
+                    .get(..11)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("_geom_bond.")))
+        {
+            self.has_declared_bond_geometry = true;
+        }
         if let Some(mut l) = self.loop_.take() {
             if tag && !l.reading_rows {
                 if l.cols.len() == MAX_COLUMNS {
@@ -501,6 +516,7 @@ impl Collector {
             declared_number,
             file_operations,
             rounded_special_positions,
+            has_declared_bond_geometry: self.has_declared_bond_geometry,
             operations: self.operations,
             sites: self.sites,
             images,

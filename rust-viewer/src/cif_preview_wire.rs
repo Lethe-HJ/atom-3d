@@ -20,6 +20,10 @@ pub struct CifPreview {
     coincident: HashMap<[u64; 3], Vec<usize>>,
     repeats: [u32; 3],
     export: Option<P1Plan>,
+    #[cfg(feature = "bond-inference")]
+    contacts: Option<Result<crate::periodic_projection::EdgeProjection, &'static str>>,
+    #[cfg(feature = "bond-inference")]
+    contacts_eligible: bool,
 }
 
 #[wasm_bindgen]
@@ -35,6 +39,10 @@ impl CifPreview {
             coincident: HashMap::new(),
             repeats: [1; 3],
             export: None,
+            #[cfg(feature = "bond-inference")]
+            contacts: None,
+            #[cfg(feature = "bond-inference")]
+            contacts_eligible: false,
         }
     }
 
@@ -58,6 +66,13 @@ impl CifPreview {
             return Err(js_error("CIF has no positively occupied sites to display."));
         }
         self.history = Some(CellHistory::new(Rc::new(crystal)));
+        #[cfg(feature = "bond-inference")]
+        {
+            self.contacts_eligible = self
+                .history
+                .as_ref()
+                .is_some_and(|h| cif::contacts::eligible(h).is_ok());
+        }
         self.rebuild_base();
         Ok(())
     }
@@ -298,6 +313,64 @@ impl CifPreview {
         Some(text)
     }
 
+    #[cfg(feature = "bond-inference")]
+    pub fn contact_eligible(&self) -> bool {
+        self.contacts_eligible
+    }
+
+    #[cfg(feature = "bond-inference")]
+    pub fn snapshot_contacts(&mut self, bytes: &[u8]) -> Result<Box<[u32]>, JsValue> {
+        use crate::periodic::{ReplicaGrid, ReplicaId};
+        use crate::periodic_projection::EdgeProjection;
+        if self.contacts.is_none() {
+            let graph = cif::contacts::compute(self.ready()?);
+            self.contacts = Some(match graph {
+                Ok(edges) => EdgeProjection::new(edges.into_iter().map(|n| n.edge))
+                    .map_err(|_| "CIF 周期配位接触超出预览容量。"),
+                Err(cif::contacts::ContactUnavailable::CoincidentSites) => {
+                    Err("CIF 位点重合，未推断周期配位接触。")
+                }
+                Err(cif::contacts::ContactUnavailable::Geometry(_)) => {
+                    Err("CIF 周期配位搜索超出几何或计算上限，未显示部分结果。")
+                }
+                Err(_) => Err("当前 CIF 不适合推断周期配位接触。"),
+            });
+        }
+        let projection = self
+            .contacts
+            .as_ref()
+            .expect("initialized cache")
+            .as_ref()
+            .map_err(js_error)?;
+        if bytes.len() % RECORD_BYTES != 0
+            || bytes.len() / RECORD_BYTES > crate::snapshot_wire::SNAPSHOT_WIRE_RECORDS
+        {
+            return Err(js_error("CIF 原子预览缓冲无效。"));
+        }
+        let replicas = self.replicas()?;
+        let visible = bytes
+            .chunks_exact(RECORD_BYTES)
+            .map(|row| {
+                let id = u32::from_le_bytes(row[..4].try_into().expect("fixed row prefix"));
+                replicas
+                    .key(u64::from(id))
+                    .map(|k| ReplicaId {
+                        source_index: k.base_record,
+                        image: k.offset,
+                    })
+                    .ok_or_else(|| js_error("CIF 周期映像编号无效。"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let grid = ReplicaGrid::new(self.repeats).map_err(js_error)?;
+        let pairs = projection
+            .project(grid, &visible, 49_152)
+            .map_err(|_| js_error("当前视图的周期配位接触超过绘制上限。"))?;
+        let mut packed = Vec::with_capacity(2 + pairs.len() * 2);
+        packed.extend([0u32, 0u32]);
+        packed.extend(pairs.into_iter().flatten());
+        Ok(packed.into_boxed_slice())
+    }
+
     pub fn snapshot(&self, params: &[f64]) -> Result<Box<[u8]>, JsValue> {
         let request = view_request(params)?;
         let replicas = self.replicas()?;
@@ -366,6 +439,10 @@ impl CifPreview {
     }
 
     fn rebuild_base(&mut self) {
+        #[cfg(feature = "bond-inference")]
+        {
+            self.contacts = None;
+        }
         let h = self.history.as_ref().expect("initialized import");
         let c = h.source();
         let images = h.edited().map_or(&c.images[..], |e| e.images());

@@ -165,6 +165,7 @@ const cifShape = () => ({
   bounds: scene.bounds(), declared: scene.declared(),
   metadata: {lattice: scene.lattice(), pbc: Uint8Array.of(1,1,1), hasIds: false},
   cifSummary: scene.summary(),
+  cifContacts: typeof scene.contact_eligible === 'function' && scene.contact_eligible(),
   baseCell: scene.base_parameters(), repeats: scene.repeats(), history: scene.history_flags(),
   cifRevision,
 });
@@ -266,6 +267,16 @@ self.onmessage = ({ data }) => {
         }
         Object.assign(message,{bonds:pairs,bondOrders:orders,bondExplicit:true});
         transfers.push(pairs.buffer, orders.buffer);
+      } else if (data.bonds === true && cif && data.cifContacts === true) {
+        const begin = performance.now();
+        message.bondCifContacts = true;
+        try {
+          message.bonds = scene.snapshot_contacts(bytes);
+          transfers.push(message.bonds.buffer);
+        } catch (error) {
+          message.bondError = String(error);
+        }
+        message.bondMs = performance.now() - begin;
       } else if (data.bonds === true && !cif && typeof BondSnapshot === 'function') {
         const begin = performance.now();
         bondCache ??= new BondSnapshot();

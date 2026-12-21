@@ -38,7 +38,7 @@ impl BondFeature {
     pub(super) fn sync(&self, canvas: &HtmlCanvasElement) {
         let source = self.policy.topology();
         self.show
-            .set_checked(self.policy.can_show() && self.policy.visible);
+            .set_checked(self.policy.can_show() && self.policy.shown());
         self.show.set_disabled(!self.policy.can_show());
         #[cfg(feature = "bond-inference")]
         {
@@ -60,6 +60,7 @@ impl BondFeature {
                 Topology::File => "file",
                 Topology::Unavailable => "unavailable",
                 Topology::CifUnsupported => "cif-unsupported",
+                Topology::CifContacts => "cif-contacts",
             },
         );
     }
@@ -84,7 +85,11 @@ impl BondFeature {
         self.status
             .set_text_content(Some(match self.policy.topology() {
                 Topology::Unavailable => "电荷密度视图不显示原子键。",
-                Topology::CifUnsupported => "暂不显示 CIF 成键，避免把跨周期边界的原子连错。",
+                Topology::CifUnsupported => {
+                    "暂不显示 CIF 成键：文件拓扑、无序占位或结构类型尚不支持自动推断。"
+                }
+                Topology::CifContacts if self.policy.shown() => "正在计算 CIF 周期配位接触。",
+                Topology::CifContacts => "可显示 CIF 周期配位接触；不是文件原始键或键级。",
                 Topology::File if !self.policy.visible => "已隐藏文件自带键；未修改文件拓扑。",
                 Topology::File => "从当前视图读取文件自带键。",
                 Topology::Unknown if !INFERENCE_AVAILABLE => "当前版本只显示文件自带键。",
@@ -107,6 +112,22 @@ impl BondFeature {
             self.clear_draw(gpu, canvas);
             return Ok(());
         }
+        let cif_contacts = want == BondRequest::CifContacts;
+        if cif_contacts
+            && Reflect::get(message, &"bondCifContacts".into())
+                .ok()
+                .and_then(|value| value.as_bool())
+                == Some(true)
+        {
+            if let Some(error) = Reflect::get(message, &"bondError".into())
+                .ok()
+                .and_then(|value| value.as_string())
+            {
+                self.clear_draw(gpu, canvas);
+                self.status.set_text_content(Some(&error));
+                return Ok(());
+            }
+        }
         let raw = Reflect::get(message, &"bonds".into())
             .ok()
             .and_then(|v| v.dyn_into::<Uint32Array>().ok())
@@ -117,6 +138,15 @@ impl BondFeature {
             .unwrap_or(false);
         let profile = match want {
             BondRequest::File if explicit => 0,
+            BondRequest::CifContacts
+                if !explicit
+                    && Reflect::get(message, &"bondCifContacts".into())
+                        .ok()
+                        .and_then(|v| v.as_bool())
+                        == Some(true) =>
+            {
+                2
+            }
             BondRequest::Inferred(profile)
                 if !explicit && number(message, "bondMode") == Some(u32::from(profile)) =>
             {
@@ -141,7 +171,8 @@ impl BondFeature {
         let orders = Reflect::get(message, &"bondOrders".into())
             .ok()
             .and_then(|v| v.dyn_into::<Uint32Array>().ok());
-        if explicit && orders.is_none()
+        if (cif_contacts && orders.is_some())
+            || (explicit && orders.is_none())
             || orders
                 .as_ref()
                 .is_some_and(|o| o.length() as usize != pairs.len() / 2)
@@ -185,27 +216,39 @@ impl BondFeature {
         } else {
             "当前结构"
         };
-        let name = if explicit {
+        let name = if cif_contacts {
+            "CIF 周期配位接触"
+        } else if explicit {
             "文件原始键"
         } else if profile == 1 {
             "分子价态约束"
         } else {
             "晶体距离配位"
         };
-        let tail = if explicit {
+        let tail = if cif_contacts {
+            "仅显示两端均在当前预览的接触，不代表化学键级。"
+        } else if explicit {
             "未重新推断。"
         } else if profile == 1 {
             "仅对明确几何推断双键。"
         } else {
             "不自动补周期映像。"
         };
-        self.status.set_text_content(Some(&format!(
-            "{name}：{scope}显示 {count} 条{suffix}（双键 {}）。{tail}",
-            counts[2]
-        )));
+        self.status.set_text_content(Some(&if cif_contacts {
+            format!("{name}：{scope}显示 {count} 条。{tail}")
+        } else {
+            format!(
+                "{name}：{scope}显示 {count} 条{suffix}（双键 {}）。{tail}",
+                counts[2]
+            )
+        }));
         let _ = canvas.set_attribute("data-bond-profile", &profile.to_string());
         let _ = canvas.set_attribute("data-bond-count", &count.to_string());
-        let _ = canvas.set_attribute("data-bond-candidates", &candidates.to_string());
+        if cif_contacts {
+            let _ = canvas.remove_attribute("data-bond-candidates");
+        } else {
+            let _ = canvas.set_attribute("data-bond-candidates", &candidates.to_string());
+        }
         let _ = canvas.set_attribute("data-bond-truncated", &truncated.to_string());
         let _ = canvas.remove_attribute("data-bond-ms");
         if let Some(ms) = nonnegative(message, "bondMs") {

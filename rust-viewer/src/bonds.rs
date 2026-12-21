@@ -21,8 +21,8 @@ use std::{
     collections::{BinaryHeap, HashMap},
 };
 
-const MIN_DISTANCE: f64 = 0.40;
-const TOLERANCE: f64 = 1.20;
+pub(crate) const MIN_DISTANCE: f64 = 0.40;
+pub(crate) const TOLERANCE: f64 = 1.20;
 const MAX_ABS_COORDINATE: f64 = 1.0e12;
 const NONE: u32 = u32::MAX;
 // At 16 bytes per ranked edge this bounds the molecular candidate heap to
@@ -553,7 +553,7 @@ fn max_neighbors(element: Element, charge: i8) -> u8 {
 // Values in Å (the representative C, Mn, Fe and Co values use the common
 // C-order and low-spin transition-metal defaults). Noble-gas radii, where
 // tabulated, supply geometry only; no valence or electronic model is applied.
-fn radius(element: Element) -> f64 {
+pub(crate) fn radius(element: Element) -> f64 {
     match element.symbol() {
         "H" => 0.31,
         "He" => 0.28,

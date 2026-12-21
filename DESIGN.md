@@ -23,3 +23,7 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
 - Atom size in Display is a visual zoom of the sphere symbols, not atomic
   radii data or a coordinate edit. Preserve bond thickness and use the rendered
   sphere size for picking and drag hit-testing.
+- The same display control can show optional CIF periodic coordination
+  contacts. Label them as inferred contacts without bond order, separate
+  from file-supplied molecular bonds and molecular inference preferences.
+  Stability of the atom/selection view takes precedence over a contact result.

@@ -204,6 +204,7 @@ struct Progressive {
     periodic: Option<ReplicaGrid>,
     extended_info: Option<ExtendedInfo>,
     cif_summary: Option<String>,
+    cif_contacts: bool,
     cif_session: Option<cif_browser::Session>,
     cif_created: bool,
     done: bool,
@@ -229,6 +230,7 @@ impl Progressive {
             periodic: None,
             extended_info: None,
             cif_summary: None,
+            cif_contacts: false,
             cif_session: None,
             cif_created: false,
             done: false,
@@ -969,8 +971,9 @@ impl App {
             self.current_job = saved.job;
             self.import = Some(saved.worker);
             let is_cif = saved.load.cif_summary.is_some();
+            let contacts = saved.load.cif_contacts;
             self.progressive = Some(saved.load);
-            if is_cif && self.bond_feature.policy.restrict_cif() {
+            if is_cif && self.bond_feature.policy.configure_cif(contacts) {
                 self.bond_policy_changed();
             }
             self.progressive_view = true;
@@ -1137,11 +1140,11 @@ impl App {
         if let Some(s) = &load.cif_session {
             set_field(&request, "cifRevision", s.revision.into())?;
         }
-        let bonds = self
-            .bond_feature
-            .policy
-            .request(load.done && load.cif_summary.is_none(), bond_mode);
+        let bonds = self.bond_feature.policy.request(load.done, bond_mode);
         set_field(&request, "bonds", (bonds != BondRequest::None).into())?;
+        if bonds == BondRequest::CifContacts {
+            set_field(&request, "cifContacts", true.into())?;
+        }
         set_field(&request, "bondDocument", scope.document.into())?;
         set_field(&request, "bondRevision", scope.policy.into())?;
         set_field(&request, "bondMode", bond_mode.into())?;
@@ -1693,6 +1696,11 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             if let Ok(value) = Reflect::get(message, &"cifSummary".into()) {
                 if let Some(summary) = value.as_string() {
                     load.cif_summary = Some(summary);
+                    load.cif_contacts = Reflect::get(message, &"cifContacts".into())
+                        .ok()
+                        .and_then(|value| value.as_bool())
+                        == Some(true)
+                        && cfg!(feature = "bond-inference");
                     if app.cif_panel.is_some() {
                         load.cif_session = cif_browser::Session::from_progress(message);
                         if let Some(session) = &mut load.cif_session {
@@ -1739,6 +1747,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             };
             let elapsed = now - load.started_ms;
             let is_cif = load.cif_summary.is_some();
+            let cif_contacts = load.cif_contacts;
             let _ = app
                 .canvas
                 .set_attribute("data-import-parsed", &parsed.to_string());
@@ -1759,7 +1768,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                     .canvas
                     .set_attribute("data-import-read-calls", &calls.to_string());
             }
-            if is_cif && app.bond_feature.policy.restrict_cif() {
+            if is_cif && app.bond_feature.policy.configure_cif(cif_contacts) {
                 app.bond_policy_changed();
             }
             if done {

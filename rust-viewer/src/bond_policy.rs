@@ -6,6 +6,7 @@ pub(crate) enum Topology {
     File,
     Unavailable,
     CifUnsupported,
+    CifContacts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub(crate) enum BondRequest {
     None,
     File,
     Inferred(u8),
+    CifContacts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,7 @@ impl ReplyScope {
 pub(crate) struct BondPolicy {
     topology: Topology,
     pub visible: bool,
+    cif_visible: bool,
     pub infer: bool,
     inference_available: bool,
     pub mode: u8,
@@ -41,6 +44,7 @@ impl BondPolicy {
         Self {
             topology: Topology::Unknown,
             visible: false,
+            cif_visible: false,
             infer: inference_available,
             inference_available,
             mode: 0,
@@ -89,22 +93,38 @@ impl BondPolicy {
         self.changed();
     }
 
-    /// CIF coordinates do not yet provide a trustworthy periodic topology
-    /// here. Keep ordinary-view preferences, but send no bond work.
-    pub(crate) fn restrict_cif(&mut self) -> bool {
-        if self.topology == Topology::CifUnsupported {
+    /// Bind the current CIF's independently validated preview capability.
+    pub(crate) fn configure_cif(&mut self, available: bool) -> bool {
+        let new = if available {
+            Topology::CifContacts
+        } else {
+            Topology::CifUnsupported
+        };
+        if self.topology == new {
             return false;
         }
-        self.topology = Topology::CifUnsupported;
+        self.topology = new;
         self.changed();
         true
     }
 
+    pub(crate) fn shown(&self) -> bool {
+        match self.topology {
+            Topology::CifContacts => self.cif_visible,
+            Topology::CifUnsupported | Topology::Unavailable => false,
+            _ => self.visible,
+        }
+    }
+
     pub(crate) fn show(&mut self, visible: bool) -> bool {
-        if !self.can_show() || self.visible == visible {
+        if !self.can_show() || self.shown() == visible {
             return false;
         }
-        self.visible = visible;
+        if self.topology == Topology::CifContacts {
+            self.cif_visible = visible;
+        } else {
+            self.visible = visible;
+        }
         self.changed();
         true
     }
@@ -128,11 +148,12 @@ impl BondPolicy {
     }
 
     pub(crate) fn request(&self, ready: bool, resolved: u8) -> BondRequest {
-        if !ready || !self.visible {
+        if !ready || !self.shown() {
             return BondRequest::None;
         }
         match self.topology {
             Topology::File => BondRequest::File,
+            Topology::CifContacts => BondRequest::CifContacts,
             Topology::Unknown if self.can_infer() => BondRequest::Inferred(resolved),
             _ => BondRequest::None,
         }
@@ -143,7 +164,8 @@ impl BondPolicy {
     }
 
     pub(crate) fn can_show(&self) -> bool {
-        self.topology == Topology::File || self.can_configure_inference()
+        matches!(self.topology, Topology::File | Topology::CifContacts)
+            || self.can_configure_inference()
     }
 
     pub(crate) fn can_infer(&self) -> bool {
@@ -204,8 +226,8 @@ mod tests {
         assert!(p.show(true));
         assert!(p.mode(2));
         let before = p.scope(7);
-        assert!(p.restrict_cif());
-        assert!(!p.restrict_cif());
+        assert!(p.configure_cif(false));
+        assert!(!p.configure_cif(false));
         assert_ne!(p.scope(7), before);
         assert!(!p.can_show());
         assert!(!p.can_infer());
@@ -218,6 +240,20 @@ mod tests {
         assert!(p.can_infer());
         assert_eq!(p.mode, 2);
         assert_eq!(p.request(true, 2), BondRequest::Inferred(2));
+    }
+
+    #[test]
+    fn cif_display_does_not_modify_the_molecular_preference() {
+        let mut p = BondPolicy::new(true);
+        assert!(p.configure_cif(true));
+        assert!(p.can_show());
+        assert!(!p.can_configure_inference());
+        assert!(!p.shown());
+        assert!(p.show(true));
+        assert_eq!(p.request(true, 2), BondRequest::CifContacts);
+        p.begin();
+        assert!(!p.shown());
+        assert!(p.can_infer());
     }
 
     #[test]

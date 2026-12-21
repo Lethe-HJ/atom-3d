@@ -2065,7 +2065,9 @@ try {
     assert.equal(await js('!'+infer+'.disabled && !'+infer+'.checked'),true,'document reset changed the saved inference preference');
     await js('if (!'+show+'.checked) '+show+'.click();'+infer+'.click()');
     await poll(state('bondExplicit')+' === "false" && '+state('bondDouble')+' === "1"');
-    const shiftedCif = fileURLToPath(new URL('../tests/fixtures/cif-shifted-inversion.cif', import.meta.url));
+    const originalCif = fileURLToPath(new URL('../tests/fixtures/cif-shifted-inversion.cif', import.meta.url));
+    const shiftedCif = join(root, 'cif-partial-occupancy.cif');
+    await writeFile(shiftedCif, (await readFile(originalCif,'utf8')).replace('C1 C 0.25 0 0 1','C1 C 0.25 0 0 0.5'));
     const mode = 'document.querySelector("#bond-mode")';
     const waitForCifBondRestriction = async () => {
       await poll(state('bondSource')+' === "cif-unsupported" && '+show+'.disabled && !'+show+'.checked && '+infer+'.disabled && '+mode+'.disabled');
@@ -2078,12 +2080,68 @@ try {
     const invalid = join(root,'registry-malformed.xyz');
     await writeFile(invalid, '2\nbroken replacement\nnot an atom\n');
     await choose(invalid);
-    await poll(state('importState')+' === "error" && document.querySelector("#structure").textContent.includes("cif-shifted-inversion.cif")');
+    await poll(state('importState')+' === "error" && document.querySelector("#structure").textContent.includes("cif-partial-occupancy.cif")');
     await waitForCifBondRestriction();
     await choose(fixture('ethene.xyz'));
     await poll(state('importState')+' === "complete" && '+state('bondSource')+' === "inferable" && '+state('bondDouble')+' === "1"');
     assert.equal(await js('!'+show+'.disabled && '+show+'.checked && !'+infer+'.disabled && '+infer+'.checked'), true);
     console.log('Registry: file topology → density → empty topology → molecular inference → CIF restriction/rollback → molecular inference restored.');
+  }
+
+  if (process.env.ATOM3D_CIF_CONTACTS === '1') {
+    const fixture = join(root, 'periodic-seam.cif');
+    const cif = [
+      'data_bond_seam','_cell_length_a 20','_cell_length_b 10','_cell_length_c 10',
+      '_cell_angle_alpha 90','_cell_angle_beta 90','_cell_angle_gamma 90',
+      '_space_group_IT_number 1','loop_','_atom_site_label','_atom_site_type_symbol',
+      '_atom_site_fract_x','_atom_site_fract_y','_atom_site_fract_z','_atom_site_occupancy',
+      'C1 C 0.04 0.5 0.5 1','O1 O 0.96 0.5 0.5 1','',
+    ].join('\n');
+    await writeFile(fixture,cif);
+    await js(`(() => {
+      const NativeWorker=window.Worker;
+      window.cifEdges=[];
+      window.Worker=class extends NativeWorker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("message",({data}) => {
+            if (!data?.bondCifContacts || !data.bonds?.length || !data.bytes?.length) return;
+            const bytes=new DataView(data.bytes.buffer,data.bytes.byteOffset,data.bytes.byteLength);
+            const points=[];
+            for (let i=2;i<data.bonds.length;i+=2) {
+              const a=data.bonds[i]*29, b=data.bonds[i+1]*29;
+              points.push([bytes.getFloat64(a+4,true),bytes.getFloat64(b+4,true)].sort((u,v)=>u-v));
+            }
+            window.cifEdges.push({r:data.cifRevision, points});
+          });
+        }
+      };
+    })()`);
+    const el = id => 'document.getElementById('+JSON.stringify(id)+')';
+    const show=el('bonds'), infer=el('bond-inference');
+    await choose(fixture);
+    await poll(state('importDrawn')+' === "2" && '+state('bondSource')+' === "cif-contacts"');
+    assert.equal(await js('!'+show+'.disabled && !'+show+'.checked && '+infer+'.disabled'),true);
+    await js(show+'.click()');
+    await poll(state('bondCount')+' === "0"');
+    await js(el('lattice-panel')+'.open=true;' + el('cif-na')+'.value="2";'+el('cif-repeat')+'.click()');
+    await poll(state('importDeclared')+' === "4" && '+state('bondCount')+' === "1" && window.cifEdges.some(x=>x.points.length===1)');
+    const [actual]=await js('window.cifEdges.findLast(x=>x.points.length===1).points');
+    assert.ok(Math.abs(actual[0]-19.2)<1e-10 && Math.abs(actual[1]-20.8)<1e-10,JSON.stringify(actual));
+    assert.equal((await metrics()).bondInstanceBytes,'8');
+    assert.match(await js(el('bond-status')+'.textContent'), /不代表化学键级/);
+    await js(el('cif-a')+'.value="40";'+el('cif-keep-cart')+'.checked=false;'+el('cif-apply')+'.click()');
+    await poll(el('cif-status')+'.textContent.includes("晶胞视图已更新") && '+state('bondCount')+' === "0"');
+    await js(el('cif-undo')+'.click()');
+    await poll(state('bondCount')+' === "1"');
+    assert.equal(await readFile(fixture,'utf8'),cif);
+    const blocked=join(root,'file-supplied-contacts.cif');
+    await writeFile(blocked,cif+'loop_\n_geom_bond_atom_site_label_1\n_geom_bond_atom_site_label_2\nC1 O1\n');
+    await js('window.confirm=()=>true');
+    await choose(blocked);
+    await poll(state('importDrawn')+' === "2" && '+state('bondSource')+' === "cif-unsupported" && '+show+'.disabled');
+    assert.equal((await metrics()).bondCount,undefined);
+    console.log('CIF contacts: no wrapped chord in one cell; indexed edge 19.2→20.8 Å in two; cell edit/undo, file immutability and explicit-topology refusal passed.');
   }
 
   if (process.env.ATOM3D_SURFACE_PICK === '1') {

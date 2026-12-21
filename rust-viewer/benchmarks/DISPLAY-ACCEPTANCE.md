@@ -22,9 +22,8 @@ It holds a valid ray reply across the size change and verifies it is rejected.
 A front surface stays pickable at 200%, and the default atom mode still picks
 the enlarged atom without issuing a surface ray.
 
-These checks do not yet establish CIF bonding or periodic replica dragging.
-CIF does not request inferred bonds, and the current editor excludes periodic
-identities. A later periodic-edge geometry oracle should use an orthogonal
+These display checks do not establish chemistry or replica dragging. The
+atom editor excludes periodic identities. A periodic-edge geometry oracle uses an orthogonal
 20 Å base cell, fractional x coordinates 0.05 and 0.95, and 2×1×1 repeats:
 the interior cross-image edge connects x=19 to x=21 (2 Å), never an 18 Å
 within-image chord. Keep chemistry eligibility separate from that geometry
@@ -58,9 +57,8 @@ to lie inside the finite display box; no wraparound or boundary stubs are
 emitted. It does not materialize a supercell. Tests also compare against a
 direct Cartesian search across five skews and all eight PBC masks.
 
-This is not a complete inference graph. A spatial index, chemistry rules,
-occupancy/disorder eligibility and final visible-slot projection must still
-be connected before enabling CIF inference. Current CIF UI remains unchanged.
+The geometry kernel alone does not assert chemical bonding. The spatial index,
+screening rules and visible-slot projection compose the opt-in contact preview.
 
 The sparse broadphase bins the **base sites** at a width derived from the
 same reciprocal bounds. It wraps only PBC axes and visits duplicate bins
@@ -76,3 +74,23 @@ The snapshot projector caches outgoing edges per base record and accepts
 only replica IDs admitted to the current atom slots. A missing or clipped
 endpoint does not fall back to another image; a reordered snapshot changes
 slot numbers only. No browser changes are made by these two kernels.
+
+## Opt-in ordered CIF coordination preview
+
+Ordered CIF files may enable the existing bond visibility control to show
+periodic **coordination contacts**, with no inferred bond order. The Worker
+uses the existing radius threshold and declared same-sign ionic exclusion;
+it does not infer oxidation states. Mixed/partial occupancy, modeled
+disorder, non-tabulated positive sites, or a file-supplied CIF geometry-bond
+category suppress the preview rather than replacing authority. Zero-occupied
+unambiguous rows are ignored without renumbering. The topology and refusal
+are cached per base geometry; camera and repeat changes only re-project.
+A budget or positional refusal leaves the loaded CIF and its atom selection
+intact. Finite view outer edges and LOD-missing endpoints are not drawn.
+
+`ATOM3D_CIF_CONTACTS=1` verifies a numeric edge by reading the actual Worker
+snapshot: nothing joins the 1×1×1 exterior; a 2×1×1 box draws an 8-byte
+indexed contact at x=19.2→20.8 Å, then parameter edit/undo removes/restores
+it. A file with declared CIF bonds declines inference rather than inventing
+a replacement. Run the feature registry regression with real Si CHGCAR
+for explicit SDF, density, unsupported CIF/rollback, and molecular inference.
