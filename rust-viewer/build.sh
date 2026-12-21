@@ -18,6 +18,9 @@ CARGO_PROFILE_RELEASE_OPT_LEVEL=${ATOM3D_UI_OPT_LEVEL:-s} lane wasm-ui atom3d "$
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" lane wasm-structure structure "$@"
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" lane wasm-trajectory trajectory "$@"
 lane wasm-density density "$@"
+# The encoder is a separate on-demand lane, never linked into the viewer entry.
+lane wasm-image image_export --no-default-features
+cp web/image-export-worker.js "$dist/"
 # Binaryen is a pinned build tool, not a shipped JS dependency. Size-tune
 # the entry and speed-tune the parsers without relaxing floating point rules.
 optimizer=${WASM_OPT:-./tools/node_modules/.bin/wasm-opt}

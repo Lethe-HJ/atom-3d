@@ -1,0 +1,94 @@
+// Usage: node benchmarks/smoke_png_worker.mjs CHROME_HEADLESS http://127.0.0.1:PORT/atom-3d/
+// Tests the actual WebAssembly encoding Worker, not the future wgpu export pass.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const [chrome, url] = process.argv.slice(2);
+assert(chrome && new URL(url).hostname === '127.0.0.1');
+const profile = await mkdtemp(join(tmpdir(), 'atom3d-png-'));
+const child = spawn(chrome, [
+  '--headless','--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-webgpu',
+  '--use-angle=swiftshader','--enable-unsafe-swiftshader','--remote-debugging-port=0',
+  '--user-data-dir='+profile,'about:blank',
+], {stdio:['ignore','ignore','pipe']});
+let socket;
+try {
+  const port = await new Promise((resolve,reject)=>{
+    const timer = setTimeout(()=>reject(Error('Chrome CDP timeout')),8000);
+    let output='';
+    child.stderr.on('data',b=>{
+      output+=b;
+      const m=output.match(/DevTools listening on ws:\/\/[^:]+:(\d+)/);
+      if (m) {clearTimeout(timer);resolve(m[1]);}
+    });
+    child.once('error',reject);
+  });
+  const targets = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+  socket=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
+  await once(socket,'open');
+  const pending=new Map();let id=0;
+  const requests=[];
+  socket.onmessage=({data})=>{
+    const msg=JSON.parse(data);
+    if (msg.method==='Network.requestWillBeSent') requests.push(msg.params.request.url);
+    const call=pending.get(msg.id);
+    if(call){pending.delete(msg.id);clearTimeout(call.timer);if(msg.error)call.reject(Error(msg.error.message));else call.resolve(msg.result);}
+  };
+  const send=(method,params={})=>new Promise((resolve,reject)=>{
+    const query=++id;
+    const timer=setTimeout(()=>{pending.delete(query);reject(Error(method+' timeout'));},12000);
+    pending.set(query,{resolve,reject,timer});
+    socket.send(JSON.stringify({id:query,method,params}));
+  });
+  const evaluate=async expression=>{
+    const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+    if(r.exceptionDetails) throw Error(r.result.description||r.exceptionDetails.text);
+    return r.result.value;
+  };
+  await send('Network.enable');
+  await send('Page.navigate',{url});
+  const ready = '!!document.querySelector("#file") && !document.querySelector("#file").disabled';
+  for(let i=0;i<100&&!await evaluate(ready);i++){
+    await new Promise(r=>setTimeout(r,50));
+  }
+  assert.equal(await evaluate(ready),true);
+  assert.match(await evaluate('document.querySelector("#structure").textContent'), /28/);
+  const encoderAsset=/image-export-worker|pkg\/image_export/;
+  assert(!requests.some(x=>encoderAsset.test(x)),'PNG assets loaded during startup');
+  const output=await evaluate(String.raw`(async()=>{
+    const w=new Worker('./image-export-worker.js',{type:'module'});
+    try {
+      const width=1001,height=563,row=width*4,stride=4096;
+      const pixels=new Uint8Array(stride*(height-1)+row);
+      pixels.set([0,0,128,128],0);
+      pixels.set([5,25,100,255],(height-1)*stride+(width-1)*4);
+      const png=await new Promise((ok,bad)=>{
+        w.onmessage=({data})=>data.kind==='png-ready'&&data.id===1?ok(data.png):bad(Error(data.error));
+        w.onerror=bad;
+        w.postMessage({id:1,width,height,samples:1,bgra:true,srgb:false,pixels},[pixels.buffer]);
+      });
+      const image=await createImageBitmap(new Blob([png],{type:'image/png'}));
+      const canvas=new OffscreenCanvas(width,height),c=canvas.getContext('2d',{willReadFrequently:true});
+      c.drawImage(image,0,0);
+      const sample=(x,y)=>Array.from(c.getImageData(x,y,1,1).data);
+      const opaque=sample(width-1,height-1),transparent=sample(20,20),half=sample(0,0);
+      image.close();
+      return {size:[width,height],header:[...png.slice(0,8)],opaque,transparent,half};
+    }finally{w.terminate();}
+  })()`);
+  assert.deepEqual(output.size,[1001,563]);
+  assert.deepEqual(output.header,[137,80,78,71,13,10,26,10]);
+  assert.deepEqual(output.opaque,[100,25,5,255]);
+  assert.deepEqual(output.transparent,[0,0,0,0]);
+  assert.deepEqual(output.half,[255,0,0,128]);
+  assert(requests.some(x=>x.endsWith('/image-export-worker.js')));
+  console.log('PNG Worker: no startup request; real 1001×563 PNG decoded with asymmetric rows, BGRA and alpha correct.');
+} finally {
+  socket?.close();
+  child.kill();
+  await rm(profile,{force:true,recursive:true}).catch(()=>{});
+}
