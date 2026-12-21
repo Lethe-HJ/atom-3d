@@ -414,6 +414,8 @@ struct App {
     current_job: u32,
     next_job: u32,
     import: Option<WorkerEndpoint>,
+    pending_cif: Option<(u32, WorkerEndpoint)>,
+    cif_probe_serial: u32,
     editable_backup: Option<EditableImportBackup>,
     trajectory: Option<Trajectory>,
     timeline: Element,
@@ -1221,6 +1223,7 @@ fn cancel_import(app: &mut App) {
     app.next_job = app.next_job.wrapping_add(1);
     app.current_job = app.next_job;
     app.import = None;
+    app.pending_cif = None;
     app.editable_backup = None;
 }
 
@@ -1881,6 +1884,99 @@ fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValu
     Ok(())
 }
 
+// Optional assets use stable URLs in production. A previous Worker graph can
+// load successfully but not understand CIF. Negotiate before changing scenes.
+fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsValue> {
+    const PROBE_TIMEOUT_MS: i32 = 8_000;
+    let (serial, window) = {
+        let mut app = state.borrow_mut();
+        app.pending_cif = None;
+        app.cif_probe_serial = app.cif_probe_serial.wrapping_add(1);
+        (app.cif_probe_serial, app.window.clone())
+    };
+    let pending = move |app: &App| {
+        app.pending_cif
+            .as_ref()
+            .is_some_and(|(id, _)| *id == serial)
+    };
+    let accepted_job = Rc::new(Cell::new(None));
+    let message_job = accepted_job.clone();
+    let receiver = Rc::downgrade(state);
+    let errors = Rc::downgrade(state);
+    let worker = WorkerEndpoint::launch(
+        WorkerProgram::Structure,
+        move |message| {
+            let Some(state) = receiver.upgrade() else {
+                return;
+            };
+            let mut app = state.borrow_mut();
+            if let Some(job) = message_job.get() {
+                if app.current_job != job || app.progressive.is_none() {
+                    return;
+                }
+                if let Err(error) = import_update(&mut app, &message) {
+                    app.fail_import(&error);
+                }
+            } else if pending(&app) && number(&message, "cifProtocol") == Some(1) {
+                let (_, worker) = app.pending_cif.take().expect("checked CIF probe");
+                if !app.may_replace_structure() {
+                    return;
+                }
+                app.begin_replacement();
+                app.begin_import(filename.clone(), None);
+                app.set_status("正在 Worker 中分块读取和解析 CIF…");
+                message_job.set(Some(app.current_job));
+                if worker.send(&request).is_err() {
+                    app.fail_import("无法向 CIF Worker 发送文件。");
+                } else {
+                    app.import = Some(worker);
+                }
+            } else {
+                return;
+            }
+            drop(app);
+            schedule(&state);
+        },
+        move |error| {
+            let Some(state) = errors.upgrade() else {
+                return;
+            };
+            let mut app = state.borrow_mut();
+            if pending(&app) {
+                app.pending_cif = None;
+                app.set_status(&format!("无法加载 CIF 模块：{error}"));
+            } else if accepted_job.get() == Some(app.current_job) {
+                app.fail_import(&format!("CIF Worker 错误：{error}"));
+                drop(app);
+                schedule(&state);
+            }
+        },
+    )?;
+    let probe = Object::new();
+    set_field(&probe, "kind", "cif-probe".into())?;
+    worker.send(&probe)?;
+    let timeout_owner = Rc::downgrade(state);
+    let timeout = Closure::once_into_js(move || {
+        if let Some(state) = timeout_owner.upgrade() {
+            let mut app = state.borrow_mut();
+            if pending(&app) {
+                app.pending_cif = None;
+                app.set_status(
+                    "CIF 模块未响应，当前结构未更改。可重试；若仍失败，请先导出编辑再刷新。",
+                );
+            }
+        }
+    });
+    window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        timeout.unchecked_ref(),
+        PROBE_TIMEOUT_MS,
+    )?;
+    let mut app = state.borrow_mut();
+    app.pending_cif = Some((serial, worker));
+    app.set_status("正在检查 CIF 模块…");
+    Ok(())
+}
+
 fn open_structure(state: &State, file: File) {
     if !(0.0 < file.size() && file.size() <= MAX_FILE_BYTES) {
         state
@@ -1908,7 +2004,15 @@ fn open_structure(state: &State, file: File) {
         .is_ok()
         && set_field(&request, "file", file.clone().into()).is_ok()
     {
-        start_worker(state, &request, file.name(), None);
+        if name.ends_with(".cif") {
+            if start_cif(state, request, file.name()).is_err() {
+                state
+                    .borrow()
+                    .set_status("无法启动 CIF 模块，当前结构未更改。");
+            }
+        } else {
+            start_worker(state, &request, file.name(), None);
+        }
     }
 }
 
@@ -2307,6 +2411,8 @@ pub async fn start() -> Result<(), JsValue> {
         gestures: CanvasGestures::default(),
         pending: false,
         current_job: 0,
+        pending_cif: None,
+        cif_probe_serial: 0,
         next_job: 0,
         import: None,
         editable_backup: None,

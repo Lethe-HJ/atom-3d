@@ -261,6 +261,11 @@ self.onmessage = ({ data }) => {
     return;
   }
   if (started) return;
+  if (data.kind === 'cif-probe') {
+    // Do not emit unsolicited messages to older open tabs.
+    if (typeof CifPreview === 'function') self.postMessage({ cifProtocol: 1 });
+    return;
+  }
   if (data.kind === 'open' || data.kind === 'molfile' || data.kind === 'cif' || data.kind === 'sample') {
     started = true;
     (async()=>{

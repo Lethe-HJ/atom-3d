@@ -10,10 +10,11 @@ import {createHash} from 'node:crypto';
 import {join, resolve, sep} from 'node:path';
 import assert from 'node:assert/strict';
 const [executable, a, b, density, arm] = process.argv.slice(2);
-assert(['clean','race','candidate-missing','fixed-missing'].includes(arm));
+const legacyCif = arm === 'cif-legacy';
+assert(['clean','race','candidate-missing','fixed-missing','cif-legacy'].includes(arm));
 const missing=arm.endsWith('-missing');
 const root=await mkdtemp(join(tmpdir(),'atom3d-rollout-'));
-let active=missing?'B':'A', swapTriggered=false, breakGraph=missing;
+let active=missing||legacyCif?'B':'A', swapTriggered=false, breakGraph=missing;
 const logs=[];
 const prefix='/atom-3d/';
 const roots={A:resolve(a),B:resolve(b)};
@@ -154,6 +155,55 @@ try {
     await poll(selected('Si · (2.6000'));
     assert.equal(await exportText(),expected);
   };
+  if (legacyCif) {
+    const cif=join(root,'rollout.cif');
+    await writeFile(cif,`data_rollout
+_cell_length_a 5
+_cell_length_b 5
+_cell_length_c 5
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_space_group_it_number 1
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si .5 .5 .5
+`);
+    // Make the new shell load a real, fully available old Worker graph.
+    const since=logs.length;
+    active='A';
+    await choose('file',cif);
+    await poll(el('status')+'.textContent.includes("正在检查 CIF 模块")');
+    assert.equal(await js(selected('Si · (2.6000')+' && !'+el('edit-undo')+'.disabled'),true);
+    await poll(el('status')+'.textContent.includes("CIF 模块未响应")',10000);
+    assert.deepEqual(await js('releaseWorkerErrors'),[]);
+    assert.deepEqual(await js('releaseConfirmations'),[]);
+    const legacy=logs.slice(since);
+    for (const file of ['xyz-worker.js','snapshot-cache.js','pkg/structure.js']) {
+      assert(legacy.some(x=>x.file===file&&x.generation==='A'&&[200,304].includes(x.code)),JSON.stringify(legacy));
+    }
+    assert(legacy.every(x=>x.code!==404));
+    assert.equal(await readFile(fixture,'utf8'),'1\nrollout fixture\nAu 2.5 -3.125 1.25\n');
+    await checkEdits();
+    // Export clears dirty. Make the document dirty again to verify that
+    // confirmation only happens once a matched Worker acknowledges the probe.
+    await js(el('edit-undo')+'.click()');
+    await poll(selected('Au · (2.5000'));
+    await js(el('edit-redo')+'.click()');
+    await poll(selected('Si · (2.6000'));
+    // Switch back without reloading the tab and open exactly the same file.
+    active='B';
+    await choose('file',cif);
+    await poll(state('importState')+' === "complete" && '+el('structure')+'.textContent.includes("rollout.cif")');
+    assert.equal(await js('releaseConfirmations.length'),1);
+    await pick();
+    await poll(selected('Si1'));
+    console.log(JSON.stringify({arm,legacy,dirtyEditsVerified:true,matchedRetryVerified:true}));
+  } else {
   if(arm==='clean') {
     active='B';
     await checkEdits();
@@ -200,6 +250,7 @@ try {
   await choose('density-file',resolve(density));
   await poll(state('densityState')+' === "ready"');
   console.log(JSON.stringify({arm,current,mixed,oldEditVerified:['clean','fixed-missing'].includes(arm),freshCandidateVerified:true}));
+  }
 } finally {
   socket?.close();
   if(chrome&&chrome.exitCode===null){chrome.kill();await Promise.race([once(chrome,'exit'),sleep(2500)]);}
