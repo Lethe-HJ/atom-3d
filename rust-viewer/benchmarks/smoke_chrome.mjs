@@ -2113,8 +2113,8 @@ try {
         }
       };
     })()`);
-    const loadSurface = async () => {
-      await choose(fixture,'#density-file');
+    const loadSurface = async (path=fixture) => {
+      await choose(path,'#density-file');
       await poll('!'+mode+'.disabled');
       await change('density-iso',1.5);
       await poll(state('densityState')+' === "ready" && Number('+state('densityIso')+')===1.5');
@@ -2153,6 +2153,40 @@ try {
     })()`),'only front sphere depth can explain the top surface being blocked');
     await replay(blocked);
     assert.match(await js(result),/未点中/);
+    const shiftToAtomRim = async ([x,y]) => {
+      const [,,w,h]=await rect(), halfHeight=1.1/Math.min(w/h,1);
+      // In view units 0.046 is outside the 50% radius (0.021) and
+      // comfortably inside the 200% radius (0.084).
+      return [Math.round(x+.046*h/(2*halfHeight)),y];
+    };
+    const rim=await shiftToAtomRim(atom);
+    await change('atom-size',50);
+    await draw();
+    const behind=await defer(rim);
+    await replay(behind);
+    assert.match(await js(result),/等值 1\.500000.*分数坐标/,'small atom must not hide the surface at the rim');
+    const held=await defer(rim);
+    await change('atom-size',200);
+    await replay(held);
+    assert.equal(await js(result),'','resizing accepted a pick from the previous sphere size');
+    await draw();
+    const covered=await defer(rim);
+    await replay(covered);
+    assert.match(await js(result),/未点中/,'enlarged foreground atom must occlude the same ray');
+    await js(mode+'.click()');
+    await draw();
+    {
+      const before=await js('surfaceProbe.requests.length');
+      const [left,top]=await rect();
+      await clickAt([left+7,top+10]);
+      await poll('document.querySelector("#selection").textContent.includes("未选中")');
+      await clickAt(rim);
+      await poll('document.querySelector("#selection").textContent.includes("Si")');
+      assert.equal(await js('surfaceProbe.requests.length'),before,'normal atom picking sent a surface ray');
+    }
+    await change('atom-size',100);
+    await js(mode+'.click()');
+    await draw();
     const miss = await defer([(await rect())[0]+7,(await rect())[1]+10]);
     await replay(miss);
     assert.match(await js(result),/未点中/);
@@ -2208,10 +2242,22 @@ try {
     assert.match(await js(result),/正在点选/);
     await replay(newDocument);
     assert.match(await js(result),/等值 1\.500000.*分数坐标/);
+    const frontFixture=join(root,'surface-in-front.CHGCAR');
+    await writeFile(frontFixture,(await readFile(fixture,'utf8')).replace('.53 .49 .855','.53 .49 .61'));
+    await loadSurface(frontFixture);
+    await change('atom-size',200);
+    await js(mode+'.click()');
+    await draw();
+    const front=await defer(await shiftToAtomRim(await project(.53,.49,.61)));
+    await replay(front);
+    const frontResult=await js(result);
+    assert.match(frontResult,/等值 1\.500000.*分数坐标/,'front surface must remain pickable over enlarged atom');
+    assert.ok(Math.abs(Number(frontResult.match(/\(([^)]+)\)/)[1].split(',')[2])-.875)<.006,frontResult);
+    await change('atom-size',100);
     await js('surfaceProbe.restore()');
     await choose(single);
     await poll(state('importState')+' === "complete" && !'+state('densityState'));
-    console.log('Surface picking: analytic skew cell, nearest visible shell, real sphere-front blockage, miss, default atom mode, and old click/camera/alpha/mode/threshold/document rejected.');
+    console.log('Surface picking: analytic skew cell, nearest visible shell, variable-radius front/behind occlusion, default atom mode, and stale size/click/camera/alpha/mode/threshold/document rejection.');
   }
 
   if (process.env.ATOM3D_SURFACE_BUDGET === '1') {
