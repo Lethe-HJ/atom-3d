@@ -135,6 +135,8 @@ summary > span { margin-inline-start: auto; padding: 2px 4px; color: var(--muted
 .card-body .fine { margin: 4px 0; }
 .control-row:has(select) { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
 .control-row select { width: 100%; padding-inline: 6px; font-size: 12px; }
+#symmetry-tolerance { flex: 1 1 6rem; min-width: 0; }
+#symmetry-status { min-height: 2.5em; overflow-wrap: anywhere; }
 fieldset { min-inline-size: 0; margin: 6px 0; border: 1px solid #344655; border-radius: 6px; padding: 8px; }
 legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
 .edit-group, .batch-body { display: grid; gap: 5px; }

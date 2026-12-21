@@ -36,7 +36,8 @@ for symbol in ("StreamingXyz", "TrajectoryIndexer", "PeriodicCrystal", "Explicit
         raise SystemExit(f"{symbol} leaked into the viewer entry bundle")
 
 assets = [index, dist / "viewer.css", dist / "samples/catalog.json", *dist.glob("*.js"),
-          *dist.glob("pkg/*.js"), *dist.glob("pkg/*.wasm")]
+          *dist.glob("pkg/*.js"), *dist.glob("pkg/*.wasm"),
+          *dist.glob("symmetry/*/*.js"), *dist.glob("symmetry/*/*.wasm")]
 for path in assets:
     raw = path.read_bytes()
     compressed = gzip.compress(raw, compresslevel=9, mtime=0)

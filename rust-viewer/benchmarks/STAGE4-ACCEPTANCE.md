@@ -57,3 +57,20 @@ document. Replicas and draw selection may not affect the input. A request
 with an outdated CIF revision receives an input error; the main application
 must also discard any later solver result for a different revision/document.
 The second, on-demand solver Worker is not wired into the application yet.
+
+## Read-only detection panel
+
+Install the pinned build tools with `npm ci --prefix tools --include=dev --ignore-scripts`
+then build with `./build.sh`. The Moyo JS/WASM pair is versioned, verified
+against two independent file hashes, shipped with supplemental notices based
+on the pinned upstream Cargo dependency closure, and requested only when
+the user explicitly starts **检测空间群** in the CIF lattice inspector.
+No CDN, remote solver, or upload of local coordinates is used. Builds
+without the optional package omit the detection controls and Worker entry.
+
+`ATOM3D_SYMMETRY=1` exercises the real viewer entry and actual solver on a
+BCC fixture whose file-declared group remains P1. It also checks invalid
+tolerance, keyboard activation, cancellation, changing cell revision, and
+module load failure with retry. Set `ATOM3D_SYMMETRY_NARROW=1` for the narrow
+viewport check. The displayed result is computed metadata; it cannot
+apply operations, move atoms, or write a standardized cell.

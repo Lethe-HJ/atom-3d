@@ -31,3 +31,7 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
   filling uses a neutral-element reference radius and a disclosed fallback,
   hides sticks without clearing them, and does not affect source chemistry.
   Colour choice never changes coordinates, selection or radii.
+- Read-only symmetry detection stays in the lattice inspector. Keep the
+  explicit tolerance and computed group together, distinct from the file's
+  space-group declaration. Keep Cancel alongside Detect; a geometry change
+  invalidates pending and previous results without blocking the viewport.

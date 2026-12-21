@@ -10,6 +10,7 @@ pub(crate) use worker::WorkerEndpoint;
 pub(crate) enum WorkerProgram {
     Structure,
     Trajectory,
+    Symmetry,
     #[cfg(feature = "charge-density")]
     Density,
 }
@@ -19,6 +20,7 @@ impl WorkerProgram {
         match self {
             Self::Structure => "./xyz-worker.js",
             Self::Trajectory => "./trajectory-worker.js",
+            Self::Symmetry => "./symmetry-worker.js",
             #[cfg(feature = "charge-density")]
             Self::Density => "./density-worker.js",
         }
@@ -35,6 +37,7 @@ mod tests {
         for program in [
             WorkerProgram::Structure,
             WorkerProgram::Trajectory,
+            WorkerProgram::Symmetry,
             #[cfg(feature = "charge-density")]
             WorkerProgram::Density,
         ] {

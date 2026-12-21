@@ -35,6 +35,13 @@ if [ -x "$optimizer" ]; then
   optimize_wasm structure -O3 --enable-simd
   optimize_wasm trajectory -O3 --enable-simd
 fi
+# Optional on-demand solver: verify the pinned asset pair and carry its notices.
+if [ -d tools/node_modules/@spglib/moyo-wasm ]; then
+  python3 benchmarks/package_moyo.py "$dist"
+  cp web/symmetry-worker.js "$dist/"
+else
+  rm -f "$dist/symmetry-worker.js" "$dist/symmetry-worker.js.gz"
+fi
 # Strip disabled controls and omit its runtime entirely.
 if grep -q '^export class DensityVolume' "$dist/pkg/density.js"; then
   cp web/density-worker.js "$dist/"
@@ -52,9 +59,9 @@ exports = (out / "pkg" / "structure.js").read_text(encoding="utf-8")
 if (out / "pkg" / "density.js").is_file():
     exports += (out / "pkg" / "density.js").read_text(encoding="utf-8")
 html = Path("web/index.html").read_text(encoding="utf-8")
-for feature, export in (("bond-inference", "BondSnapshot"), ("charge-density", "DensityVolume")):
+for feature, export in (("bond-inference", "BondSnapshot"), ("charge-density", "DensityVolume"), ("symmetry", None)):
     rule = rf"^[ \t]*<!-- feature:{feature} -->\n(.*?)^[ \t]*<!-- end-feature:{feature} -->\n"
-    enabled = re.search(rf"^export class {export}\b", exports, flags=re.M)
+    enabled = (out / "symmetry-worker.js").is_file() if export is None else re.search(rf"^export class {export}\b", exports, flags=re.M)
     html, count = re.subn(rule, r"\1" if enabled else "", html, flags=re.M | re.S)
     if count != 1:
         raise SystemExit(f"expected one markup region: {feature}")

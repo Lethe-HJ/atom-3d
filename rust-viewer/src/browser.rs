@@ -47,6 +47,8 @@ mod lattice_browser;
 use lattice_browser::{LatticeInfo, LatticePanel};
 #[path = "cif_browser.rs"]
 mod cif_browser;
+#[path = "symmetry_browser.rs"]
+mod symmetry_browser;
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -405,6 +407,7 @@ struct App {
     lattice: Option<LatticeInfo>,
     lattice_panel: LatticePanel,
     cif_panel: Option<cif_browser::Panel>,
+    symmetry_panel: Option<symmetry_browser::Panel>,
     gpu: Gpu,
     pick_frame: Option<SubmittedPickFrame>,
     fps_hud: FpsHud,
@@ -759,6 +762,9 @@ impl App {
     }
 
     fn sync_cif_panel(&self) {
+        if let Some(panel) = &self.symmetry_panel {
+            panel.sync(self);
+        }
         if let Some(panel) = &self.cif_panel {
             panel.sync(
                 self.current_job,
@@ -1630,6 +1636,10 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.sync_editor_selection(false);
             Ok(())
         }
+        Some(k @ ("cif-symmetry-input-ready" | "cif-symmetry-input-error")) => {
+            symmetry_browser::input_ready(app, message, k.ends_with("-error"));
+            Ok(())
+        }
         Some(k @ ("cif-result" | "cif-error" | "cif-export-ready" | "cif-export-chunk")) => {
             cif_browser::reply(app, k, message)
         }
@@ -1910,6 +1920,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             }
             if let Some(s) = &mut app.progressive.as_mut().expect("active import").cif_session {
                 if s.accept_snapshot() {
+                    app.sync_cif_panel();
                     if app.selected.is_some() {
                         app.set_selection(app.selected);
                     } else if app.selected_id.is_some() {
@@ -2568,6 +2579,7 @@ pub async fn start() -> Result<(), JsValue> {
         }),
         lattice_panel: LatticePanel::new(&document)?,
         cif_panel: cif_browser::Panel::new(&document).ok(),
+        symmetry_panel: symmetry_browser::Panel::new(&document).ok(),
         gpu,
         pick_frame: None,
         fps_hud,
@@ -2725,6 +2737,7 @@ pub async fn start() -> Result<(), JsValue> {
     feature_browser::bind(&state, &document)?;
     lattice_browser::bind(&state, &document, demo_source_count)?;
     cif_browser::bind(&state, &document)?;
+    symmetry_browser::bind(&state, &document)?;
     cif_browser::bind_draft(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_viewport_drop(&state, &canvas)?;

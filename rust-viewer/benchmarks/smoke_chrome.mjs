@@ -2147,6 +2147,107 @@ try {
     console.log('Symmetry input: real CIF Worker, whole base geometry, typed classes, PBC repeat invariance, edit/revision and source preservation.');
   }
 
+  if (process.env.ATOM3D_SYMMETRY === '1') {
+    const narrow = process.env.ATOM3D_SYMMETRY_NARROW === '1';
+    if (narrow) {
+      await send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:false});
+    }
+    const probe = () => {
+      const Native = window.Worker;
+      window.symmetryProbe = {created:0, stopped:0, delay:0, fail:false};
+      window.Worker = class extends Native {
+        constructor(url, ...rest) {
+          const solver = String(url).endsWith('/symmetry-worker.js');
+          super(solver && window.symmetryProbe.fail ? './missing-symmetry-smoke.js' : url, ...rest);
+          this.solver = solver;
+          if (solver) window.symmetryProbe.created++;
+        }
+        postMessage(...args) {
+          if (!this.solver || !window.symmetryProbe.delay) return super.postMessage(...args);
+          this.timer = setTimeout(() => super.postMessage(...args), window.symmetryProbe.delay);
+        }
+        terminate() {
+          clearTimeout(this.timer);
+          if (this.solver) window.symmetryProbe.stopped++;
+          super.terminate();
+        }
+      };
+    };
+    await js(`(${probe})()`);
+    assert.equal(await js('window.symmetryProbe.created'), 0);
+    assert(!services.some(url => /(?:moyo|symmetry-worker)/.test(url)), 'solver must not load at startup');
+    const file = join(root,'bcc-symmetry.cif');
+    const bcc = [
+      'data_bcc','_cell_length_a 4','_cell_length_b 4','_cell_length_c 4',
+      '_cell_angle_alpha 90','_cell_angle_beta 90','_cell_angle_gamma 90',
+      '_space_group_IT_number 1','loop_','_atom_site_label','_atom_site_type_symbol',
+      '_atom_site_fract_x','_atom_site_fract_y','_atom_site_fract_z',
+      'Fe1 Fe 0 0 0','Fe2 Fe .5 .5 .5','',
+    ].join('\n');
+    await writeFile(file,bcc);
+    await choose(file);
+    const el = id => 'document.getElementById('+JSON.stringify(id)+')';
+    const detect = el('symmetry-detect'), cancel = el('symmetry-cancel'), status = el('symmetry-status');
+    const tolerance = el('symmetry-tolerance');
+    const label = el('structure');
+    await poll('!'+detect+'.disabled && '+label+'.textContent.includes("bcc-symmetry")');
+    await js(el('lattice-panel')+'.open=true');
+    assert.equal(await js('window.symmetryProbe.created'), 0);
+    assert(!services.some(url => /(?:moyo|symmetry-worker)/.test(url)), 'ordinary CIF open must not fetch symmetry');
+    await js(tolerance+'.value="0";'+detect+'.click()');
+    assert.equal(await js(tolerance+'.getAttribute("aria-invalid")'), 'true');
+    assert.equal(await js('window.symmetryProbe.created'), 0);
+    await js(tolerance+'.value="0.001";'+detect+'.focus()');
+    if (narrow) {
+      assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'), true);
+    }
+    assert.equal(await js('document.activeElement.id'), 'symmetry-detect');
+    await send('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});
+    await send('Input.dispatchKeyEvent', {type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await poll(status+'.textContent.includes("#229")').catch(async error => {
+      throw new Error(error.message + ' / ' + await js(status+'.textContent') + ' / ' + JSON.stringify(await js('window.symmetryProbe')));
+    });
+    assert.equal(await js('window.symmetryProbe.created'), 1);
+    assert.equal(await js('window.symmetryProbe.stopped'), 1);
+    const text = await js(status+'.textContent');
+    assert.match(text, /推断.*#229.*0\.00100 Å/);
+    assert.match(await js(label+'.textContent'), /P 1|#1|\b1\b/);
+    assert.equal(await readFile(file,'utf8'), bcc);
+    await js('window.symmetryProbe.delay=2500;'+detect+'.click()');
+    await poll('window.symmetryProbe.created===2 && !'+cancel+'.disabled');
+    await js(cancel+'.click()');
+    await poll('window.symmetryProbe.stopped===2 && '+status+'.textContent.includes("已取消")');
+    await js(detect+'.click()');
+    await poll('window.symmetryProbe.created===3 && !'+cancel+'.disabled');
+    await js(el('cif-a')+'.value="8";'+el('cif-apply')+'.click()');
+    await poll('window.symmetryProbe.stopped===3 && !'+detect+'.disabled');
+    assert.match(await js(status+'.textContent'), /尚未检测/);
+    assert.equal(await js('window.symmetryProbe.created'), 3);
+    await js('window.symmetryProbe.fail=true;window.symmetryProbe.delay=0;'+detect+'.click()');
+    await poll(status+'.textContent.includes("加载失败") && !'+detect+'.disabled');
+    assert.equal(await js('window.symmetryProbe.created'), 4);
+    assert.match(await js(label+'.textContent'), /bcc-symmetry/);
+    await js('window.symmetryProbe.fail=false;'+detect+'.click()');
+    await poll(status+'.textContent.includes("推断：")');
+    assert.doesNotMatch(await js(status+'.textContent'), /#229/);
+    assert.equal(await readFile(file,'utf8'), bcc);
+    // This test intentionally discards its synthetic cell edit, not a user file.
+    const discardDraft = ({data}) => {
+      const event = JSON.parse(data);
+      if (event.method === 'Page.javascriptDialogOpening') {
+        void send('Page.handleJavaScriptDialog', {
+          accept: event.params.type === 'confirm' && event.params.message.includes('当前结构有未导出的编辑'),
+        });
+      }
+    };
+    socket.addEventListener('message', discardDraft);
+    try {
+      await choose(single);
+      await poll(state('importDrawn')+' === "1" && '+label+'.textContent.includes("exact-one.xyz")');
+    } finally { socket.removeEventListener('message', discardDraft); }
+    console.log('Symmetry: explicit-only Worker, BCC #229, no file mutation, cancel, revision invalidation, load failure and retry.');
+  }
+
   if (process.env.ATOM3D_CIF_CONTACTS === '1') {
     const fixture = join(root, 'periodic-seam.cif');
     const cif = [
