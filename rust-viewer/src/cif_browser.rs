@@ -507,3 +507,99 @@ pub(super) fn reply(app: &mut App, kind: &str, msg: &JsValue) -> Result<(), Stri
     app.sync_cif_panel();
     Ok(())
 }
+
+pub(super) fn draft_status(window: &Window, status: &str) {
+    if let Some(node) = window
+        .document()
+        .and_then(|d| d.get_element_by_id("new-cell-status"))
+    {
+        node.set_text_content(Some(status));
+    }
+}
+
+pub(super) fn draft_is_open(window: &Window) -> bool {
+    window
+        .document()
+        .and_then(|d| d.get_element_by_id("new-cell-dialog"))
+        .is_some_and(|node| node.has_attribute("open"))
+}
+
+pub(super) fn close_draft(window: &Window) {
+    if let Some(dialog) = window
+        .document()
+        .and_then(|d| d.get_element_by_id("new-cell-dialog"))
+        .and_then(|node| node.dyn_into::<web_sys::HtmlDialogElement>().ok())
+    {
+        dialog.close();
+    }
+}
+
+pub(super) fn bind_draft(state: &State, document: &Document) -> Result<(), JsValue> {
+    // If an older HTML shell is still open, keep CIF viewing functional.
+    let Ok(dialog) = required::<web_sys::HtmlDialogElement>(document, "new-cell-dialog") else {
+        return Ok(());
+    };
+    let open: Element = required(document, "new-cell-open")?;
+    let cancel: Element = required(document, "new-cell-cancel")?;
+    let form: Element = required(document, "new-cell-form")?;
+    let status: Element = required(document, "new-cell-status")?;
+    let sites: web_sys::HtmlTextAreaElement = required(document, "new-cell-sites")?;
+    let inputs: [HtmlInputElement; 6] = [
+        required(document, "new-cell-a")?,
+        required(document, "new-cell-b")?,
+        required(document, "new-cell-c")?,
+        required(document, "new-cell-alpha")?,
+        required(document, "new-cell-beta")?,
+        required(document, "new-cell-gamma")?,
+    ];
+    let d = dialog.clone();
+    let feedback = status.clone();
+    listen(&open, "click", move |_: Event| {
+        feedback.set_text_content(None);
+        let _ = d.show_modal();
+    })?;
+    let d = dialog.clone();
+    listen(&cancel, "click", move |_: Event| d.close())?;
+    let s = state.clone();
+    listen(&dialog, "close", move |_: Event| {
+        let mut app = s.borrow_mut();
+        if app
+            .pending_cif
+            .as_ref()
+            .is_some_and(|(_, _, created)| *created)
+        {
+            app.pending_cif = None;
+            app.set_status("已取消新建晶胞，当前结构未更改。");
+        }
+    })?;
+    let s = state.clone();
+    listen(&form, "submit", move |event: Event| {
+        event.prevent_default();
+        let cell = inputs.each_ref().map(|i| i.value_as_number());
+        let input = sites.value();
+        let text = match crate::cif::p1_draft(cell, &input) {
+            Ok(text) => text,
+            Err(e) => {
+                status.set_text_content(Some(&e));
+                return;
+            }
+        };
+        let outcome = (|| {
+            let source = js_sys::Array::of1(&JsValue::from_str(&text));
+            let file = Blob::new_with_str_sequence(&source)?;
+            let request = Object::new();
+            set_field(&request, "kind", "cif".into())?;
+            set_field(&request, "file", file.into())?;
+            super::start_cif(&s, request, "新建晶胞.cif".into(), true)
+        })();
+        status.set_text_content(Some(if outcome.is_ok() {
+            "正在检查晶胞模块…"
+        } else {
+            "无法创建晶胞。草稿已保留。"
+        }));
+    })?;
+    if state.borrow().cif_panel.is_some() {
+        open.remove_attribute("disabled")?;
+    }
+    Ok(())
+}

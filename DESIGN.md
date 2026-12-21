@@ -17,3 +17,6 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
 - Original files are never rewritten. Export a named derived download after
   preparation succeeds. Keep viewport input and inspection accessible while
   preparing an export, and preserve edits on errors.
+- New-cell drafting starts from the existing Open menu. Use a native modal
+  with explicit dismissal, inline validation, and the same three-column
+  quantities as the lattice inspector. Opening it never changes the scene.

@@ -205,6 +205,7 @@ struct Progressive {
     extended_info: Option<ExtendedInfo>,
     cif_summary: Option<String>,
     cif_session: Option<cif_browser::Session>,
+    cif_created: bool,
     done: bool,
     edit_mode: u8,
     first_preview: bool,
@@ -229,6 +230,7 @@ impl Progressive {
             extended_info: None,
             cif_summary: None,
             cif_session: None,
+            cif_created: false,
             done: false,
             edit_mode: 0,
             first_preview: false,
@@ -419,7 +421,7 @@ struct App {
     current_job: u32,
     next_job: u32,
     import: Option<WorkerEndpoint>,
-    pending_cif: Option<(u32, WorkerEndpoint)>,
+    pending_cif: Option<(u32, WorkerEndpoint, bool)>,
     cif_probe_serial: u32,
     editable_backup: Option<EditableImportBackup>,
     trajectory: Option<Trajectory>,
@@ -1684,6 +1686,9 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                     load.cif_summary = Some(summary);
                     if app.cif_panel.is_some() {
                         load.cif_session = cif_browser::Session::from_progress(message);
+                        if let Some(session) = &mut load.cif_session {
+                            session.dirty = load.cif_created;
+                        }
                     }
                     // Display occupancy alternatives without inferring a single
                     // chemical-bond topology from coincident fractional sites.
@@ -1973,7 +1978,12 @@ fn attach_worker(state: &State, request: &Object, job: u32) -> Result<(), JsValu
 
 // Optional assets use stable URLs in production. A previous Worker graph can
 // load successfully but not understand CIF. Negotiate before changing scenes.
-fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsValue> {
+fn start_cif(
+    state: &State,
+    request: Object,
+    filename: String,
+    created: bool,
+) -> Result<(), JsValue> {
     const PROBE_TIMEOUT_MS: i32 = 8_000;
     let (serial, window) = {
         let mut app = state.borrow_mut();
@@ -1984,7 +1994,7 @@ fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsV
     let pending = move |app: &App| {
         app.pending_cif
             .as_ref()
-            .is_some_and(|(id, _)| *id == serial)
+            .is_some_and(|(id, _, _)| *id == serial)
     };
     let accepted_job = Rc::new(Cell::new(None));
     let message_job = accepted_job.clone();
@@ -2005,12 +2015,28 @@ fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsV
                     app.fail_import(&error);
                 }
             } else if pending(&app) && number(&message, "cifProtocol") == Some(1) {
-                let (_, worker) = app.pending_cif.take().expect("checked CIF probe");
+                let (_, worker, _) = app.pending_cif.take().expect("checked CIF probe");
+                if created && !cif_browser::draft_is_open(&app.window) {
+                    return;
+                }
+                if created && number(&message, "cifEditProtocol") != Some(1) {
+                    cif_browser::draft_status(
+                        &app.window,
+                        "当前模块不支持新建晶胞，原结构未改动。请重试。",
+                    );
+                    return;
+                }
                 if !app.may_replace_structure() {
+                    if created {
+                        cif_browser::draft_status(&app.window, "未切换结构。草稿已保留。");
+                    }
                     return;
                 }
                 app.begin_replacement();
                 app.begin_import(filename.clone(), None);
+                if let Some(load) = &mut app.progressive {
+                    load.cif_created = created;
+                }
                 app.set_status("正在 Worker 中分块读取和解析 CIF…");
                 if app.cif_panel.is_some() && number(&message, "cifEditProtocol") == Some(1) {
                     let _ = set_field(&request, "cifEditProtocol", 1u32.into());
@@ -2018,8 +2044,14 @@ fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsV
                 message_job.set(Some(app.current_job));
                 if worker.send(&request).is_err() {
                     app.fail_import("无法向 CIF Worker 发送文件。");
+                    if created {
+                        cif_browser::draft_status(&app.window, "无法启动晶胞。草稿已保留。");
+                    }
                 } else {
                     app.import = Some(worker);
+                    if created {
+                        cif_browser::close_draft(&app.window);
+                    }
                 }
             } else {
                 return;
@@ -2035,6 +2067,9 @@ fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsV
             if pending(&app) {
                 app.pending_cif = None;
                 app.set_status(&format!("无法加载 CIF 模块：{error}"));
+                if created {
+                    cif_browser::draft_status(&app.window, "无法加载 CIF 模块。草稿已保留。");
+                }
             } else if accepted_job.get() == Some(app.current_job) {
                 app.fail_import(&format!("CIF Worker 错误：{error}"));
                 drop(app);
@@ -2054,6 +2089,9 @@ fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsV
                 app.set_status(
                     "CIF 模块未响应，当前结构未更改。可重试；若仍失败，请先导出编辑再刷新。",
                 );
+                if created {
+                    cif_browser::draft_status(&app.window, "CIF 模块未响应。草稿已保留。");
+                }
             }
         }
     });
@@ -2062,7 +2100,7 @@ fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsV
         PROBE_TIMEOUT_MS,
     )?;
     let mut app = state.borrow_mut();
-    app.pending_cif = Some((serial, worker));
+    app.pending_cif = Some((serial, worker, created));
     app.set_status("正在检查 CIF 模块…");
     Ok(())
 }
@@ -2095,7 +2133,7 @@ fn open_structure(state: &State, file: File) {
         && set_field(&request, "file", file.clone().into()).is_ok()
     {
         if name.ends_with(".cif") {
-            if start_cif(state, request, file.name()).is_err() {
+            if start_cif(state, request, file.name(), false).is_err() {
                 state
                     .borrow()
                     .set_status("无法启动 CIF 模块，当前结构未更改。");
@@ -2577,6 +2615,7 @@ pub async fn start() -> Result<(), JsValue> {
     feature_browser::bind(&state, &document)?;
     lattice_browser::bind(&state, &document, demo_source_count)?;
     cif_browser::bind(&state, &document)?;
+    cif_browser::bind_draft(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_viewport_drop(&state, &canvas)?;
     bind_samples(&state, &document)?;

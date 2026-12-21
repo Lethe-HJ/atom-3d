@@ -200,3 +200,32 @@ legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
 .lattice-repeats label { min-width: 0; }
 .lattice-repeats input { width: 100%; min-width: 0; }
 .lattice-repeats button { margin-top: 6px; }
+
+/* Unit-cell draft uses the existing inspector quantities and surface colors. */
+.cell-draft {
+  margin: auto;
+  width: min(460px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 16px;
+  color: inherit;
+  background: #16212d;
+  border: 1px solid #304151;
+  border-radius: 8px;
+}
+.cell-draft::backdrop { background: #080e16b8; }
+.cell-draft h2 { font-size: 16px; margin: 0 0 6px; }
+.cell-draft form > * { margin-block-start: 9px; }
+.cell-draft textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 5em;
+  background: #101923;
+  color: inherit;
+  border: 1px solid #304151;
+  border-radius: 4px;
+  padding: 7px;
+  font: 13px ui-monospace, monospace;
+}
+.cell-draft textarea:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.cell-draft #new-cell-status { min-height: 1.35em; }

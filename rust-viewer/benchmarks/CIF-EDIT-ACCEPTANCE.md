@@ -57,3 +57,26 @@ provide the pinned file as `ATOM3D_CIF_SN_IN` for the real refusal check.
   records in the sampled response, **not** a full-draw/FPS measurement.
   Untouched real 4003024 is an import/inspect and export-refusal control
   because its occupants have actual disorder assembly/group labels.
+
+## Start a new cell
+
+From **打开结构 → 其他打开方式 → 新建晶胞**, enter lengths, angles and
+one line per explicitly positioned atom. The draft accepts up to 256 sites
+(16 KiB input), accepts plain elements or ionic symbols, requires at least one
+occupied site and rejects coordinates outside [0, 1). The lattice is validated
+before replacing the active structure. The browser uses the ordinary Worker
+CIF path, does not upload the draft, and treats it as an unsaved P1 document.
+Declining replacement or canceling an invalid draft keeps the existing scene.
+
+Browser entry checks (run with the pinned Chrome and normal build):
+
+- Set `ATOM3D_CIF=1 ATOM3D_CIF_DRAFT=1` for invalid/cancel, create, new-file
+  download/reopen and unsaved-document protection.
+- Set `ATOM3D_CIF=1 ATOM3D_CIF_EDIT=1` for imported-cell editing, selection,
+  undo/redo, virtual repeats, invalidation and derived download/reopen.
+- Set `ATOM3D_QUARTZ_EXPORT=/path/to/pinned/1011172.cif` with `ATOM3D_CIF=1`
+  for the real 2×2×1 quartz oracle. Confirm all 36 fractional positions
+  independently and uniquely, ionic symbols, occupancies, 451.939030 Å³,
+  unchanged source bytes and successful browser reopen.
+- Export remains a prepared bounded Blob download; this does not claim
+  streaming directly to disk or overwrite/cancel behavior of a Save As picker.

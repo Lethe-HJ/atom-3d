@@ -28,7 +28,8 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
       <div id="open-menu" class="flyout" popover>
-        <h2>打开文件</h2>
+        <h2>打开或新建</h2>
+        <button id="new-cell-open" popovertarget="open-menu" popovertargetaction="hide" type="button" disabled>新建晶胞</button>
         <p class="fine">在你的浏览器中处理，不会上传。</p>
         <label class="file-action button">打开多帧轨迹<input id="trajectory-file" type="file" accept=".xyz,.extxyz" aria-label="打开多帧轨迹（XYZ、ExtXYZ）" disabled></label>
         <p class="fine">单帧：XYZ、ExtXYZ、MOL、SDF<br>多帧：XYZ、ExtXYZ</p>
@@ -63,6 +64,31 @@
     </nav>
     <div class="app-meta"><span class="local-only">本地处理</span><span class="engine-tag">WebGPU</span></div>
   </header>
+  <dialog id="new-cell-dialog" class="cell-draft" aria-labelledby="new-cell-title">
+    <h2 id="new-cell-title">新建晶胞</h2>
+    <p class="fine">明确列出的位点组成 P 1 晶胞，不自动推断或扩展对称性。</p>
+    <form id="new-cell-form" novalidate>
+      <fieldset class="lattice-repeats">
+        <legend>基胞参数</legend>
+        <div>
+          <label>a (Å) <input id="new-cell-a" type="number" step="any" value="5" autofocus></label>
+          <label>b (Å) <input id="new-cell-b" type="number" step="any" value="5"></label>
+          <label>c (Å) <input id="new-cell-c" type="number" step="any" value="5"></label>
+          <label>α (°) <input id="new-cell-alpha" type="number" step="any" value="90"></label>
+          <label>β (°) <input id="new-cell-beta" type="number" step="any" value="90"></label>
+          <label>γ (°) <input id="new-cell-gamma" type="number" step="any" value="90"></label>
+        </div>
+      </fieldset>
+      <label class="field" for="new-cell-sites">原子位点（分数坐标）</label>
+      <p id="new-cell-hint" class="fine">每行填写元素、x、y、z，可再写占位率（默认 1）。坐标范围 [0, 1)。最多 256 个位点。</p>
+      <textarea id="new-cell-sites" rows="5" maxlength="16384" placeholder="Si 0.25 0.25 0.25" aria-describedby="new-cell-hint"></textarea>
+      <p id="new-cell-status" class="fine" role="status"></p>
+      <div class="button-row">
+        <button id="new-cell-create" type="submit" class="solid">创建</button>
+        <button id="new-cell-cancel" type="button">取消</button>
+      </div>
+    </form>
+  </dialog>
   <main class="workbench">
     <section class="viewport" aria-label="三维视图">
       <canvas id="scene" tabindex="0" aria-label="3D 结构画布。方向键旋转，加减键缩放，Escape 取消移动或取消选中。"></canvas>

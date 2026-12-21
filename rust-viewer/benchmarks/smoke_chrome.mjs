@@ -6,6 +6,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
+import {createHash} from 'node:crypto';
+import {verifyQuartz2x2} from './quartz_oracle.mjs';
 import { createInterface } from 'node:readline';
 import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -343,6 +345,88 @@ try {
         assert.deepEqual(await readFile(real),untouched);
       }
       console.log('CIF editor: apply/undo/redo, retained selection, virtual repeats, stale save invalidation, new-file download/reopen, and disorder refusal passed.');
+    }
+    if (process.env.ATOM3D_CIF_DRAFT === '1') {
+      const byId = id => 'document.getElementById('+JSON.stringify(id)+')';
+      const click = id => js(byId(id)+'.click()');
+      const draftStatus = text => byId('new-cell-status')+'.textContent.includes('+JSON.stringify(text)+')';
+      const original = await js(summary);
+      await js(byId('open-menu')+'.showPopover();');
+      await click('new-cell-open');
+      await poll(byId('new-cell-dialog')+'.open');
+      await js(byId('new-cell-sites')+'.value="Si 1 0 0";');
+      await click('new-cell-create');
+      await poll(draftStatus('分数坐标')+' && '+byId('new-cell-dialog')+'.open');
+      assert.equal(await js(summary),original);
+      await click('new-cell-cancel');
+      await poll('!'+byId('new-cell-dialog')+'.open');
+      assert.equal(await js(summary),original);
+
+      await js(byId('open-menu')+'.showPopover();window.draftConfirms=[];window.confirm=x=>{draftConfirms.push(x);return true;};');
+      await click('new-cell-open');
+      await js(byId('new-cell-a')+'.value="4";'+byId('new-cell-b')+'.value="5";'+
+        byId('new-cell-c')+'.value="6";'+byId('new-cell-gamma')+'.value="120";'+
+        byId('new-cell-sites')+'.value='+JSON.stringify("Si4+ .125 .25 .5\nO2- .5 .5 .5\nCa .25 .25 .25 0")+';');
+      await click('new-cell-create');
+      await poll('!'+byId('new-cell-dialog')+'.open && '+summary+'.includes("新建晶胞.cif") && '+state('importDrawn')+' === "2"');
+      assert.match(await js(summary),/文件声明 P 1/);
+      assert(Math.abs(Number(await js(byId('cif-gamma')+'.value'))-120)<1e-9);
+      await js(byId('lattice-panel')+'.open=true;');
+      await click('cif-prepare');
+      await poll('!'+byId('cif-save')+'.disabled');
+      await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+      const namesBefore = new Set(await readdir(root));
+      await click('cif-save');
+      let saved;
+      for (let i=0;i<100&&!saved;i++) {
+        const name=(await readdir(root)).find(x=>/^atom-3d-derived-r.*\.cif$/.test(x)&&!namesBefore.has(x));
+        if(name) saved=join(root,name);
+        else await new Promise(ok=>setTimeout(ok,50));
+      }
+      assert(saved,'draft did not produce a new file');
+      const payload=await readFile(saved,'utf8');
+      assert.match(payload,/Si1 Si4\+/);
+      assert.match(payload,/O2 O2-/);
+      assert.match(payload,/Ca3 Ca.* 0e0/);
+      await js('window.confirm=x=>{draftConfirms.push(x);return false;};');
+      const confirmations = await js('draftConfirms.length');
+      await choose(saved);
+      await poll('draftConfirms.length === '+(confirmations+1));
+      assert.match(await js(summary),/新建晶胞.cif/);
+      await js('window.confirm=()=>true;');
+      await choose(saved);
+      await poll(summary+'.includes("atom-3d-derived-") && '+state('importDrawn')+' === "2"');
+      console.log('New P1 draft: invalid input and cancel preserved the prior scene, authored sites exported/reopened, unsaved draft guarded.');
+    }
+    if (process.env.ATOM3D_QUARTZ_EXPORT) {
+      const sourcePath=resolve(process.env.ATOM3D_QUARTZ_EXPORT);
+      const source=await readFile(sourcePath);
+      assert.equal(createHash('sha256').update(source).digest('hex'),'6eefcfba00c5cfe57099af00a9c525e114f796a170ed420b59e1760f4a1d7e3f');
+      const basename=sourcePath.split(/[/\\]/).at(-1);
+      const byId=id=>'document.getElementById('+JSON.stringify(id)+')';
+      await js('window.confirm=()=>true;'+byId('lattice-panel')+'.open=true;');
+      await choose(sourcePath);
+      await poll(summary+'.includes('+JSON.stringify(basename)+') && '+state('importDrawn')+' === "9" && !'+byId('cif-cell-form')+'.disabled');
+      await js(byId('cif-na')+'.value="2";'+byId('cif-nb')+'.value="2";'+byId('cif-repeat')+'.click()');
+      await poll(state('importDeclared')+' === "36" && !'+byId('cif-prepare')+'.disabled');
+      await js(byId('cif-prepare')+'.click()');
+      await poll('!'+byId('cif-save')+'.disabled');
+      await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+      const namesBefore=new Set(await readdir(root));
+      await js(byId('cif-save')+'.click()');
+      let output;
+      for(let i=0;i<100&&!output;i++) {
+        const name=(await readdir(root)).find(f=>/^atom-3d-derived-.*\.cif$/.test(f)&&!namesBefore.has(f));
+        if(name) output=join(root,name);
+        else await new Promise(r=>setTimeout(r,50));
+      }
+      assert(output);
+      const volume=verifyQuartz2x2(await readFile(output,'utf8'));
+      assert.deepEqual(await readFile(sourcePath),source);
+      await choose(output);
+      await poll(summary+'.includes("atom-3d-derived-") && '+state('importDeclared')+' === "36" && '+state('importDrawn')+' === "36"');
+      assert.match(await js(summary),/文件声明 P 1/);
+      console.log('Pinned COD 1011172: 36 sites match an independent orbit; '+volume.toFixed(6)+' Å³, original unchanged.');
     }
     console.log('CIF: picker, lattice preview, source coordinates, coincident occupancy and rollback passed.');
     await js('document.querySelector("#demo").click()');

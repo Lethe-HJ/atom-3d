@@ -1,5 +1,7 @@
 //! Read-only single-block CIF preview. No default space-group inference.
 mod cell_edit;
+mod draft;
+pub use draft::p1_draft;
 mod export;
 mod replicas;
 mod symmetry;
@@ -172,6 +174,16 @@ fn value(token: Token<'_>) -> Option<&str> {
     }
 }
 
+fn type_element(symbol: &str) -> Option<ChemicalElement> {
+    let prefix = symbol.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let (chemical, suffix) = symbol.split_at(prefix);
+    let charge_suffix = suffix
+        .strip_suffix(['+', '-'])
+        .or(suffix.strip_prefix(['+', '-']))
+        .is_some_and(|rest| rest.len() <= 2 && rest.bytes().all(|ch| ch.is_ascii_digit()));
+    ChemicalElement::parse(chemical).filter(|_| suffix.is_empty() || charge_suffix)
+}
+
 fn number(s: &str) -> Result<f64, Error> {
     let parsed = if let Some((base, rest)) = s.split_once('(') {
         let (su, exp) = rest
@@ -247,16 +259,7 @@ impl Collector {
             return Err(fail("invalid atom-site label"));
         }
         let symbol = get(Element)?;
-        let prefix = symbol.bytes().take_while(u8::is_ascii_alphabetic).count();
-        let (chemical, suffix) = symbol.split_at(prefix);
-        let digits_sign = suffix.strip_suffix(['+', '-']);
-        let sign_digits = suffix.strip_prefix(['+', '-']);
-        let charge_suffix = digits_sign
-            .or(sign_digits)
-            .is_some_and(|rest| rest.len() <= 2 && rest.bytes().all(|ch| ch.is_ascii_digit()));
-        let element = ChemicalElement::parse(chemical)
-            .filter(|_| suffix.is_empty() || charge_suffix)
-            .ok_or_else(|| fail("unsupported CIF type symbol"))?;
+        let element = type_element(&symbol).ok_or_else(|| fail("unsupported CIF type symbol"))?;
         let fractional = DVec3::new(number(&get(X)?)?, number(&get(Y)?)?, number(&get(Z)?)?);
         if fractional.abs().max_element() > 1e6 {
             return Err(fail("fractional coordinate out of range"));
