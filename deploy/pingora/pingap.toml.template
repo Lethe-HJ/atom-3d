@@ -1,0 +1,29 @@
+[basic]
+auto_restart_check_interval = "@CERT_SCAN_INTERVAL@"
+
+[servers.site]
+addr = "@HTTPS_BIND@"
+locations = ["public"]
+global_certificates = true
+enabled_h2 = true
+
+[certificates.site]
+tls_cert = "@CERTIFICATE@"
+tls_key = "@PRIVATE_KEY@"
+is_default = true
+
+[locations.public]
+path = "/"
+plugins = ["public"]
+
+[plugins.public]
+category = "directory"
+path = "@DOCUMENT_ROOT@"
+index = "index.html"
+chunk_size = "64kb"
+autoindex = false
+follow_symlinks = false
+hidden = false
+precompressed = ["gzip"]
+charset = "utf-8"
+headers = ["X-Content-Type-Options: nosniff", "Cache-Control: no-cache"]
