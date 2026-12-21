@@ -2147,6 +2147,100 @@ try {
     console.log('Symmetry input: real CIF Worker, whole base geometry, typed classes, PBC repeat invariance, edit/revision and source preservation.');
   }
 
+  if (process.env.ATOM3D_STANDARD_UI === '1') {
+    const el = id => 'document.getElementById('+JSON.stringify(id)+')';
+    const primitive=el('standard-primitive'), conventional=el('standard-conventional');
+    const save=el('standard-save'), cancel=el('symmetry-cancel'), status=el('symmetry-status');
+    const label=el('structure'), tolerance=el('symmetry-tolerance');
+    if (process.env.ATOM3D_STANDARD_NARROW==='1') {
+      await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+    }
+    await js(`(()=> {
+      const Original=window.Worker;
+      window.standardProbe={solvers:0, stop:0, delay:0};
+      window.Worker=class extends Original {
+        constructor(url,...args) {
+          super(url,...args);
+          this.solver=String(url).endsWith('/symmetry-worker.js');
+          if(this.solver) window.standardProbe.solvers++;
+          else this.addEventListener("message", ({data})=>{if(data.kind==="cif-standard-error") window.standardProbe.error=data.error;});
+        }
+        postMessage(...args) {
+          if (!this.solver || !window.standardProbe.delay) return super.postMessage(...args);
+          this.delayTimer=setTimeout(()=>super.postMessage(...args),window.standardProbe.delay);
+        }
+        terminate() {
+          clearTimeout(this.delayTimer);
+          if(this.solver) window.standardProbe.stop++;
+          super.terminate();
+        }
+      };
+    })()`);
+    const original=join(root,'typed-standard-source.cif');
+    const fixture=[
+      'data_copy_input','_cell_length_a 4','_cell_length_b 4','_cell_length_c 4',
+      '_cell_angle_alpha 90','_cell_angle_beta 90','_cell_angle_gamma 90',
+      '_space_group_IT_number 1','loop_','_atom_site_label','_atom_site_type_symbol',
+      '_atom_site_fract_x','_atom_site_fract_y','_atom_site_fract_z',
+      'Fe1 Fe2+ 0 0 0','Fe2 Fe2+ .501 .5 .5','',
+    ].join('\n');
+    await writeFile(original,fixture);
+    await choose(original);
+    await poll('!'+primitive+'.disabled && '+state('importDrawn')+' === "2" && '+label+'.textContent.includes("typed-standard-source")');
+    await js(el('lattice-panel')+'.open=true;'+tolerance+'.value="0.01"');
+    assert.equal(await js('window.standardProbe.solvers'),0);
+    assert(!services.some(url=>/(?:moyo|symmetry-worker)/.test(url)));
+    assert.equal(await js(save+'.disabled'),true);
+    if (process.env.ATOM3D_STANDARD_NARROW==='1') {
+      assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'),true);
+    }
+    const snapshot=(await metrics()).snapshotSequence;
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+    const saveCopy=async (action,mode,sites,volume)=>{
+      await js(action+'.click()');
+      await poll('!'+save+'.disabled && '+status+'.textContent.includes("'+sites+' 位点")').catch(async error=>{
+        throw Error(error.message+' / '+await js(status+'.textContent')+' / '+JSON.stringify(await js('window.standardProbe')));
+      });
+      const summary=await js(status+'.textContent');
+      assert.ok(summary.includes('64.000 → '+volume+' Å³'),summary);
+      assert.equal((await metrics()).snapshotSequence,snapshot,'derived output should not replace display geometry');
+      assert.equal(await readFile(original,'utf8'),fixture);
+      await js(save+'.click()');
+      for(let i=0;i<100;i++) {
+        const name=(await readdir(root)).find(x=>x.startsWith('atom-3d-standard-'+mode+'-')&&x.endsWith('.cif'));
+        if(name) {
+          const file=join(root,name),content=await readFile(file,'utf8');
+          assert.match(content,/Refined (primitive|conventional) copy/);
+          assert.match(content,/_space_group_IT_number 1/);
+          assert.match(content,/Fe2\+/);
+          assert.equal(content.split('\n').filter(x=>/^Fe\d+ Fe2\+ /.test(x)).length,sites);
+          return file;
+        }
+        await sleep(50);
+      }
+      throw Error('standardized CIF was not downloaded: '+mode);
+    };
+    const p=await saveCopy(primitive,'primitive',1,'32.000');
+    const c=await saveCopy(conventional,'conventional',2,'64.000');
+    await js('window.standardProbe.delay=2500;'+primitive+'.click()');
+    await poll('window.standardProbe.solvers===3 && !'+cancel+'.disabled && '+save+'.disabled');
+    await js(cancel+'.click()');
+    await poll(status+'.textContent.includes("已取消准备") && '+save+'.disabled && window.standardProbe.stop===3');
+    await js(conventional+'.click()');
+    await poll('window.standardProbe.solvers===4 && !'+cancel+'.disabled');
+    await choose(p);
+    await poll(state('importDrawn')+' === "1" && '+label+'.textContent.includes("atom-3d-standard-primitive")');
+    assert.equal(await js(save+'.disabled && window.standardProbe.stop===4'),true);
+    await choose(c);
+    await poll(state('importDrawn')+' === "2" && '+label+'.textContent.includes("atom-3d-standard-conventional")');
+    assert.equal(await js(save+'.disabled'),true);
+    assert.equal(await readFile(original,'utf8'),fixture);
+    assert.equal((await readdir(root)).filter(x=>x.startsWith('atom-3d-standard-') && x.endsWith('.cif')).length,2);
+    await choose(single);
+    await poll(state('importDrawn')+' === "1" && '+label+'.textContent.includes("exact-one.xyz")');
+    console.log('Standard-copy UI: real named primitive and conventional downloads, reopen, source unchanged, cancel and replacement invalidation.');
+  }
+
   if (process.env.ATOM3D_STANDARD_COPY === '1') {
     const result = await js(String.raw`(async()=>{
       const make = name => new Worker('./'+name,{type:'module'});
@@ -2176,7 +2270,7 @@ try {
           if (solution.kind!=='symmetry-standard-result' || solution.requestId!==requestId) throw Error(JSON.stringify(solution));
           const prepared=await call(structure,{kind:'cif-standard-prepare',requestId,cifRevision,copy:solution.copy});
           if(prepared.kind!=='cif-standard-ready') throw Error(prepared.error);
-          const report=JSON.parse(prepared.report);
+          const report={...prepared.report,cif:await prepared.blob.text()};
           const reopened=await call(start('xyz-worker.js'),{kind:'cif',cifEditProtocol:1,
             file:new File([report.cif],'standard-'+mode+'.cif')});
           return {report,reopened:{parsed:reopened.parsed,summary:reopened.cifSummary},copy:solution.copy};

@@ -242,8 +242,9 @@ self.onmessage = ({ data }) => {
       if (typeof copy !== 'string' || !copy.length || copy.length > 2 * 1024 * 1024) {
         throw new Error('标准晶胞结果大小无效。');
       }
-      const report = scene.symmetry_standard_copy(copy);
-      self.postMessage({kind:'cif-standard-ready', requestId, cifRevision, report});
+      const {cif: cifText, ...report} = JSON.parse(scene.symmetry_standard_copy(copy));
+      const blob = new Blob([cifText], {type:'chemical/x-cif'});
+      self.postMessage({kind:'cif-standard-ready', requestId, cifRevision, report, blob});
     } catch (error) {
       self.postMessage({kind:'cif-standard-error', requestId, cifRevision, error:String(error)});
     }

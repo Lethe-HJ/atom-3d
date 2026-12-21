@@ -92,6 +92,19 @@ change does **not** mean coordinates are unchanged.
 fixture and reopens each derived CIF in a new Structure Worker. The native
 fixture also checks reordered ionic tokens, an arbitrary proper rotation,
 signed displacement determinant, and rejection of a reflected basis. The
-browser still only exposes read-only detection; the next UI slice must
-present the choice, preview/prepare an explicitly refined derived copy,
-and save it as a named download without replacing the current structure.
+browser workflow below exposes the explicit choices and saves to a named
+download without replacing the current structure.
+
+## Standard-cell download workflow
+
+In the CIF lattice panel, set the distance tolerance and explicitly choose
+**准备精修原胞** or **准备精修常规晶胞**. Preparation shows both site counts and
+volumes before enabling **下载新 CIF**. It does not replace or edit the active
+document. The Structure Worker prepares the download Blob; the UI stores
+only the scoped report and Blob. It invalidates them on a source revision
+or document change and drops late replies after cancellation. Only the
+separate download action creates a new file.
+
+`ATOM3D_STANDARD_UI=1` uses the browser's download flow, verifies two named
+CIFs and opens both again; it also checks cancellation, replacement, and
+unchanged input. Add `ATOM3D_STANDARD_NARROW=1` for the 390px check.

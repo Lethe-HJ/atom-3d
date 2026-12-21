@@ -183,16 +183,22 @@
                 <p id="cif-status" class="fine" role="status"></p>
                 <!-- feature:symmetry -->
                 <fieldset>
-                  <legend>对称性检测</legend>
+                  <legend>晶体对称性</legend>
                   <label class="control-row">距离容差 (Å)
                     <input id="symmetry-tolerance" type="number" min="0.00001" max="0.1" step="any" value="0.001"
                       aria-describedby="symmetry-help symmetry-status">
                   </label>
                   <div class="button-row">
                     <button id="symmetry-detect" type="button" disabled>检测空间群</button>
-                    <button id="symmetry-cancel" type="button" disabled>取消检测</button>
+                    <button id="symmetry-cancel" type="button" disabled>取消操作</button>
                   </div>
                   <p id="symmetry-help" class="fine">检测当前基胞，不修改坐标或文件声明的空间群。</p>
+                  <p class="fine" id="standard-help">精修可能改变晶格和坐标，仅生成独立副本。精修和检测共用上方容差。</p>
+                  <div class="button-row" aria-describedby="standard-help">
+                    <button id="standard-primitive" type="button" disabled>准备精修原胞</button>
+                    <button id="standard-conventional" type="button" disabled>准备精修常规晶胞</button>
+                    <button id="standard-save" type="button" disabled>下载新 CIF</button>
+                  </div>
                   <p id="symmetry-status" class="fine lattice-values" role="status">尚未检测当前晶胞。</p>
                 </fieldset>
                 <!-- end-feature:symmetry -->

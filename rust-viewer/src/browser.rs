@@ -1636,6 +1636,10 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.sync_editor_selection(false);
             Ok(())
         }
+        Some(k @ ("cif-standard-ready" | "cif-standard-error")) => {
+            symmetry_browser::standard_ready(app, message, k.ends_with("-error"));
+            Ok(())
+        }
         Some(k @ ("cif-symmetry-input-ready" | "cif-symmetry-input-error")) => {
             symmetry_browser::input_ready(app, message, k.ends_with("-error"));
             Ok(())
