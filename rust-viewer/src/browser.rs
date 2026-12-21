@@ -44,6 +44,8 @@ mod feature_browser;
 #[path = "lattice_browser.rs"]
 mod lattice_browser;
 use lattice_browser::{LatticeInfo, LatticePanel};
+#[path = "cif_browser.rs"]
+mod cif_browser;
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -202,6 +204,7 @@ struct Progressive {
     periodic: Option<ReplicaGrid>,
     extended_info: Option<ExtendedInfo>,
     cif_summary: Option<String>,
+    cif_session: Option<cif_browser::Session>,
     done: bool,
     edit_mode: u8,
     first_preview: bool,
@@ -225,6 +228,7 @@ impl Progressive {
             periodic: None,
             extended_info: None,
             cif_summary: None,
+            cif_session: None,
             done: false,
             edit_mode: 0,
             first_preview: false,
@@ -394,6 +398,7 @@ struct App {
     details: Element,
     lattice: Option<LatticeInfo>,
     lattice_panel: LatticePanel,
+    cif_panel: Option<cif_browser::Panel>,
     gpu: Gpu,
     pick_frame: Option<SubmittedPickFrame>,
     fps_hud: FpsHud,
@@ -440,7 +445,15 @@ impl App {
             self.editor.status("等待当前编辑完成后再切换结构。");
             return false;
         }
-        !self.editor.dirty
+        let cif = self
+            .progressive
+            .as_ref()
+            .and_then(|load| load.cif_session.as_ref());
+        if cif.is_some_and(|s| s.changing()) {
+            self.set_status("请等待当前晶胞视图更新后再切换结构。");
+            return false;
+        }
+        !(self.editor.dirty || cif.is_some_and(|s| s.dirty))
             || self
                 .window
                 .confirm_with_message("当前结构有未导出的编辑。确定切换结构并丢弃这些修改？")
@@ -543,6 +556,15 @@ impl App {
             .map(|load| load.filename.as_str())
             .unwrap_or("structure");
         let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+        let ext = if self.editor.is_extended() {
+            "extxyz"
+        } else {
+            "xyz"
+        };
+        self.download_derived(blob, &format!("{stem}-edited.{ext}"))
+    }
+
+    fn download_derived(&self, blob: &Blob, name: &str) -> Result<(), JsValue> {
         let doc = self
             .window
             .document()
@@ -550,12 +572,7 @@ impl App {
         let anchor = doc.create_element("a")?.dyn_into::<HtmlAnchorElement>()?;
         let url = Url::create_object_url_with_blob(blob)?;
         anchor.set_href(&url);
-        let ext = if self.editor.is_extended() {
-            "extxyz"
-        } else {
-            "xyz"
-        };
-        anchor.set_download(&format!("{stem}-edited.{ext}"));
+        anchor.set_download(name);
         anchor.click();
         let pending_revoke = url.clone();
         let callback = Closure::once_into_js(move || {
@@ -732,12 +749,24 @@ impl App {
         }
     }
 
+    fn sync_cif_panel(&self) {
+        if let Some(panel) = &self.cif_panel {
+            panel.sync(
+                self.current_job,
+                self.progressive
+                    .as_ref()
+                    .and_then(|load| load.cif_session.as_ref()),
+            );
+        }
+    }
+
     fn sync_lattice(&mut self) {
         let point = self
             .selected
             .and_then(|i| self.structure.positions().get(i))
             .copied();
         self.lattice_panel.sync(self.lattice, point);
+        self.sync_cif_panel();
     }
 
     fn set_selection(&mut self, index: Option<usize>) {
@@ -779,7 +808,13 @@ impl App {
             {
                 if let Some(worker) = &self.import {
                     let request = Object::new();
-                    if set_field(&request, "kind", "cif-site".into()).is_ok()
+                    let revision = self
+                        .progressive
+                        .as_ref()
+                        .and_then(|load| load.cif_session.as_ref())
+                        .map_or(0, |s| s.revision);
+                    if set_field(&request, "cifRevision", revision.into()).is_ok()
+                        && set_field(&request, "kind", "cif-site".into()).is_ok()
                         && set_field(&request, "row", id.into()).is_ok()
                     {
                         let _ = worker.send(&request);
@@ -862,6 +897,7 @@ impl App {
         let mut load = Progressive::new(filename, self.now());
         load.periodic = periodic;
         self.progressive = Some(load);
+        self.sync_cif_panel();
         self.progressive_view = false;
         for key in [
             "data-import-first-preview-ms",
@@ -893,6 +929,7 @@ impl App {
         self.editor.clear();
         feature_browser::document(self, DocumentEvent::ResetStructure);
         self.progressive = None;
+        self.sync_cif_panel();
         self.trajectory = None;
         self.sync_timeline();
         self.progressive_view = false;
@@ -923,6 +960,9 @@ impl App {
             // A subsequent user action can request a new snapshot with a new sequence.
             saved.load.in_flight = None;
             saved.load.dirty = false;
+            if let Some(s) = &mut saved.load.cif_session {
+                s.for_backup();
+            }
             self.current_job = saved.job;
             self.import = Some(saved.worker);
             self.progressive = Some(saved.load);
@@ -1085,6 +1125,9 @@ impl App {
         load.sequence = load.sequence.wrapping_add(1);
         Reflect::set(&request, &"kind".into(), &"view".into())?;
         Reflect::set(&request, &"params".into(), &params)?;
+        if let Some(s) = &load.cif_session {
+            set_field(&request, "cifRevision", s.revision.into())?;
+        }
         let bonds = self
             .bond_feature
             .policy
@@ -1135,7 +1178,12 @@ impl App {
             self.lattice_panel.show_cell(),
         ) {
             Ok(true) => {
-                self.pick_frame = (!preview).then(|| {
+                let changing = self
+                    .progressive
+                    .as_ref()
+                    .and_then(|l| l.cif_session.as_ref())
+                    .is_some_and(|s| s.changing());
+                self.pick_frame = (!preview && !changing).then(|| {
                     SubmittedPickFrame::new(
                         self.pick_stamp(),
                         &self.view,
@@ -1544,12 +1592,28 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             app.sync_editor_selection(false);
             Ok(())
         }
+        Some(k @ ("cif-result" | "cif-error" | "cif-export-ready" | "cif-export-chunk")) => {
+            cif_browser::reply(app, k, message)
+        }
+        Some("cif-stale-view") => {
+            if let Some(load) = &mut app.progressive {
+                if load
+                    .in_flight
+                    .is_some_and(|r| number(message, "seq") == Some(r.sequence))
+                {
+                    load.in_flight = None;
+                    load.dirty = true;
+                }
+            }
+            Ok(())
+        }
         Some("cif-site") => {
-            if app
-                .progressive
-                .as_ref()
-                .is_some_and(|load| load.cif_summary.is_some())
-                && number(message, "row").is_some_and(|row| app.selected_id == Some(row))
+            if app.progressive.as_ref().is_some_and(|load| {
+                load.cif_summary.is_some()
+                    && load.cif_session.as_ref().is_none_or(|s| {
+                        s.display_ready && number(message, "cifRevision") == Some(s.revision)
+                    })
+            }) && number(message, "row").is_some_and(|row| app.selected_id == Some(row))
             {
                 if let Some(text) = Reflect::get(message, &"text".into())
                     .ok()
@@ -1618,6 +1682,9 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
             if let Ok(value) = Reflect::get(message, &"cifSummary".into()) {
                 if let Some(summary) = value.as_string() {
                     load.cif_summary = Some(summary);
+                    if app.cif_panel.is_some() {
+                        load.cif_session = cif_browser::Session::from_progress(message);
+                    }
                     // Display occupancy alternatives without inferring a single
                     // chemical-bond topology from coincident fractional sites.
                 }
@@ -1696,6 +1763,14 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 return Ok(());
             }
             load.in_flight = None;
+            if load
+                .cif_session
+                .as_ref()
+                .is_some_and(|s| number(message, "cifRevision") != Some(s.revision))
+            {
+                load.dirty = true;
+                return Ok(());
+            }
             if request.frame_epoch != load.frame_epoch
                 || request.scope != app.bond_feature.policy.scope(app.current_job)
             {
@@ -1780,6 +1855,18 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                     app.set_selection(app.selected);
                 } else {
                     app.sync_editor_selection(false);
+                }
+            }
+            if let Some(s) = &mut app.progressive.as_mut().expect("active import").cif_session {
+                if s.accept_snapshot() {
+                    if app.selected.is_some() {
+                        app.set_selection(app.selected);
+                    } else if app.selected_id.is_some() {
+                        app.details
+                            .set_text_content(Some("选中原子不在当前绘制范围。"));
+                    } else {
+                        app.details.set_text_content(Some("未选中原子"));
+                    }
                 }
             }
             app.sync_lattice();
@@ -1925,6 +2012,9 @@ fn start_cif(state: &State, request: Object, filename: String) -> Result<(), JsV
                 app.begin_replacement();
                 app.begin_import(filename.clone(), None);
                 app.set_status("正在 Worker 中分块读取和解析 CIF…");
+                if app.cif_panel.is_some() && number(&message, "cifEditProtocol") == Some(1) {
+                    let _ = set_field(&request, "cifEditProtocol", 1u32.into());
+                }
                 message_job.set(Some(app.current_job));
                 if worker.send(&request).is_err() {
                     app.fail_import("无法向 CIF Worker 发送文件。");
@@ -2393,6 +2483,7 @@ pub async fn start() -> Result<(), JsValue> {
             grid: None,
         }),
         lattice_panel: LatticePanel::new(&document)?,
+        cif_panel: cif_browser::Panel::new(&document).ok(),
         gpu,
         pick_frame: None,
         fps_hud,
@@ -2485,6 +2576,7 @@ pub async fn start() -> Result<(), JsValue> {
     })?;
     feature_browser::bind(&state, &document)?;
     lattice_browser::bind(&state, &document, demo_source_count)?;
+    cif_browser::bind(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_viewport_drop(&state, &canvas)?;
     bind_samples(&state, &document)?;

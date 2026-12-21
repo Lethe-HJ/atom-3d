@@ -1,0 +1,19 @@
+# atom-3d workbench
+
+The canvas is the instrument; the sidebar is an inspector. Use the existing
+neutral dark surfaces, tabular scientific numbers, compact labels, and clear
+focus rings in `rust-viewer/web/viewer.css`, the canonical runtime styling.
+Do not introduce extra fonts or raised visual chrome for individual extensions.
+
+- Keep viewing and scientific metadata first. Put structure-specific editing
+  next to the relevant metadata (cell actions in the lattice inspector).
+- Keep Å and degrees beside their numeric inputs. Use native semantic fields,
+  buttons and fieldsets, with compact three-column numeric groups.
+- Separate base-cell parameters from virtual repetition. Explicitly label
+  retained coordinate semantics and original symmetry provenance.
+- Show pending, invalid, and unavailable states inline in the owning panel.
+  Only confirm changes after their Worker reply; an old displayed frame is
+  not selectable during a geometry transition.
+- Original files are never rewritten. Export a named derived download after
+  preparation succeeds. Keep viewport input and inspection accessible while
+  preparing an export, and preserve edits on errors.

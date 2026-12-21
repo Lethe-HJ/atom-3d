@@ -1,8 +1,8 @@
 # CIF cell editor and supercell: Stage 2 acceptance
 
-This first pass tests the Rust domain model, not the browser editor. The
-Stage 1 CIF picker remains read-only until Worker, controls, and export are
-connected.
+This development branch includes the Rust domain model, structure Worker,
+and the browser lattice editor for imported CIF. Release v0.4.0 is the
+separate Stage 1 read-only candidate.
 
 - Change a tetragonal 4 × 4 × 6 Å base cell with explicit fourfold operations to
   8 × 4 × 6 Å. Keep Cartesian preserves all four expanded sites and keep
@@ -22,16 +22,19 @@ connected.
   reopen a skew-cell supercell with separate mixed compositions, zero occupancy,
   and preserved Cartesian coordinates. Explicit disorder assemblies/groups
   are rejected rather than dropped or given new correlations.
-- Still to test at the real browser entry: imported CIF controls and exact
-  picking across edits/resizes, safe export delivery and browser reopen,
-  long operations kept off the UI thread, a quartz and Sn/In fixture, and
-  cancel/failure leaving the input and existing output files untouched.
+- Browser smoke checks controls, retained exact mixed-site selection across
+  edits, virtual repeats, stale export invalidation, successful new-file
+  download/reopen and unchanged source and existing output sentinel. Current
+  coverage uses synthetic positives and public Sn/In import/export refusal.
+  A fresh real quartz export/reopen and Mac Metal smoke are separate checks.
 
 ## Structure Worker bridge
 
 `benchmarks/smoke_cif_worker.mjs DIST [4003024.cif]` drives the shipped
-Worker script and wasm-bindgen module through Node worker_threads. The
-unmodified browser still exposes read-only CIF import until controls are wired.
+Worker script and wasm-bindgen module through Node worker_threads.
+For the browser entry point, run `ATOM3D_TEST_DIST=DIST ATOM3D_CIF=1
+ATOM3D_CIF_EDIT=1 node benchmarks/smoke_chrome.mjs CHROME` on one line;
+provide the pinned file as `ATOM3D_CIF_SN_IN` for the real refusal check.
 
 - The original `cifProtocol: 1` probe keeps working. Gate editing on the
   extra `cifEditProtocol: 1` capability; send it also with the CIF open

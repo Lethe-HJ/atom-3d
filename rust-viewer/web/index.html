@@ -114,7 +114,7 @@
               <p id="lattice-pbc" class="fine"></p>
               <p id="lattice-fractional" class="fine" hidden></p>
               <label class="control-row"><input id="lattice-visible" type="checkbox" checked> 显示晶胞边框</label>
-              <fieldset class="lattice-repeats">
+              <fieldset class="lattice-repeats" id="lattice-demo-repeats">
                 <legend>复制内置 LiFePO₄ 晶胞</legend>
                 <div>
                   <label>a <input id="lattice-repeat-a" type="number" min="1" step="1" value="1"></label>
@@ -124,6 +124,38 @@
                 <button id="lattice-apply" type="button">生成超胞</button>
                 <p id="lattice-feedback" class="fine" role="status"></p>
               </fieldset>
+              <div id="cif-controls" hidden>
+                <fieldset class="lattice-repeats" id="cif-cell-form">
+                  <legend>CIF 基胞参数</legend>
+                  <div>
+                    <label>a (Å) <input id="cif-a" type="number" step="any"></label>
+                    <label>b (Å) <input id="cif-b" type="number" step="any"></label>
+                    <label>c (Å) <input id="cif-c" type="number" step="any"></label>
+                    <label>α (°) <input id="cif-alpha" type="number" step="any"></label>
+                    <label>β (°) <input id="cif-beta" type="number" step="any"></label>
+                    <label>γ (°) <input id="cif-gamma" type="number" step="any"></label>
+                  </div>
+                  <label class="control-row"><input id="cif-keep-cart" type="checkbox"> 保留笛卡尔坐标（默认保留分数坐标）</label>
+                  <button id="cif-apply" type="button">应用晶胞</button>
+                  <button id="cif-undo" type="button">撤销</button>
+                  <button id="cif-redo" type="button">重做</button>
+                </fieldset>
+                <fieldset class="lattice-repeats" id="cif-grid-form">
+                  <legend>虚拟超胞</legend>
+                  <div>
+                    <label>a <input id="cif-na" type="number" min="1" step="1"></label>
+                    <label>b <input id="cif-nb" type="number" min="1" step="1"></label>
+                    <label>c <input id="cif-nc" type="number" min="1" step="1"></label>
+                  </div>
+                  <button id="cif-repeat" type="button">生成超胞</button>
+                </fieldset>
+                <fieldset>
+                  <legend>导出派生 CIF</legend>
+                  <button id="cif-prepare" type="button">准备导出</button>
+                  <button id="cif-save" type="button" disabled>下载新文件</button>
+                </fieldset>
+                <p id="cif-status" class="fine" role="status"></p>
+              </div>
             </div>
           </details>
           <details class="inspector-card" id="display-panel" open>

@@ -7,7 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -283,7 +283,68 @@ try {
     assert.match(await js(summary), /mixed\.cif/);
     await atCenter();
     await poll(details+'.includes("同坐标占位") && '+details+'.includes("0.0672")');
-    console.log('CIF: picker, read-only lattice preview, source coordinates, coincident occupancy and rollback passed.');
+    if (process.env.ATOM3D_CIF_EDIT === '1') {
+      const byId = id => 'document.getElementById('+ JSON.stringify(id) + ')';
+      const button = id => js(byId(id)+'.click()');
+      const enabled = id => '!' + byId(id) + '.disabled && !' + byId(id) + '.closest("fieldset").disabled';
+      const status = t => byId('cif-status')+'.textContent.includes('+JSON.stringify(t)+')';
+      // The preceding broken-file attempt restored the mixed document.
+      await js(byId('lattice-panel')+'.open=true;window.confirm=()=>true;');
+      await poll('!'+byId('cif-controls')+'.hidden && '+enabled('cif-apply'));
+      const original = await readFile(mixed);
+      const sentinel=join(root,'existing-output.cif');
+      await writeFile(sentinel,'sentinel: must not change\n');
+      await js(byId('cif-a')+'.value="8";'+byId('cif-keep-cart')+'.checked=true;');
+      await button('cif-apply');
+      await poll(status('晶胞视图已更新')+' && '+enabled('cif-undo'));
+      assert.match(await js(summary),/派生 P 1/);
+      await poll(details+'.includes("0.0672")');
+      await button('cif-undo');
+      await poll(status('晶胞视图已更新')+' && '+enabled('cif-redo'));
+      assert.match(await js(summary),/恒等操作|应用 1 条/);
+      await button('cif-redo');
+      await poll(status('晶胞视图已更新')+' && '+enabled('cif-undo'));
+      await js(byId('cif-na')+'.value="2";'+byId('cif-nb')+'.value="2";');
+      await button('cif-repeat');
+      await poll(state('importDeclared')+' === "8" && '+enabled('cif-prepare'));
+      assert.match(await js(summary),/2×2×1 虚拟超胞/);
+      await button('cif-prepare');
+      await poll(enabled('cif-save')+' && '+status('可下载为新文件'));
+      // Changing the repeat grid must invalidate the previously ready Blob.
+      await js(byId('cif-na')+'.value="3";');
+      await button('cif-repeat');
+      await poll(state('importDeclared')+' === "12" && '+enabled('cif-prepare')+' && '+byId('cif-save')+'.disabled');
+      assert(!(await readdir(root)).some(x=>x.startsWith('atom-3d-derived-')));
+      await button('cif-prepare');
+      await poll(enabled('cif-save'));
+      await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+      await button('cif-save');
+      let saved;
+      for(let i=0;i<120 && !saved;i++) {
+        const name=(await readdir(root)).find(x=>/^atom-3d-derived-r.*\.cif$/.test(x));
+        if(name) saved=join(root,name);
+        else await new Promise(ok=>setTimeout(ok,50));
+      }
+      assert(saved,'derived CIF did not download');
+      const payload=await readFile(saved,'utf8');
+      assert.match(payload,/_space_group_IT_number 1/);
+      assert.deepEqual(await readFile(mixed),original);
+      assert.equal(await readFile(sentinel,"utf8"),"sentinel: must not change\n");
+      await choose(saved);
+      await poll(state('importDeclared')+' === "12" && '+enabled('cif-apply')+' && '+summary+'.includes("atom-3d-derived-")');
+      assert.match(await js(summary),/文件声明 P 1/);
+      if(process.env.ATOM3D_CIF_SN_IN) {
+        const real=resolve(process.env.ATOM3D_CIF_SN_IN);
+        const untouched=await readFile(real);
+        await choose(real);
+        await poll(state('importDeclared')+' === "6" && '+enabled('cif-prepare'));
+        await button('cif-prepare');
+        await poll(status('包含无序组')+' && '+byId('cif-save')+'.disabled');
+        assert.deepEqual(await readFile(real),untouched);
+      }
+      console.log('CIF editor: apply/undo/redo, retained selection, virtual repeats, stale save invalidation, new-file download/reopen, and disorder refusal passed.');
+    }
+    console.log('CIF: picker, lattice preview, source coordinates, coincident occupancy and rollback passed.');
     await js('document.querySelector("#demo").click()');
     await poll(summary+'.includes("LiFePO")');
   }
