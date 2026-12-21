@@ -68,6 +68,10 @@ impl<'a> CifReplicas<'a> {
         self.rows
     }
 
+    pub(crate) fn has_declared_bond_geometry(&self) -> bool {
+        self.source.has_declared_bond_geometry
+    }
+
     pub fn can_reopen_by_row_count(&self) -> bool {
         // The export layer must also check the 32 MiB byte cap.
         self.rows <= MAX_SITES as u64

@@ -7,6 +7,7 @@ use web_sys::HtmlCanvasElement;
 
 use crate::{
     atom_upload::AtomUpload,
+    display_style::{display_radius_byte, SphereRadii},
     render_mesh::{MeshGeometry, MeshHandle, MeshSlot},
     structure::Structure,
     view::{DisplayModel, View},
@@ -322,7 +323,7 @@ impl Gpu {
                             let [r, g, b] = element.rgb();
                             Instance {
                                 point: point.to_array(),
-                                color: [r, g, b, 255],
+                                color: [r, g, b, display_radius_byte(*element)],
                             }
                         }),
                 );
@@ -506,8 +507,10 @@ impl Gpu {
         &mut self,
         view: &View,
         selected: Option<usize>,
-        radius: f32,
+        radii: SphereRadii,
         bond_radius: f32,
+        monochrome: bool,
+        show_bonds: bool,
         show_cell: bool,
     ) -> Result<bool, String> {
         if self.is_lost() {
@@ -534,8 +537,13 @@ impl Gpu {
             bytemuck::bytes_of(&Camera {
                 view: view.to_cols_array_2d(),
                 projection: projection.to_cols_array_2d(),
-                params: [radius, opacity, bond_radius, 0.0],
-                selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
+                params: [radii.ball, opacity, bond_radius, radii.per_angstrom],
+                selection: [
+                    selected.map(|i| i as u32).unwrap_or(u32::MAX),
+                    u32::from(monochrome),
+                    0,
+                    0,
+                ],
             }),
         );
         let color = frame
@@ -569,7 +577,8 @@ impl Gpu {
             mode,
             self.atom_count > 0 && self.atom_vertices.is_some(),
             cell_vertices.is_some(),
-            self.bond_count > 0
+            show_bonds
+                && self.bond_count > 0
                 && self.indexed_bond_vertices.is_some()
                 && self.atom_storage.is_some(),
             mesh_visible,
@@ -620,7 +629,7 @@ impl Gpu {
                 pass.set_vertex_buffer(0, lines.slice(..));
                 pass.draw(0..self.cell_count, 0..1);
             }
-            if self.bond_count != 0 {
+            if show_bonds && self.bond_count != 0 {
                 if let (Some(edges), Some(positions)) =
                     (&self.indexed_bond_vertices, &self.atom_storage)
                 {

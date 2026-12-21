@@ -423,6 +423,8 @@ pub(super) fn reply(app: &mut App, kind: &str, msg: &JsValue) -> Result<(), Stri
                 .unwrap_or_else(|| "CIF 操作未完成。".into());
             s.status = if message.contains("disorder") {
                 "此结构包含无序组，暂不支持导出为派生 CIF。".into()
+            } else if message.contains("file-declared bond geometry") {
+                "此文件含有声明的键。派生 CIF 目前无法保留这些键，已停止导出。".into()
             } else {
                 message
             };

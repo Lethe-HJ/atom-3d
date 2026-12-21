@@ -1,3 +1,4 @@
+use crate::display_style::{AtomStyle, SphereRadii, MAX_RADIUS_ANGSTROM};
 use glam::{DVec3, Vec2};
 use js_sys::{Float64Array, Object, Reflect, Uint32Array, Uint8Array};
 use std::{
@@ -65,6 +66,7 @@ impl Frame {
 
     fn display(self, structure: &Structure, origin: DVec3) -> DisplayModel {
         DisplayModel {
+            units_per_angstrom: self.scale,
             points: structure
                 .positions()
                 .iter()
@@ -417,6 +419,8 @@ struct App {
     progressive_view: bool,
     radius: f32,
     atom_scale: f32,
+    atom_style: AtomStyle,
+    monochrome: bool,
     progressive: Option<Progressive>,
     backup: Option<Backup>,
     gestures: CanvasGestures,
@@ -1099,12 +1103,26 @@ impl App {
         }
     }
 
-    fn displayed_radius(&self) -> f32 {
-        self.radius * self.atom_scale
+    fn displayed_radii(&self) -> SphereRadii {
+        SphereRadii {
+            ball: self.radius * self.atom_scale,
+            per_angstrom: if self.atom_style == AtomStyle::SpaceFill {
+                self.display.units_per_angstrom as f32 * self.atom_scale
+            } else {
+                0.
+            },
+        }
+    }
+
+    fn invalidate_style_picking(&mut self) {
+        self.cancel_atom_move();
+        self.pick_frame = None;
+        #[cfg(feature = "charge-density")]
+        self.density.invalidate_pick();
     }
 
     fn request_preview(&mut self, aspect: f32) -> Result<(), JsValue> {
-        let visual_radius = self.displayed_radius();
+        let ball_radius = self.radius * self.atom_scale;
         let bond_mode = self.resolved_bond_mode();
         let scope = self.bond_feature.policy.scope(self.current_job);
         let (Some(load), Some(import)) = (&mut self.progressive, &self.import) else {
@@ -1116,6 +1134,10 @@ impl App {
         if !load.dirty || load.in_flight.is_some() {
             return Ok(());
         }
+        // Request the union of both styles' visible extents. Style and
+        // palette changes can then redraw without changing snapshot slots.
+        let visual_radius =
+            ball_radius.max(frame.scale as f32 * self.atom_scale * MAX_RADIUS_ANGSTROM);
         let (w, h) = self.view.extents(aspect);
         let [x, y, z, qw] = self.view.rotation().to_array();
         let cull_center = frame.center + self.view.target_offset() / frame.scale;
@@ -1183,12 +1205,14 @@ impl App {
             self.canvas.set_height(height);
         }
         self.gpu.resize(width, height);
-        let visual_radius = self.displayed_radius();
+        let visual_radii = self.displayed_radii();
         match self.gpu.draw(
             &self.view,
             self.selected,
-            visual_radius,
+            visual_radii,
             self.radius,
+            self.monochrome,
+            self.atom_style == AtomStyle::BallAndStick,
             self.lattice_panel.show_cell(),
         ) {
             Ok(true) => {
@@ -1202,7 +1226,7 @@ impl App {
                         self.pick_stamp(),
                         &self.view,
                         [width, height],
-                        visual_radius,
+                        visual_radii,
                     )
                 });
                 #[cfg(feature = "charge-density")]
@@ -2558,6 +2582,8 @@ pub async fn start() -> Result<(), JsValue> {
         progressive_view: false,
         radius: ATOM_RADIUS,
         atom_scale: 1.0,
+        atom_style: AtomStyle::default(),
+        monochrome: false,
         progressive: None,
         backup: None,
         gestures: CanvasGestures::default(),
@@ -2661,6 +2687,37 @@ pub async fn start() -> Result<(), JsValue> {
             let label = format!("{percent:.0}%");
             let _ = slider.set_attribute("aria-valuetext", &label);
             readout.set_text_content(Some(&label));
+            drop(app);
+            schedule(&s);
+        })?;
+    }
+    for id in ["atom-style", "atom-palette"] {
+        let field: Element = required(&document, id)?;
+        field.remove_attribute("disabled")?;
+        let select = field.clone();
+        let s = state.clone();
+        let note: Element = required(&document, "atom-style-note")?;
+        listen(&field, "change", move |_: Event| {
+            let Ok(value) = Reflect::get(&select, &"value".into()) else {
+                return;
+            };
+            let mut app = s.borrow_mut();
+            if id == "atom-style" {
+                let filled = value.as_string().as_deref() == Some("space-fill");
+                app.atom_style = if filled {
+                    AtomStyle::SpaceFill
+                } else {
+                    AtomStyle::BallAndStick
+                };
+                app.invalidate_style_picking();
+                if filled {
+                    let _ = note.remove_attribute("hidden");
+                } else {
+                    let _ = note.set_attribute("hidden", "");
+                }
+            } else {
+                app.monochrome = value.as_string().as_deref() == Some("mono");
+            }
             drop(app);
             schedule(&s);
         })?;

@@ -14,6 +14,8 @@ pub mod density_mesh;
     feature = "charge-density"
 ))]
 mod density_wire;
+#[cfg(any(all(target_arch = "wasm32", feature = "wasm-ui"), test))]
+mod display_style;
 #[cfg(any(all(target_arch = "wasm32", feature = "wasm-structure"), test))]
 mod editor;
 pub mod extxyz;

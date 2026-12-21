@@ -22,6 +22,11 @@ pub(crate) struct P1Plan {
 }
 impl<'a> P1Export<'a> {
     pub fn prepare(replicas: CifReplicas<'a>) -> Result<Self, Error> {
+        if replicas.has_declared_bond_geometry() {
+            return Err(fail(
+                "derived CIF cannot preserve file-declared bond geometry",
+            ));
+        }
         if !replicas.can_reopen_by_row_count() {
             return Err(fail("derived CIF exceeds the 100,000-row reopen limit"));
         }
@@ -188,6 +193,20 @@ mod tests {
         }
         assert!(exporter.chunk(1).is_err());
         assert!(exporter.chunk(2 * P1_EXPORT_ROWS).is_err());
+    }
+
+    #[test]
+    fn refuses_to_drop_file_bonds_even_on_a_derived_repeat() {
+        let raw = include_str!("../../tests/fixtures/cif-shifted-inversion.cif");
+        let tagged = format!("{raw}\nloop_\n_geom_bond_atom_site_label_1\n_geom_bond_atom_site_label_2\n_geom_bond_site_symmetry_2\nC1 C1 1_455\n");
+        let source = parse(tagged.as_bytes());
+        let denied = P1Export::prepare(CifReplicas::new(&source, None, [2, 1, 1], 100).unwrap());
+        assert_eq!(
+            denied.err().unwrap().reason,
+            "derived CIF cannot preserve file-declared bond geometry"
+        );
+        let clean = parse(raw.as_bytes());
+        assert!(P1Export::prepare(CifReplicas::new(&clean, None, [2, 1, 1], 100).unwrap()).is_ok());
     }
 
     #[test]

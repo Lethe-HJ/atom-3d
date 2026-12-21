@@ -94,3 +94,32 @@ indexed contact at x=19.2→20.8 Å, then parameter edit/undo removes/restores
 it. A file with declared CIF bonds declines inference rather than inventing
 a replacement. Run the feature registry regression with real Si CHGCAR
 for explicit SDF, density, unsupported CIF/rollback, and molecular inference.
+
+## Ball-and-stick and space filling
+
+The original ball radius and stick-width behavior remain the default.
+Space filling uses neutral-atom display radii (Bondi references tabulated
+in [Mantina et al., Table 9](https://doi.org/10.1021/jp8111556)) for H, C,
+N, O, F, P, S, Cl, Br and I. Other elements have a disclosed constant
+1.80 Å fallback. These are visualization values, not ionic radii, radii
+in the chemistry engine, or edited site values. The 50–200% multiplier
+continues to affect displayed spheres only. Element colors and a neutral
+monochrome palette both preserve geometry and the selected-atom outline.
+
+The 16-byte atom record uses the redundant opaque alpha byte for its
+reference radius; the fragment output remains opaque. The submitted
+radius function is shared with CPU atom/drag/density hit testing. A fixed
+camera snapshot reserves the union of the two styles' visibility extents;
+camera/zoom operations may still request a different LOD. Sticks disappear
+in space filling but their edge buffer/orders and visibility choice stay
+intact. Changing style or palette alone makes no atom or edge writes and
+no new Worker view request. The browser smoke `ATOM3D_DISPLAY_STYLES=1`
+asserts these invariants and carbon/oxygen hits at a 1.60 Å offset, and
+`ATOM3D_STYLE_PIXELS=1` also samples the rendered native canvas. The
+density smoke tests style-switch stale replies and clipping of the same
+surface ray against the new sphere size.
+
+CIF derived P1 preflight refuses files with declared bond geometry instead
+of silently dropping an unsupported category during relabeling. The
+periodic-contact smoke verifies no prepared download for that case and
+actual download/reopen for a no-category control.

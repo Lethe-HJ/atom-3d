@@ -12,6 +12,7 @@ struct Sprite {
     @location(1) center: vec3<f32>,
     @location(2) color: vec3<f32>,
     @location(3) @interpolate(flat) selected: u32,
+    @location(4) @interpolate(flat) radius: f32,
 };
 
 @vertex fn atoms_vs(
@@ -27,8 +28,12 @@ struct Sprite {
     var out: Sprite;
     out.plane = corners[vertex];
     out.center = (camera.view * vec4(point, 1.0)).xyz;
-    out.clip = camera.projection * vec4(out.center + vec3(out.plane * camera.params.x, 0.0), 1.0);
-    out.color = color.rgb;
+    out.radius = camera.params.x;
+    if camera.params.w > 0.0 {
+        out.radius = round(color.a * 255.0) * 0.01 * camera.params.w;
+    }
+    out.clip = camera.projection * vec4(out.center + vec3(out.plane * out.radius, 0.0), 1.0);
+    out.color = select(color.rgb, vec3(0.70, 0.78, 0.84), camera.selection.y == 1u);
     out.selected = select(0u, 1u, index == camera.selection.x);
     return out;
 }
@@ -44,7 +49,7 @@ struct SpherePixel {
     let normal = vec3(sprite.plane, sqrt(max(0.0, 1.0-r2)));
     let light = normalize(vec3(-0.6, 0.9, 1.6));
     let shade = 0.37 + 0.63 * max(0.0, dot(normal, light));
-    let point = sprite.center + normal * camera.params.x;
+    let point = sprite.center + normal * sprite.radius;
     let depth = camera.projection * vec4(point, 1.0);
     var color = sprite.color * shade;
     if sprite.selected == 1u && r2 > 0.70 {

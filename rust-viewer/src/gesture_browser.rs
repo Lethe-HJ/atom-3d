@@ -76,7 +76,7 @@ impl App {
         let stamp = self.pick_stamp();
         let size = [self.canvas.width(), self.canvas.height()];
         if self.surface_size(rect) != Some(size)
-            || !screen.matches(stamp, &self.view, size, self.displayed_radius())
+            || !screen.matches(stamp, &self.view, size, self.displayed_radii())
         {
             return None;
         }
@@ -85,6 +85,7 @@ impl App {
             size,
             ndc(rect, at)?,
             &self.display.points,
+            self.structure.elements(),
             self.atom_identities(),
         ) else {
             return None;
@@ -108,7 +109,7 @@ impl App {
             && self.surface_size(rect).is_some_and(|size| {
                 target
                     .screen
-                    .matches(self.pick_stamp(), &self.view, size, self.displayed_radius())
+                    .matches(self.pick_stamp(), &self.view, size, self.displayed_radii())
             })
             && target
                 .hit
@@ -293,6 +294,7 @@ impl App {
             [self.canvas.width(), self.canvas.height()],
             ndc,
             &self.display.points,
+            self.structure.elements(),
             identities,
         ) {
             PickOutcome::Stale => {}

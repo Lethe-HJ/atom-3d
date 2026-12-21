@@ -27,3 +27,7 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
   contacts. Label them as inferred contacts without bond order, separate
   from file-supplied molecular bonds and molecular inference preferences.
   Stability of the atom/selection view takes precedence over a contact result.
+- Display presets reuse the same canvas and compact inspector controls. Space
+  filling uses a neutral-element reference radius and a disclosed fallback,
+  hides sticks without clearing them, and does not affect source chemistry.
+  Colour choice never changes coordinates, selection or radii.

@@ -1,3 +1,4 @@
+import {displayStyleProbe,verifyDisplayStyles} from './smoke_display_styles.mjs';
 // Isolated Chrome/WebGPU smoke with real file picker input via DevTools.
 // Usage: node benchmarks/smoke_chrome.mjs /path/to/chrome-headless-shell [10M.xyz]
 // ATOM3D_LATTICE=1 adds crystal inspection, hide/show and anisotropic supercell checks.
@@ -253,6 +254,8 @@ try {
       };
     })()`});
   }
+  const styleTest=process.env.ATOM3D_DISPLAY_STYLES==='1';
+  if(styleTest) await send('Page.addScriptToEvaluateOnNewDocument',{source:displayStyleProbe});
   await send('Page.navigate', { url });
   await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
   if (probeSource) await js(probeSource);
@@ -292,6 +295,7 @@ try {
     await change(100);
     console.log('Atom display size: rendered uniform and offset picking agree; bonds and source coordinates unchanged.');
   }
+  if(styleTest) await verifyDisplayStyles({js,poll,send,choose,metrics,state,canvas,root,dist});
   if (process.env.ATOM3D_CIF === '1') {
     const fixtures = fileURLToPath(new URL('../tests/fixtures/', import.meta.url));
     const summary = 'document.querySelector("#structure").textContent';
@@ -2141,6 +2145,28 @@ try {
     await choose(blocked);
     await poll(state('importDrawn')+' === "2" && '+state('bondSource')+' === "cif-unsupported" && '+show+'.disabled');
     assert.equal((await metrics()).bondCount,undefined);
+    await poll('!'+el('cif-prepare')+'.disabled');
+    await js(el('cif-prepare')+'.click()');
+    await poll(el('cif-status')+'.textContent.includes("无法保留这些键") && '+el('cif-save')+'.disabled');
+    assert(!(await readdir(root)).some(x=>x.startsWith('atom-3d-derived-')));
+    const supplied=await readFile(blocked,'utf8');
+    assert.match(supplied, /_geom_bond_atom_site_label_1/);
+    await choose(fixture);
+    await poll(state('bondSource')+' === "cif-contacts" && !'+el('cif-prepare')+'.disabled');
+    await js(el('cif-prepare')+'.click()');
+    await poll('!'+el('cif-save')+'.disabled');
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+    await js(el('cif-save')+'.click()');
+    let saved;
+    for(let i=0;i<120&&!saved;i++) {
+      const name=(await readdir(root)).find(x=>/^atom-3d-derived-r.*\.cif$/.test(x));
+      if(name)saved=join(root,name);else await sleep(50);
+    }
+    assert.ok(saved,'no-category derived CIF did not download');
+    await choose(saved);
+    await poll(state('bondSource')+' === "cif-contacts" && '+el('structure')+'.textContent.includes("atom-3d-derived-")');
+    assert.equal(await readFile(blocked,'utf8'),supplied);
+    assert.equal(await readFile(fixture,'utf8'),cif);
     console.log('CIF contacts: no wrapped chord in one cell; indexed edge 19.2→20.8 Å in two; cell edit/undo, file immutability and explicit-topology refusal passed.');
   }
 
@@ -2263,6 +2289,19 @@ try {
     await change('atom-size',100);
     await js(mode+'.click()');
     await draw();
+    const preStyle=await defer(rim);
+    await change('atom-style','space-fill');
+    await replay(preStyle);
+    assert.equal(await js(result),'','style change accepted stale density hit');
+    await draw();
+    const fillBlocked=await defer(rim);
+    await replay(fillBlocked);
+    assert.match(await js(result),/未点中/,'space-fill sphere must cap the surface ray');
+    await change('atom-style','ball-stick');
+    await draw();
+    const ballVisible=await defer(rim);
+    await replay(ballVisible);
+    assert.match(await js(result),/等值 1\.500000.*分数坐标/,'ordinary ball should reveal the same rim surface');
     const miss = await defer([(await rect())[0]+7,(await rect())[1]+10]);
     await replay(miss);
     assert.match(await js(result),/未点中/);

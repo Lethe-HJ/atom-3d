@@ -23,6 +23,7 @@ const EDGES: [(usize, usize); 12] = [
 pub struct DisplayModel {
     pub points: Vec<Vec3>,
     pub cell_lines: Vec<Vec3>,
+    pub units_per_angstrom: f64,
 }
 
 pub(crate) fn cell_corners([a, b, c]: [DVec3; 3]) -> [DVec3; 8] {
@@ -48,6 +49,7 @@ impl DisplayModel {
             return Self {
                 points: Vec::new(),
                 cell_lines: Vec::new(),
+                units_per_angstrom: 1.,
             };
         };
         let (min, max) = all.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
@@ -58,7 +60,11 @@ impl DisplayModel {
         let cell_lines = corners
             .map(|c| cell_lines(c, normalize))
             .unwrap_or_default();
-        Self { points, cell_lines }
+        Self {
+            points,
+            cell_lines,
+            units_per_angstrom: inv_radius,
+        }
     }
 }
 
@@ -139,6 +145,16 @@ impl View {
         ndc: Vec2,
         radius: f32,
     ) -> Option<usize> {
+        self.pick_with_radii(points, aspect, ndc, |_| radius)
+    }
+
+    pub(crate) fn pick_with_radii(
+        &self,
+        points: &[Vec3],
+        aspect: f32,
+        ndc: Vec2,
+        radius_at: impl Fn(usize) -> f32,
+    ) -> Option<usize> {
         let (view, proj) = self.matrices(aspect);
         let target = Vec2::new(ndc.x / proj.x_axis.x, ndc.y / proj.y_axis.y);
         let mut front = f32::NEG_INFINITY;
@@ -149,6 +165,7 @@ impl View {
                 continue;
             }
             let d2 = (target - mid.truncate()).length_squared();
+            let radius = radius_at(idx);
             if d2 <= radius * radius {
                 let depth = mid.z + (radius * radius - d2).sqrt();
                 if depth >= front {

@@ -1,13 +1,15 @@
 //! Picking uses the last successfully submitted camera and the same immutable
 //! slot mapping that produced that frame. Slots are not scientific identities.
+use crate::{
+    display_style::SphereRadii,
+    periodic::{ReplicaGrid, ReplicaId},
+    structure::Element,
+    view::View,
+};
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::{
     gesture::MovePlane,
     view::{FAR, NEAR},
-};
-use crate::{
-    periodic::{ReplicaGrid, ReplicaId},
-    view::View,
 };
 #[cfg(any(target_arch = "wasm32", test))]
 use glam::{DVec2, DVec3};
@@ -90,16 +92,21 @@ pub(crate) struct SubmittedPickFrame {
     stamp: SceneStamp,
     view: View,
     size: [u32; 2],
-    radius: f32,
+    radius: SphereRadii,
 }
 
 impl SubmittedPickFrame {
-    pub(crate) fn new(stamp: SceneStamp, view: &View, size: [u32; 2], radius: f32) -> Self {
+    pub(crate) fn new(
+        stamp: SceneStamp,
+        view: &View,
+        size: [u32; 2],
+        radius: impl Into<SphereRadii>,
+    ) -> Self {
         Self {
             stamp,
             view: view.clone(),
             size,
-            radius,
+            radius: radius.into(),
         }
     }
 
@@ -109,13 +116,13 @@ impl SubmittedPickFrame {
         stamp: SceneStamp,
         view: &View,
         size: [u32; 2],
-        radius: f32,
+        radius: impl Into<SphereRadii>,
     ) -> bool {
         self.stamp == stamp
             && &self.view == view
             && self.size == size
             && !size.contains(&0)
-            && self.radius == radius
+            && self.radius == radius.into()
     }
 
     /// Invert the actual submitted orthographic scale and view rotation.
@@ -151,7 +158,12 @@ impl SubmittedPickFrame {
     /// The shader rasterizes the billboard at its center Z, then writes the
     /// front sphere depth. Guides are not scientific pick targets.
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(crate) fn surface_ray(&self, ndc: Vec2, points: &[Vec3]) -> Option<[f64; 8]> {
+    pub(crate) fn surface_ray(
+        &self,
+        ndc: Vec2,
+        points: &[Vec3],
+        elements: &[Element],
+    ) -> Option<[f64; 8]> {
         if !ndc.is_finite() || ndc.abs().max_element() > 1. || self.size.contains(&0) {
             return None;
         }
@@ -160,8 +172,9 @@ impl SubmittedPickFrame {
             .matrices(self.size[0] as f32 / self.size[1] as f32);
         let target = Vec2::new(ndc.x / proj.x_axis.x, ndc.y / proj.y_axis.y);
         let mut front = -FAR;
-        let r2 = self.radius * self.radius;
-        for &point in points {
+        for (i, &point) in points.iter().enumerate() {
+            let r = self.radius.get(elements.get(i).copied());
+            let r2 = r * r;
             let mid = view.transform_point3(point);
             let d2 = (target - mid.truncate()).length_squared();
             if (-FAR..=-NEAR).contains(&mid.z) && d2 <= r2 {
@@ -184,16 +197,16 @@ impl SubmittedPickFrame {
         size: [u32; 2],
         ndc: Vec2,
         drawn_points: &[Vec3],
+        elements: &[Element],
         identities: AtomIdentities<'_>,
     ) -> PickOutcome {
         if current != self.stamp || size != self.size || size.contains(&0) || !ndc.is_finite() {
             return PickOutcome::Stale;
         }
         let aspect = size[0] as f32 / size[1] as f32;
-        let Some(slot) = self
-            .view
-            .pick_with_radius(drawn_points, aspect, ndc, self.radius)
-        else {
+        let Some(slot) = self.view.pick_with_radii(drawn_points, aspect, ndc, |i| {
+            self.radius.get(elements.get(i).copied())
+        }) else {
             return PickOutcome::Miss;
         };
         let Some(identity) = identities.at(slot) else {
@@ -236,7 +249,8 @@ mod tests {
             ..ids(Some(&[99, 7]))
         };
         let points = [Vec3::X, Vec3::ZERO];
-        let PickOutcome::Atom(hit) = frame.atom_at(before, size, Vec2::ZERO, &points, identities)
+        let PickOutcome::Atom(hit) =
+            frame.atom_at(before, size, Vec2::ZERO, &points, &[], identities)
         else {
             panic!("visible atom");
         };
@@ -250,9 +264,14 @@ mod tests {
         };
         assert_eq!(hit.resolve(before, new_ids), None);
         let frame = SubmittedPickFrame::new(updated, &view, size, 0.04);
-        let PickOutcome::Atom(next) =
-            frame.atom_at(updated, size, Vec2::ZERO, &[Vec3::ZERO, Vec3::X], new_ids)
-        else {
+        let PickOutcome::Atom(next) = frame.atom_at(
+            updated,
+            size,
+            Vec2::ZERO,
+            &[Vec3::ZERO, Vec3::X],
+            &[],
+            new_ids,
+        ) else {
             panic!("same atom, new display slot");
         };
         assert_eq!(next.slot, 0);
@@ -266,20 +285,27 @@ mod tests {
         let frame = SubmittedPickFrame::new(current, &View::default(), size, 0.04);
         for invalid in [stamp(2, 9), stamp(1, 10)] {
             assert_eq!(
-                frame.atom_at(invalid, size, Vec2::ZERO, &[], ids(None)),
+                frame.atom_at(invalid, size, Vec2::ZERO, &[], &[], ids(None)),
                 PickOutcome::Stale
             );
         }
         assert_eq!(
-            frame.atom_at(current, [80, 100], Vec2::ZERO, &[], ids(None)),
+            frame.atom_at(current, [80, 100], Vec2::ZERO, &[], &[], ids(None)),
             PickOutcome::Stale
         );
         assert_eq!(
-            frame.atom_at(current, size, Vec2::ZERO, &[], ids(None)),
+            frame.atom_at(current, size, Vec2::ZERO, &[], &[], ids(None)),
             PickOutcome::Miss
         );
         assert_eq!(
-            frame.atom_at(current, size, Vec2::ZERO, &[Vec3::ZERO], ids(Some(&[]))),
+            frame.atom_at(
+                current,
+                size,
+                Vec2::ZERO,
+                &[Vec3::ZERO],
+                &[],
+                ids(Some(&[]))
+            ),
             PickOutcome::Stale
         );
     }
@@ -293,13 +319,44 @@ mod tests {
         view.pan_pixels(25., 0., 100., 100.);
         let pending = SubmittedPickFrame::new(current, &view, size, 0.04);
         assert!(matches!(
-            submitted.atom_at(current, size, Vec2::ZERO, &[Vec3::ZERO], ids(None)),
+            submitted.atom_at(current, size, Vec2::ZERO, &[Vec3::ZERO], &[], ids(None)),
             PickOutcome::Atom(_)
         ));
         assert_eq!(
-            pending.atom_at(current, size, Vec2::ZERO, &[Vec3::ZERO], ids(None)),
+            pending.atom_at(current, size, Vec2::ZERO, &[Vec3::ZERO], &[], ids(None)),
             PickOutcome::Miss
         );
+    }
+
+    #[test]
+    fn space_fill_distinguishes_bondi_carbon_and_oxygen_for_both_pick_paths() {
+        let current = stamp(4, 2);
+        let mut view = View::default();
+        view.yaw = 0.;
+        view.pitch = 0.;
+        let size = [800, 800];
+        let radii = SphereRadii {
+            ball: 0.04,
+            per_angstrom: 0.25,
+        };
+        let frame = SubmittedPickFrame::new(current, &view, size, radii);
+        let points = [Vec3::X * -0.60, Vec3::X * 0.60];
+        let elements = [Element::parse("C").unwrap(), Element::parse("O").unwrap()];
+        let (_, proj) = view.matrices(1.);
+        let ray_for = |i: usize| Vec2::new(points[i].x * proj.x_axis.x, 0.4 * proj.y_axis.y);
+        assert!(matches!(
+            frame.atom_at(current, size, ray_for(0), &points, &elements, ids(None)),
+            PickOutcome::Atom(AtomHit { slot: 0, .. })
+        ));
+        assert_eq!(
+            frame.atom_at(current, size, ray_for(1), &points, &elements, ids(None)),
+            PickOutcome::Miss
+        );
+        let carbon_stop = frame.surface_ray(ray_for(0), &points, &elements).unwrap()[7];
+        let oxygen_stop = frame.surface_ray(ray_for(1), &points, &elements).unwrap()[7];
+        assert!((carbon_stop - (3.99 - 0.5744562647 * 0.25)).abs() < 1e-6);
+        assert!((oxygen_stop - 9.99).abs() < 1e-6);
+        assert!(!frame.matches(current, &view, size, radii.ball));
     }
 
     #[test]
@@ -314,13 +371,19 @@ mod tests {
         let (v, p) = view.matrices(1920. / 1080.);
         let ndc = (p * v).project_point3(Vec3::ZERO).truncate();
         let [x, y, z, dx, dy, dz, _, far] = f
-            .surface_ray(ndc, &[Vec3::new(0., 0., -0.5), Vec3::new(0., 0., 0.25)])
+            .surface_ray(
+                ndc,
+                &[Vec3::new(0., 0., -0.5), Vec3::new(0., 0., 0.25)],
+                &[],
+            )
             .unwrap();
         assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
         assert_eq!([dx, dy, dz], [0., 0., -1.]);
         assert!((z - far - 0.35).abs() < 1e-6);
-        assert!((f.surface_ray(ndc, &[]).unwrap()[7] - 9.99).abs() < 1e-6);
-        assert!(f.surface_ray(ndc, &[Vec3::new(0., 0., 3.95)]).is_none());
+        assert!((f.surface_ray(ndc, &[], &[]).unwrap()[7] - 9.99).abs() < 1e-6);
+        assert!(f
+            .surface_ray(ndc, &[Vec3::new(0., 0., 3.95)], &[])
+            .is_none());
         assert!(f.matches(current, &view, size, 0.1));
         view.rotate(4., 0.);
         assert!(!f.matches(current, &view, size, 0.1));

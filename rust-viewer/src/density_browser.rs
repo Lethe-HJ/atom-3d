@@ -128,7 +128,7 @@ impl DensityPanel {
                 app.pick_stamp(),
                 &app.view,
                 size,
-                app.displayed_radius(),
+                app.displayed_radii(),
             )
         {
             Some((shown, ready))
@@ -147,11 +147,9 @@ impl DensityPanel {
             app.density.pick_message("当前没有可点选的等值面。");
             return true;
         };
-        let Some(ray) = app
-            .pick_frame
-            .as_ref()
-            .and_then(|frame| frame.surface_ray(ndc, &app.display.points))
-        else {
+        let Some(ray) = app.pick_frame.as_ref().and_then(|frame| {
+            frame.surface_ray(ndc, &app.display.points, app.structure.elements())
+        }) else {
             app.density.pick_message("未点中可见等值面。");
             return true;
         };
@@ -354,7 +352,7 @@ fn pick_reply(app: &mut App, owner: MeshOwner, packet: &JsValue, kind: &str) {
             app.pick_stamp(),
             &app.view,
             [app.canvas.width(), app.canvas.height()],
-            app.displayed_radius(),
+            app.displayed_radii(),
         )
     {
         return;
