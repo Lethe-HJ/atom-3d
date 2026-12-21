@@ -25,7 +25,11 @@ mod image_export;
     test,
     all(
         target_arch = "wasm32",
-        any(feature = "wasm-image", feature = "png-capture-probe")
+        any(
+            feature = "wasm-image",
+            feature = "png-capture-probe",
+            feature = "png-ui"
+        )
     )
 ))]
 mod image_layout;

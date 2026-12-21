@@ -39,3 +39,6 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
   from downloading. Label the two cell choices, reuse the lattice tolerance
   and cancel control, and show site-count and volume changes before the user
   downloads. Expire any prepared copy when its source revision changes.
+- Image export belongs beside the view tools. Keep the existing popover,
+  explicit preparation and separate download. Preserve the view and the
+  same scientific layers, and show captured dimensions before saving.

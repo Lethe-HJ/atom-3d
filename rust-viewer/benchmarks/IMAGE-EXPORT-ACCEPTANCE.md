@@ -60,3 +60,31 @@ the original canvas dimensions, transparent background and unchanged
 opaque foreground across clear colors. This does not prove compatibility
 while the normal surface presents. Repeat on native Chrome/Metal using
 `ATOM3D_NATIVE_CHROME=1 ATOM3D_GPU_CAPTURE=1` (no detached flag).
+
+## Export controls preview
+
+`ATOM3D_IMAGE_UI=1 ./build.sh` adds the **导出 PNG** control beside the view
+tools. The default build still omits it until the expanded UI is accepted
+within the startup-size budget and the native presenting path is verified.
+The initial page does not fetch the panel module, encoder Worker, or encoder
+WASM. **准备 PNG** captures the next submitted view at 1×/2× with the chosen
+background, then offers a separate **下载 PNG** action. Logical cancellation
+discards late results and does not claim to undo submitted GPU work.
+
+The live frame is submitted first. Export validates and submits separately
+before subsequent scene writes and checks both export-local scopes before
+mapping. This avoids offering a zero-initialized image when an export-only
+copy was rejected. A clean scope and successful mapping are required; an
+export-only failure does not update the ordinary viewer status.
+`ATOM3D_GPU_PNG_UI=1` runs the actual browser download, rejection, cancel
+and retry. Use a preview build with `--features png-capture-probe` to enable
+deliberate validation failure injection; use its detached flag only on
+headless environments whose presenting WebGPU path has lost the device.
+
+The pinned build-only gzip optimizer compresses the unchanged preview
+WASM from 223,975 to 212,995 bytes in the probe build. The helper checks
+byte-for-byte equality after inflation, and the build enforces the
+220,000-byte gzip limit. No Rust runtime optimization profile is changed
+for this saving. `ATOM3D_PRECOMPRESSED_UI=1` verifies the browser receives
+the precompressed WASM (serve with application/wasm + Content-Encoding gzip);
+`ATOM3D_PNG_UI_NARROW=1` exercises the 390 px popover.

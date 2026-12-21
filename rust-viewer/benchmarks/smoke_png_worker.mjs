@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,10 +33,11 @@ try {
   socket=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
   await once(socket,'open');
   const pending=new Map();let id=0;
-  const requests=[];
+  const requests=[], responses=[];
   socket.onmessage=({data})=>{
     const msg=JSON.parse(data);
     if (msg.method==='Network.requestWillBeSent') requests.push(msg.params.request.url);
+    if (msg.method==='Network.responseReceived') responses.push(msg.params.response);
     if (msg.method==='Runtime.consoleAPICalled' && msg.params.type==='error') console.error(msg.params.args.map(x=>x.value??x.description).join(' '));
     const call=pending.get(msg.id);
     if(call){pending.delete(msg.id);clearTimeout(call.timer);if(msg.error)call.reject(Error(msg.error.message));else call.resolve(msg.result);}
@@ -58,6 +59,9 @@ try {
     await send('Page.enable');
     await send('Page.addScriptToEvaluateOnNewDocument', {source:'window.__atom3dCaptureDetached=true;'});
   }
+  if (process.env.ATOM3D_PNG_UI_NARROW === '1') {
+    await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+  }
   await send('Page.navigate',{url});
   const ready = '!!document.querySelector("#file") && !document.querySelector("#file").disabled';
   for(let i=0;i<100&&!await evaluate(ready);i++){
@@ -65,6 +69,15 @@ try {
   }
   assert.equal(await evaluate(ready),true);
   assert.match(await evaluate('document.querySelector("#structure").textContent'), /28/);
+  if (process.env.ATOM3D_PRECOMPRESSED_UI === '1') {
+    const entry = responses.find(x=>new URL(x.url).pathname.endsWith('/pkg/atom3d_bg.wasm'));
+    assert(entry,'viewer WASM response was not observed');
+    const headers = Object.fromEntries(Object.entries(entry.headers).map(([k,v])=>[k.toLowerCase(),v]));
+    assert.equal(headers['content-encoding'],'gzip');
+    assert(Number(headers['content-length']) > 0 && Number(headers['content-length']) < 220000);
+    console.log('Startup loaded the original WASM through '+headers['content-length']+' gzip bytes.');
+  }
+
   if (process.env.ATOM3D_GPU_CAPTURE === '1') {
     await evaluate(`(()=>{
       window.captureValidation=[];
@@ -85,6 +98,76 @@ try {
 
   const encoderAsset=/image-export-worker|pkg\/image_export/;
   assert(!requests.some(x=>encoderAsset.test(x)),'PNG assets loaded during startup');
+  if (process.env.ATOM3D_GPU_PNG_UI === '1') {
+    const el = id => 'document.getElementById(' + JSON.stringify(id) + ')';
+    const wait = async expression => {
+      for (let i=0;i<175;i++) {
+        if (await evaluate(expression)) return;
+        await new Promise(r=>setTimeout(r,25));
+      }
+      throw Error('PNG UI timeout: '+expression+' / '+await evaluate(el('png-status')+'.textContent'));
+    };
+    const start=el('png-prepare'), save=el('png-save'), cancel=el('png-cancel');
+    const note=el('png-status'), canvas=el('scene');
+    const state=await evaluate('['+canvas+'.width,'+canvas+'.height,'+el('selection')+'.textContent]');
+    await evaluate(el('png-menu')+'.showPopover();'+el('png-scale')+'.value="2";'+el('png-transparent')+'.checked=true;');
+    assert(!requests.some(x=>/image-export-ui|image-export-worker|pkg\/image_export/.test(x)));
+    if (process.env.ATOM3D_PNG_UI_NARROW === '1') {
+      assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+      assert(await evaluate('(()=>{const r=document.querySelector("#png-menu").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;})()'));
+    }
+
+    await evaluate(start+'.click()');
+    await wait('!'+save+'.disabled && '+note+'.textContent.includes("PNG 已准备")');
+    assert.match(await evaluate(note+'.textContent'),new RegExp(state[0]*2+' × '+state[1]*2));
+    assert.deepEqual(await evaluate('['+canvas+'.width,'+canvas+'.height,'+el('selection')+'.textContent]'),state);
+    const downloads = join(profile,'downloads');
+    await mkdir(downloads);
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
+    await evaluate(save+'.click()');
+    let output;
+    for(let i=0;i<150 && !output;i++){
+      output=(await readdir(downloads)).find(x=>x.endsWith('.png'));
+      if(!output) await new Promise(r=>setTimeout(r,25));
+    }
+    assert.equal(output,'atom-3d-'+state[0]*2+'x'+state[1]*2+'.png');
+    const png=await readFile(join(downloads,output));
+    assert.deepEqual([...png.slice(0,8)],[137,80,78,71,13,10,26,10]);
+    assert.equal(png.readUInt32BE(16),state[0]*2);
+    assert.equal(png.readUInt32BE(20),state[1]*2);
+
+    // Invalid copy (test-only injection) must not offer a zero-filled PNG.
+    await evaluate(canvas+`.addEventListener('atom3d-image-capture',()=>{
+      window.__atom3dPngProbeRequest.forceError=true;
+    },{once:true});`+start+'.click()');
+    await wait('!'+start+'.disabled && '+save+'.disabled && '+note+'.textContent.includes("无法绘制")');
+    assert.equal((await readdir(downloads)).length,1);
+    assert.deepEqual(await evaluate('['+canvas+'.width,'+canvas+'.height,'+el('selection')+'.textContent]'),state);
+
+    // Hold a reply across cancel and immediate retry. The old callback is
+    // intentionally invoked even though its Worker was terminated.
+    await evaluate(`(()=>{
+      const Original=window.Worker;
+      let hold=true;
+      window.Worker=class extends Original{
+        constructor(url,...rest){super(url,...rest);this.png=String(url).endsWith('/image-export-worker.js');}
+        postMessage(...args){
+          if (!this.png || !hold) return super.postMessage(...args);
+          hold=false;
+          const late=this.onmessage;
+          window.latePng=()=>late({data:{id:args[0].id,kind:'png-ready',png:Uint8Array.of(1)}});
+        }
+      };
+    })()`);
+    await evaluate(start+'.click()');
+    await wait('typeof window.latePng==="function" && !'+cancel+'.disabled');
+    await evaluate(cancel+'.click();'+el('png-scale')+'.value="1";'+start+'.click()');
+    await evaluate('window.latePng()');
+    await wait('!'+save+'.disabled && '+note+'.textContent.includes("PNG 已准备")');
+    assert.match(await evaluate(note+'.textContent'),new RegExp(state[0]+' × '+state[1]));
+    assert.equal((await readdir(downloads)).length,1);
+    console.log('PNG UI: actual 2× download, isolated rejected copy, canceled stale encode ignored, 1× retry ready.');
+  }
   const output=await evaluate(String.raw`(async()=>{
     const w=new Worker('./image-export-worker.js',{type:'module'});
     try {

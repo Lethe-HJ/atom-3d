@@ -2745,6 +2745,14 @@ pub async fn start() -> Result<(), JsValue> {
     cif_browser::bind_draft(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_viewport_drop(&state, &canvas)?;
+    #[cfg(feature = "png-ui")]
+    {
+        let app = state.clone();
+        listen(&canvas, "atom3d-image-capture", move |_: Event| {
+            schedule(&app)
+        })?;
+    }
+
     bind_samples(&state, &document)?;
     bind_trajectory(
         &state,

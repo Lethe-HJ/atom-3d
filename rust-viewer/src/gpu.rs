@@ -41,7 +41,7 @@ const ATOM_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
 const _: () = assert!(std::mem::size_of::<Instance>() == crate::atom_upload::RECORD_BYTES);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
-#[cfg(feature = "png-capture-probe")]
+#[cfg(any(feature = "png-capture-probe", feature = "png-ui"))]
 #[path = "gpu_png_probe.rs"]
 mod png_probe;
 
@@ -647,16 +647,14 @@ impl Gpu {
                 &layers,
             );
         }
-        #[cfg(feature = "png-capture-probe")]
-        let probe = png_probe::encode(self, &mut encoder, &layers);
         self.queue.submit([encoder.finish()]);
         if let Some(frame) = frame {
             frame.present();
         }
-        #[cfg(feature = "png-capture-probe")]
-        if let Some(probe) = probe {
-            probe.map();
-        }
+        // Optional capture uses the same uploaded geometry and camera, but
+        // independent validation and submission, before any later frame writes.
+        #[cfg(any(feature = "png-capture-probe", feature = "png-ui"))]
+        png_probe::submit(self, &layers);
         Ok(true)
     }
 

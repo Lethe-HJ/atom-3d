@@ -1,10 +1,14 @@
-//! Development-only wiring for an actual detached capture from one draw.
-//! The normal build does not compile the bridge or poll for requests.
+//! Explicit image capture from one coherent draw. GPU requests are serialized;
+//! rendering and mapping do not depend on the asynchronous PNG encoder.
 use super::{
     depth_target, texture_target, Gpu, SceneLayers, SceneTargets, SAMPLE_COUNTS, VIEW_CLEAR,
 };
 use crate::image_layout::Layout;
 use js_sys::{Object, Reflect, Uint8Array};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use wasm_bindgen::JsValue;
 
 const REQUEST: &str = "__atom3dPngProbeRequest";
@@ -18,6 +22,7 @@ pub(super) struct Capture {
     samples: u32,
     layout: Layout,
     buffer: wgpu::Buffer,
+    lost: Arc<AtomicBool>,
 }
 
 fn set(target: &JsValue, key: &str, value: JsValue) {
@@ -29,6 +34,10 @@ fn read(target: &JsValue, key: &str) -> JsValue {
 fn publish(window: &web_sys::Window, result: Object) {
     set(window.as_ref(), RESULT, result.into());
     set(window.as_ref(), BUSY, false.into());
+    #[cfg(feature = "png-ui")]
+    if let Ok(event) = web_sys::Event::new("atom3d-image-result") {
+        let _ = window.dispatch_event(&event);
+    }
 }
 fn fail(window: &web_sys::Window, id: f64, error: &str) {
     let result = Object::new();
@@ -38,17 +47,18 @@ fn fail(window: &web_sys::Window, id: f64, error: &str) {
 }
 
 /// Bypass an unavailable headless compositor in the development probe only.
+#[cfg(feature = "png-capture-probe")]
 pub(super) fn detached() -> bool {
     web_sys::window().is_some_and(|window| {
         read(window.as_ref(), "__atom3dCaptureDetached").as_bool() == Some(true)
     })
 }
 
-pub(super) fn encode(
-    gpu: &Gpu,
-    commands: &mut wgpu::CommandEncoder,
-    layers: &SceneLayers<'_>,
-) -> Option<Capture> {
+pub(super) fn submit(gpu: &Gpu, layers: &SceneLayers<'_>) {
+    let _ = encode(gpu, layers);
+}
+
+fn encode(gpu: &Gpu, layers: &SceneLayers<'_>) -> Option<()> {
     let window = web_sys::window()?;
     let request = read(window.as_ref(), REQUEST);
     if request.is_undefined()
@@ -89,6 +99,13 @@ pub(super) fn encode(
     )
     .map_err(|error| fail(&window, id, error))
     .ok()?;
+    gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut commands = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("isolated image export"),
+        });
     let extent = wgpu::Extent3d {
         width: layout.width,
         height: layout.height,
@@ -117,7 +134,7 @@ pub(super) fn encode(
     });
     let depth = depth_target(&gpu.device, layout.width, layout.height, samples);
     gpu.encode_scene_pass(
-        commands,
+        &mut commands,
         SceneTargets {
             color: multisample.as_ref().unwrap_or(&color_view),
             depth: &depth,
@@ -136,27 +153,54 @@ pub(super) fn encode(
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
+    #[cfg(feature = "png-capture-probe")]
+    let stride = if read(&request, "forceError").as_bool() == Some(true) {
+        4
+    } else {
+        layout.stride
+    };
+    #[cfg(not(feature = "png-capture-probe"))]
+    let stride = layout.stride;
     commands.copy_texture_to_buffer(
         color.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &buffer,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(layout.stride),
+                bytes_per_row: Some(stride),
                 rows_per_image: Some(layout.height),
             },
         },
         extent,
     );
     set(window.as_ref(), BUSY, true.into());
-    Some(Capture {
+    gpu.queue.submit([commands.finish()]);
+    // Initiate both pop operations before yielding: they only cover export work.
+    let validation = gpu.device.pop_error_scope();
+    let allocation = gpu.device.pop_error_scope();
+    let capture = Capture {
         window,
         id,
         shades: (bgra, srgb),
         samples,
         layout,
         buffer,
-    })
+        lost: gpu.lost.clone(),
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let a = validation.await;
+        let b = allocation.await;
+        if a.is_some() || b.is_some() || capture.lost.load(Ordering::Relaxed) {
+            fail(
+                &capture.window,
+                capture.id,
+                "无法绘制导出图像。请缩小导出尺寸后重试。",
+            );
+        } else {
+            capture.map();
+        }
+    });
+    None
 }
 
 impl Capture {
@@ -165,7 +209,7 @@ impl Capture {
         self.buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |mapped| {
-                if mapped.is_err() {
+                if mapped.is_err() || self.lost.load(Ordering::Relaxed) {
                     fail(&self.window, self.id, "Capture readback failed.");
                     return;
                 }

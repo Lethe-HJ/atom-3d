@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "devDependencies": {
+    "@gfx/zopfli": "1.0.15",
     "@spglib/moyo-wasm": "0.22.3",
     "binaryen": "123.0.0"
   }
