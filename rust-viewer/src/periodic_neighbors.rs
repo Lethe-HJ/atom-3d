@@ -10,6 +10,8 @@ pub enum NeighborError {
     InvalidCutoff,
     NumericalRange,
     ImageBudget,
+    SiteBudget,
+    EdgeBudget,
 }
 
 /// Translation-invariant, undirected identity. The shift is from the first
@@ -93,7 +95,7 @@ impl NeighborGeometry {
         // of the computed inverse and pad the bound for its error:
         // f = A*x + (I-A*B)*f gives ||f||∞ ≤ max(width)/(1-||I-A*B||∞).
         let mut widths = [0.; 3];
-        if pbc.contains(&true) {
+        {
             let cols = [
                 cell.cartesian_to_fractional(DVec3::X),
                 cell.cartesian_to_fractional(DVec3::Y),
@@ -137,6 +139,14 @@ impl NeighborGeometry {
             cutoff,
             widths,
         })
+    }
+
+    pub(crate) fn fractional_extent(&self) -> [f64; 3] {
+        self.widths
+    }
+
+    pub(crate) fn periodic_axes(&self) -> [bool; 3] {
+        self.pbc
     }
 
     /// Enumerate every image of one pair within the Cartesian cutoff.

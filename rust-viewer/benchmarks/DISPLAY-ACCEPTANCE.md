@@ -61,3 +61,18 @@ direct Cartesian search across five skews and all eight PBC masks.
 This is not a complete inference graph. A spatial index, chemistry rules,
 occupancy/disorder eligibility and final visible-slot projection must still
 be connected before enabling CIF inference. Current CIF UI remains unchanged.
+
+The sparse broadphase bins the **base sites** at a width derived from the
+same reciprocal bounds. It wraps only PBC axes and visits duplicate bins
+once on one- and two-bin axes. Site masks do not renumber records. Its output
+matches exhaustive pair queries in three bases (two sheared) across all
+eight PBC masks. The 32³ distributed-site regression bounds pair queries
+to 14 per site on average rather than visiting ~537 million unordered
+pairs. This is a work-count assertion, not a frame-time claim. Dense
+fixtures must hit explicit trial/output limits, never publish a partial
+chemical graph.
+
+The snapshot projector caches outgoing edges per base record and accepts
+only replica IDs admitted to the current atom slots. A missing or clipped
+endpoint does not fall back to another image; a reordered snapshot changes
+slot numbers only. No browser changes are made by these two kernels.
