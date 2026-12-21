@@ -393,7 +393,8 @@ try {
         await choose(real);
         await poll(state('importDeclared')+' === "6" && '+enabled('cif-prepare'));
         await button('cif-prepare');
-        await poll(status('包含无序组')+' && '+byId('cif-save')+'.disabled');
+        const fileHasBonds=/^\s*_geom_bond[_\.]/im.test(untouched.toString('utf8'));
+        await poll(status(fileHasBonds ? '无法保留这些键' : '包含无序组')+' && '+byId('cif-save')+'.disabled');
         assert.deepEqual(await readFile(real),untouched);
       }
       console.log('CIF editor: apply/undo/redo, retained selection, virtual repeats, stale save invalidation, new-file download/reopen, and disorder refusal passed.');
