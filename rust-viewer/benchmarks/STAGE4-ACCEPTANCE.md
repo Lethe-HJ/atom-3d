@@ -74,3 +74,24 @@ tolerance, keyboard activation, cancellation, changing cell revision, and
 module load failure with retry. Set `ATOM3D_SYMMETRY_NARROW=1` for the narrow
 viewport check. The displayed result is computed metadata; it cannot
 apply operations, move atoms, or write a standardized cell.
+
+## Refined standard-cell copy (Worker protocol)
+
+An explicit primitive or conventional request to the solver Worker returns
+the corresponding refined cell and pre-refinement linear transform. The
+Structure Worker accepts a copy preparation request only for the current
+CIF revision. Rust reproduces the exact source type-class table, validates
+class proportions and the transform/site-count ratio, and normalizes only
+the right-handed orientation into CIF axes. Returned fractional sites are
+not transformed again. The output is separate P1 CIF text with computed
+group/tolerance as provenance; it never updates the active model. The
+report carries both volumes and the volume-per-site change. Zero volume
+change does **not** mean coordinates are unchanged.
+
+`ATOM3D_STANDARD_COPY=1` runs both solvers for a perturbed body-centered
+fixture and reopens each derived CIF in a new Structure Worker. The native
+fixture also checks reordered ionic tokens, an arbitrary proper rotation,
+signed displacement determinant, and rejection of a reflected basis. The
+browser still only exposes read-only detection; the next UI slice must
+present the choice, preview/prepare an explicitly refined derived copy,
+and save it as a named download without replacing the current structure.

@@ -4,6 +4,8 @@ pub(crate) mod analysis;
 mod cell_edit;
 pub mod contacts;
 mod draft;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-structure")))]
+pub(crate) mod standard_copy;
 pub use draft::p1_draft;
 mod export;
 mod replicas;

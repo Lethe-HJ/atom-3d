@@ -86,6 +86,15 @@ impl CifPreview {
         cif::analysis::ordered_base_json(history).map_err(js_error)
     }
 
+    /// Plan a separate standardized P1 download. Never commits a cell edit.
+    pub fn symmetry_standard_copy(&self, input: &str) -> Result<String, JsValue> {
+        let history = self
+            .history
+            .as_ref()
+            .ok_or_else(|| js_error("No completed CIF base cell."))?;
+        cif::standard_copy::prepare(history, input).map_err(js_error)
+    }
+
     pub fn declared(&self) -> u32 {
         let r = self.repeats.map(u64::from);
         (self.occupied.len() as u64 * r[0] * r[1] * r[2]) as u32

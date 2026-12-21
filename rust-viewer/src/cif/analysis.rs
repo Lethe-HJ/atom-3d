@@ -1,27 +1,32 @@
 //! Read-only, bounded handoff from a full edited/imported CIF base cell
 //! to a crystallographic solver. Never derive symmetry from a draw snapshot.
 use super::{fail, CellHistory, Error};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-const MAX_ANALYSIS_IMAGES: usize = 8_192;
+pub(super) const MAX_ANALYSIS_IMAGES: usize = 8_192;
 
-#[derive(Serialize)]
-struct SolverLattice {
-    basis: [f64; 9],
+#[derive(Deserialize, Serialize)]
+pub(super) struct SolverLattice {
+    pub(super) basis: [f64; 9],
 }
 
-#[derive(Serialize)]
-struct SolverCell {
-    lattice: SolverLattice,
-    positions: Vec<[f64; 3]>,
-    numbers: Vec<u32>,
+#[derive(Deserialize, Serialize)]
+pub(super) struct SolverCell {
+    pub(super) lattice: SolverLattice,
+    pub(super) positions: Vec<[f64; 3]>,
+    pub(super) numbers: Vec<u32>,
+}
+
+pub(super) struct OrderedInput {
+    pub(super) cell: SolverCell,
+    pub(super) types: Vec<String>,
 }
 
 /// Moyo uses positive site-identity classes, not a periodic-table lookup.
 /// Distinct accepted CIF type tokens (including declared ionic charge) stay
 /// distinct. Different spellings may conservatively split a class.
-pub(crate) fn ordered_base_json(history: &CellHistory) -> Result<String, Error> {
+pub(super) fn ordered_base(history: &CellHistory) -> Result<OrderedInput, Error> {
     let source = history.source();
     let (basis, images) = history
         .edited()
@@ -49,6 +54,7 @@ pub(crate) fn ordered_base_json(history: &CellHistory) -> Result<String, Error> 
         basis: [a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z],
     };
     let mut classes = HashMap::new();
+    let mut types = Vec::new();
     let mut unique = HashSet::with_capacity(images.len());
     let mut positions = Vec::with_capacity(images.len());
     let mut numbers = Vec::with_capacity(images.len());
@@ -80,19 +86,29 @@ pub(crate) fn ordered_base_json(history: &CellHistory) -> Result<String, Error> 
         let next = classes.len() as u32 + 1;
         let id = *classes
             .entry(site.type_symbol.to_ascii_lowercase())
-            .or_insert(next);
+            .or_insert_with(|| {
+                types.push(site.type_symbol.clone());
+                next
+            });
         positions.push(p);
         numbers.push(id);
     }
     if positions.is_empty() {
         return Err(fail("symmetry analysis requires occupied sites"));
     }
-    serde_json::to_string(&SolverCell {
-        lattice,
-        positions,
-        numbers,
+    Ok(OrderedInput {
+        cell: SolverCell {
+            lattice,
+            positions,
+            numbers,
+        },
+        types,
     })
-    .map_err(|_| fail("could not encode symmetry input"))
+}
+
+pub(crate) fn ordered_base_json(history: &CellHistory) -> Result<String, Error> {
+    serde_json::to_string(&ordered_base(history)?.cell)
+        .map_err(|_| fail("could not encode symmetry input"))
 }
 
 #[cfg(test)]

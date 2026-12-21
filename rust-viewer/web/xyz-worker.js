@@ -229,6 +229,26 @@ function cifCommand(data) {
 
 self.onmessage = ({ data }) => {
   if (failed) return;
+  if (data.kind === 'cif-standard-prepare') {
+    const {requestId, copy} = data;
+    if (!Number.isSafeInteger(requestId) || requestId <= 0) return;
+    try {
+      if (!cif || !cifReady || data.cifRevision !== cifRevision) {
+        throw new Error('晶胞修订已变化，请按当前结构重试。');
+      }
+      if (typeof scene.symmetry_standard_copy !== 'function') {
+        throw new Error('晶胞分析模块版本不匹配，请刷新页面。');
+      }
+      if (typeof copy !== 'string' || !copy.length || copy.length > 2 * 1024 * 1024) {
+        throw new Error('标准晶胞结果大小无效。');
+      }
+      const report = scene.symmetry_standard_copy(copy);
+      self.postMessage({kind:'cif-standard-ready', requestId, cifRevision, report});
+    } catch (error) {
+      self.postMessage({kind:'cif-standard-error', requestId, cifRevision, error:String(error)});
+    }
+    return;
+  }
   if (data.kind === 'cif-symmetry-input') {
     const {requestId} = data;
     if (!Number.isSafeInteger(requestId) || requestId <= 0) return;

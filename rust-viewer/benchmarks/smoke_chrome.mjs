@@ -2147,6 +2147,71 @@ try {
     console.log('Symmetry input: real CIF Worker, whole base geometry, typed classes, PBC repeat invariance, edit/revision and source preservation.');
   }
 
+  if (process.env.ATOM3D_STANDARD_COPY === '1') {
+    const result = await js(String.raw`(async()=>{
+      const make = name => new Worker('./'+name,{type:'module'});
+      const owned=[];
+      const start=name=>{const w=make(name);owned.push(w);return w;};
+      const call=(w,data)=>new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('standard copy Worker timeout: '+data.kind)),12000);
+        w.onmessage=({data})=>{clearTimeout(timer);resolve(data);};
+        w.onerror=()=>{clearTimeout(timer);reject(Error('standard copy Worker load failure'));};
+        w.postMessage(data);
+      });
+      const fixture=[
+        'data_perturbed_bcc','_cell_length_a 4','_cell_length_b 4','_cell_length_c 4',
+        '_cell_angle_alpha 90','_cell_angle_beta 90','_cell_angle_gamma 90',
+        '_space_group_IT_number 1','loop_','_atom_site_label','_atom_site_type_symbol',
+        '_atom_site_fract_x','_atom_site_fract_y','_atom_site_fract_z',
+        'Fe1 Fe2+ 0 0 0','Fe2 Fe2+ .501 .5 .5','',
+      ].join('\n');
+      const source=new File([fixture],'perturbed-bcc.cif');
+      try {
+        const structure=start('xyz-worker.js');
+        const opened=await call(structure,{kind:'cif',file:source,cifEditProtocol:1});
+        const cifRevision=opened.cifRevision;
+        const input=await call(structure,{kind:'cif-symmetry-input',requestId:1,cifRevision});
+        const build=async (mode,requestId)=>{
+          const solution=await call(start('symmetry-worker.js'),{mode,requestId,cifRevision,tolerance:.01,cell:input.cell});
+          if (solution.kind!=='symmetry-standard-result' || solution.requestId!==requestId) throw Error(JSON.stringify(solution));
+          const prepared=await call(structure,{kind:'cif-standard-prepare',requestId,cifRevision,copy:solution.copy});
+          if(prepared.kind!=='cif-standard-ready') throw Error(prepared.error);
+          const report=JSON.parse(prepared.report);
+          const reopened=await call(start('xyz-worker.js'),{kind:'cif',cifEditProtocol:1,
+            file:new File([report.cif],'standard-'+mode+'.cif')});
+          return {report,reopened:{parsed:reopened.parsed,summary:reopened.cifSummary},copy:solution.copy};
+        };
+        const primitive=await build('primitive',2);
+        const conventional=await build('conventional',3);
+        const forged=JSON.parse(primitive.copy);forged.cell.numbers[0]=99;
+        const unknown=await call(structure,{kind:'cif-standard-prepare',requestId:4,cifRevision,copy:JSON.stringify(forged)});
+        const noEditInput=await call(structure,{kind:'cif-symmetry-input',requestId:5,cifRevision});
+        const repeated=await call(structure,{kind:'cif-change',command:'repeats',requestId:6,cifRevision,values:[2,1,1]});
+        const stale=await call(structure,{kind:'cif-standard-prepare',requestId:7,cifRevision,copy:primitive.copy});
+        return {primitive,conventional,unknown,stale,repeated:repeated.cifRevision,inputPreserved:noEditInput.cell===input.cell,filePreserved:(await source.text())===fixture};
+      } finally { owned.forEach(w=>w.terminate()); }
+    })()`);
+    assert.equal(result.primitive.reopened.parsed,1);
+    assert.equal(result.conventional.reopened.parsed,2);
+    for (const [mode,volume] of [['primitive',32],['conventional',64]]) {
+      const {report,reopened}=result[mode];
+      assert.equal(report.kind,mode);
+      assert.equal(report.number,229);
+      assert.ok(Math.abs(report.derivedVolume-volume)<1e-8);
+      assert.ok(Math.abs(report.volumeChangePerSitePercent)<1e-8);
+      assert.match(report.cif,/Fe2\+/);
+      assert.match(report.cif,/Lattice and positions may differ/);
+      assert.match(reopened.summary,/文件声明 P 1/);
+    }
+    assert.equal(result.unknown.kind,'cif-standard-error');
+    assert.match(result.unknown.error,/unknown chemistry class/);
+    assert.equal(result.stale.kind,'cif-standard-error');
+    assert.equal(result.stale.cifRevision,result.repeated);
+    assert.equal(result.inputPreserved,true);
+    assert.equal(result.filePreserved,true);
+    console.log('Standard copies: real Moyo #229, primitive/conventional CIF reopen, chemistry, and stale/forged result refusal.');
+  }
+
   if (process.env.ATOM3D_SYMMETRY === '1') {
     const narrow = process.env.ATOM3D_SYMMETRY_NARROW === '1';
     if (narrow) {
