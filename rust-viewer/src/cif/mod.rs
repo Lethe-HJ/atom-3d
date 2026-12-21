@@ -1,4 +1,6 @@
 //! Read-only single-block CIF preview. No default space-group inference.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-structure")))]
+pub(crate) mod analysis;
 mod cell_edit;
 pub mod contacts;
 mod draft;

@@ -44,3 +44,16 @@ An exact lower-face/upper-face control uses source fractional
 For the separate (100) control, verify the skew Cartesian normal,
 half-open plane membership, and normal-axis PBC after reopening.
 Vacuum alone does not imply nonperiodicity.
+
+## Structure-Worker input
+
+`ATOM3D_SYMMETRY_INPUT=1` adds a real-browser Structure Worker protocol
+check to `benchmarks/smoke_chrome.mjs`. The Rust adapter supplies a bounded
+snapshot of the **current, expanded base cell** (at most 8,192 images),
+preserves distinct declared type/charge labels as identity classes, and
+refuses partial occupancy, disorder, and exactly coincident occupied sites.
+Vacant sites are skipped. It does not change the coordinates in the source
+document. Replicas and draw selection may not affect the input. A request
+with an outdated CIF revision receives an input error; the main application
+must also discard any later solver result for a different revision/document.
+The second, on-demand solver Worker is not wired into the application yet.

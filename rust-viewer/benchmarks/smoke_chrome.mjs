@@ -2093,6 +2093,60 @@ try {
     console.log('Registry: file topology → density → empty topology → molecular inference → CIF restriction/rollback → molecular inference restored.');
   }
 
+  if (process.env.ATOM3D_SYMMETRY_INPUT === '1') {
+    const result = await js(String.raw`(async () => {
+      const worker = new Worker('./xyz-worker.js', {type:'module'});
+      const call = data => new Promise((resolve,reject) => {
+        const timer = setTimeout(() => reject(new Error('symmetry-input timeout')), 10000);
+        worker.onmessage = e => { clearTimeout(timer); resolve(e.data); };
+        worker.onerror = e => { clearTimeout(timer); reject(new Error(e.message)); };
+        worker.postMessage(data);
+      });
+      const fixture = [
+        'data_orbit','_cell_length_a 4','_cell_length_b 4','_cell_length_c 6',
+        '_cell_angle_alpha 90','_cell_angle_beta 90','_cell_angle_gamma 90',
+        'loop_','_space_group_symop_operation_xyz',"'x,y,z'","'-x,-y,-z'",
+        'loop_','_atom_site_label','_atom_site_type_symbol','_atom_site_fract_x',
+        '_atom_site_fract_y','_atom_site_fract_z','Fe1 Fe2+ .25 0 .25','Fe2 Fe3+ 0 .25 .25','',
+      ].join('\n');
+      const file = new File([fixture], 'symmetry-input.cif');
+      try {
+        const opened = await call({kind:'cif',file,cifEditProtocol:1});
+        const request = (requestId,cifRevision) => call({kind:'cif-symmetry-input',requestId,cifRevision});
+        const initial = await request(1,opened.cifRevision);
+        const repeated = await call({kind:'cif-change',command:'repeats',requestId:2,cifRevision:opened.cifRevision,values:[2,1,1]});
+        const stale = await request(3,opened.cifRevision);
+        const afterRepeat = await request(4,repeated.cifRevision);
+        const edited = await call({kind:'cif-change',command:'apply',requestId:5,cifRevision:repeated.cifRevision,values:[8,4,6,90,90,90],keepCartesian:true});
+        const afterEdit = await request(6,edited.cifRevision);
+        return {opened,initial,repeated,stale,afterRepeat,edited,afterEdit,unchanged:(await file.text())===fixture};
+      } finally { worker.terminate(); }
+    })()`);
+    assert.equal(result.opened.declared, 4);
+    assert.equal(result.repeated.declared, 8);
+    assert.equal(result.initial.kind, 'cif-symmetry-input-ready');
+    assert.equal(result.stale.kind, 'cif-symmetry-input-error');
+    assert.equal(result.stale.requestId, 3);
+    assert.equal(result.stale.cifRevision, result.repeated.cifRevision);
+    assert.equal(result.afterRepeat.cell, result.initial.cell, 'display repeats must not change solver input');
+    assert.equal(result.afterEdit.cifRevision, result.edited.cifRevision);
+    assert.equal(result.afterEdit.kind, 'cif-symmetry-input-ready');
+    const initial = JSON.parse(result.initial.cell);
+    const current = JSON.parse(result.afterEdit.cell);
+    assert.deepEqual(initial.numbers, [1,1,2,2]);
+    assert.deepEqual(current.numbers, initial.numbers);
+    assert.equal(initial.lattice.basis[0], 4);
+    assert.equal(current.lattice.basis[0], 8);
+    current.positions.forEach(([x,y,z],i) => {
+      assert.ok(Math.abs(x * 2 - initial.positions[i][0]) < 1e-12);
+      assert.ok(Math.abs(y - initial.positions[i][1]) < 1e-12);
+      assert.ok(Math.abs(z - initial.positions[i][2]) < 1e-12);
+    });
+    assert.equal(result.unchanged, true);
+    assert(!services.some(url => /(?:moyo|symmetry-worker)/.test(url)), 'solver must not load for raw input');
+    console.log('Symmetry input: real CIF Worker, whole base geometry, typed classes, PBC repeat invariance, edit/revision and source preservation.');
+  }
+
   if (process.env.ATOM3D_CIF_CONTACTS === '1') {
     const fixture = join(root, 'periodic-seam.cif');
     const cif = [
