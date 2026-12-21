@@ -5,6 +5,7 @@ pub(crate) enum Topology {
     Unknown,
     File,
     Unavailable,
+    CifUnsupported,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,17 @@ impl BondPolicy {
         self.topology = Topology::Unavailable;
         self.visible = false;
         self.changed();
+    }
+
+    /// CIF coordinates do not yet provide a trustworthy periodic topology
+    /// here. Keep ordinary-view preferences, but send no bond work.
+    pub(crate) fn restrict_cif(&mut self) -> bool {
+        if self.topology == Topology::CifUnsupported {
+            return false;
+        }
+        self.topology = Topology::CifUnsupported;
+        self.changed();
+        true
     }
 
     pub(crate) fn show(&mut self, visible: bool) -> bool {
@@ -184,6 +196,28 @@ mod tests {
             "no explicit or inferred data"
         );
         assert!(!p.infer, "user inference preference survives imports");
+    }
+
+    #[test]
+    fn cif_blocks_old_scope_and_preserves_non_cif_preferences() {
+        let mut p = BondPolicy::new(true);
+        assert!(p.show(true));
+        assert!(p.mode(2));
+        let before = p.scope(7);
+        assert!(p.restrict_cif());
+        assert!(!p.restrict_cif());
+        assert_ne!(p.scope(7), before);
+        assert!(!p.can_show());
+        assert!(!p.can_infer());
+        assert!(!p.show(false));
+        assert!(!p.inference(false));
+        assert!(!p.mode(1));
+        assert_eq!(p.request(true, 2), BondRequest::None);
+        p.begin();
+        assert!(p.visible);
+        assert!(p.can_infer());
+        assert_eq!(p.mode, 2);
+        assert_eq!(p.request(true, 2), BondRequest::Inferred(2));
     }
 
     #[test]

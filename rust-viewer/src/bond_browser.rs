@@ -37,7 +37,8 @@ impl BondFeature {
 
     pub(super) fn sync(&self, canvas: &HtmlCanvasElement) {
         let source = self.policy.topology();
-        self.show.set_checked(self.policy.visible);
+        self.show
+            .set_checked(self.policy.can_show() && self.policy.visible);
         self.show.set_disabled(!self.policy.can_show());
         #[cfg(feature = "bond-inference")]
         {
@@ -58,6 +59,7 @@ impl BondFeature {
                 Topology::Unknown => "none",
                 Topology::File => "file",
                 Topology::Unavailable => "unavailable",
+                Topology::CifUnsupported => "cif-unsupported",
             },
         );
     }
@@ -82,6 +84,7 @@ impl BondFeature {
         self.status
             .set_text_content(Some(match self.policy.topology() {
                 Topology::Unavailable => "电荷密度视图不显示原子键。",
+                Topology::CifUnsupported => "暂不显示 CIF 成键，避免把跨周期边界的原子连错。",
                 Topology::File if !self.policy.visible => "已隐藏文件自带键；未修改文件拓扑。",
                 Topology::File => "从当前视图读取文件自带键。",
                 Topology::Unknown if !INFERENCE_AVAILABLE => "当前版本只显示文件自带键。",

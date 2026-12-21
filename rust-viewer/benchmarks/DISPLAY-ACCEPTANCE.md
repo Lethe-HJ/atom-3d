@@ -29,3 +29,13 @@ identities. A later periodic-edge geometry oracle should use an orthogonal
 the interior cross-image edge connects x=19 to x=21 (2 Å), never an 18 Å
 within-image chord. Keep chemistry eligibility separate from that geometry
 test, including refusal to infer topology from modeled mixed disorder.
+
+## CIF bond availability
+
+Opening or creating a CIF disables the bond display and inference controls
+for that document and explains why; it does not advertise a pending bond job
+or reuse the previous structure's draw edges. The user's molecular inference
+preferences apply again when switching back. A failed replacement restores the
+CIF and its restriction together. The registry smoke checks those transitions
+in the same browser session as explicit double-bond and density transitions.
+This is an availability fix, not periodic bond inference.

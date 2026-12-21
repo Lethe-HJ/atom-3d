@@ -968,7 +968,11 @@ impl App {
             }
             self.current_job = saved.job;
             self.import = Some(saved.worker);
+            let is_cif = saved.load.cif_summary.is_some();
             self.progressive = Some(saved.load);
+            if is_cif && self.bond_feature.policy.restrict_cif() {
+                self.bond_policy_changed();
+            }
             self.progressive_view = true;
             self.editor.set_mode(saved.mode);
             self.editor.can_undo = saved.can_undo;
@@ -1037,9 +1041,6 @@ impl App {
                 .set_attribute("data-import-drawn", &drawn.to_string());
             if self.progressive_view {
                 self.set_status("CIF 预览已加载。点击原子查看源位点、操作和占位率。");
-                self.bond_feature
-                    .status
-                    .set_text_content(Some("CIF 预览暂不推断化学键。"));
             }
             return;
         }
@@ -1737,6 +1738,7 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 0
             };
             let elapsed = now - load.started_ms;
+            let is_cif = load.cif_summary.is_some();
             let _ = app
                 .canvas
                 .set_attribute("data-import-parsed", &parsed.to_string());
@@ -1756,6 +1758,9 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 let _ = app
                     .canvas
                     .set_attribute("data-import-read-calls", &calls.to_string());
+            }
+            if is_cif && app.bond_feature.policy.restrict_cif() {
+                app.bond_policy_changed();
             }
             if done {
                 app.metric("data-import-complete-ms", elapsed);

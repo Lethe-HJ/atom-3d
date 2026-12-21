@@ -2065,7 +2065,25 @@ try {
     assert.equal(await js('!'+infer+'.disabled && !'+infer+'.checked'),true,'document reset changed the saved inference preference');
     await js('if (!'+show+'.checked) '+show+'.click();'+infer+'.click()');
     await poll(state('bondExplicit')+' === "false" && '+state('bondDouble')+' === "1"');
-    console.log('Registry: file topology → density (bond suspension) → empty topology (pick released) → molecular inference.');
+    const shiftedCif = fileURLToPath(new URL('../tests/fixtures/cif-shifted-inversion.cif', import.meta.url));
+    const mode = 'document.querySelector("#bond-mode")';
+    const waitForCifBondRestriction = async () => {
+      await poll(state('bondSource')+' === "cif-unsupported" && '+show+'.disabled && !'+show+'.checked && '+infer+'.disabled && '+mode+'.disabled');
+      assert.match(await js('document.querySelector("#bond-status").textContent'), /暂不显示 CIF 成键/);
+      assert.equal((await metrics()).bondCount, undefined, 'previous document bonds leaked into CIF');
+    };
+    await choose(shiftedCif);
+    await poll(state('importState')+' === "complete" && '+state('importDrawn')+' === "1"');
+    await waitForCifBondRestriction();
+    const invalid = join(root,'registry-malformed.xyz');
+    await writeFile(invalid, '2\nbroken replacement\nnot an atom\n');
+    await choose(invalid);
+    await poll(state('importState')+' === "error" && document.querySelector("#structure").textContent.includes("cif-shifted-inversion.cif")');
+    await waitForCifBondRestriction();
+    await choose(fixture('ethene.xyz'));
+    await poll(state('importState')+' === "complete" && '+state('bondSource')+' === "inferable" && '+state('bondDouble')+' === "1"');
+    assert.equal(await js('!'+show+'.disabled && '+show+'.checked && !'+infer+'.disabled && '+infer+'.checked'), true);
+    console.log('Registry: file topology → density → empty topology → molecular inference → CIF restriction/rollback → molecular inference restored.');
   }
 
   if (process.env.ATOM3D_SURFACE_PICK === '1') {
