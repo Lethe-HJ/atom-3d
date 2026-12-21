@@ -105,3 +105,6 @@ mod feature_registry;
     test
 ))]
 pub(crate) const EDIT_LIMIT: u32 = 100_000;
+
+#[cfg(test)]
+mod slab_basis;

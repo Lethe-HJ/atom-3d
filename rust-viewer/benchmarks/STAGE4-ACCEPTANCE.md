@@ -1,0 +1,46 @@
+# Stage 4: crystal analysis acceptance
+
+The first commit contains a solver compatibility probe and plane geometry
+tests only. No solver or extra initial-page asset is in the release build.
+
+## Symmetry candidate
+
+To repeat the development probe with Node 24:
+
+```sh
+scratch=$(mktemp -d)
+npm pack --ignore-scripts --pack-destination "$scratch" @spglib/moyo-wasm@0.22.3
+tar -xf "$scratch/spglib-moyo-wasm-0.22.3.tgz" -C "$scratch"
+node benchmarks/check_moyo_candidate.mjs "$scratch/package"
+```
+
+Registry integrity for the pinned tarball:
+`sha512-8NDqYFzoUwwSmI+FfhemYvWphNOnMQPnVCCIVDix/P6Gp1UNJNYxpSWJNrz6yTI0zTYxpI+GUDUYUSObCMgmEg==`.
+Moyo's generated glue and WASM together occupy 798,185 bytes raw and 296,824
+bytes when independently compressed with gzip -6. This is a development
+measurement, not browser startup time. Before shipping, stage the pair and
+third-party notices together and verify zero solver requests during first
+render and ordinary CIF import. Use a dedicated on-demand Worker, bound the
+expanded base-cell input, and reject results from old document revisions.
+
+The probe checks a skew, shifted test case with identical and distinct
+species classes. The primitive cell must be 32 Å³ for BCC and 64 Å³ for
+the two-class control. The tolerance sweep finds #129 at 0.00001–0.001 Å
+and #229 at 0.01 Å for the perturbed BCC fixture. The latter refines a
+pair displacement by 0.004 Å. Never apply a symmetry result on detection;
+refined standardization needs a separate explicit derived-copy action.
+File-declared groups and computed results remain separate.
+
+## Slab geometry
+
+The signed gcd-reduced Miller tuple denotes orientation, not diffraction
+order. The tested integer plane basis is unimodular, not merely coplanar.
+For a=(4,0,0), b=(2,4,0), c=(0,0,6) Å, (235) gives a primitive area of
+104.919016388832 Å² and adjacent-plane spacing of 0.914991421996 Å.
+Check sites per area after export/reopen as well: the intentional doubled
+in-plane cell requires two site cosets for a one-site bulk lattice.
+An exact lower-face/upper-face control uses source fractional
+(1/8,1/4,1/2) and the plane-coordinate interval [-1/2,1/2).
+For the separate (100) control, verify the skew Cartesian normal,
+half-open plane membership, and normal-axis PBC after reopening.
+Vacuum alone does not imply nonperiodicity.
