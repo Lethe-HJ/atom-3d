@@ -11,6 +11,7 @@ const MIN_RELATIVE_VOLUME: f64 = 1.0e-12;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodicError {
     MissingCell,
+    MismatchedSource,
     InvalidCell,
     EmptySource,
     ZeroRepetition,
@@ -22,6 +23,7 @@ pub enum PeriodicError {
 impl fmt::Display for PeriodicError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::MismatchedSource => f.write_str("edited geometry belongs to a different source"),
             Self::MissingCell => f.write_str("source structure has no periodic cell"),
             Self::InvalidCell => f.write_str("lattice basis must be finite and nondegenerate"),
             Self::EmptySource => f.write_str("source structure has no atoms"),

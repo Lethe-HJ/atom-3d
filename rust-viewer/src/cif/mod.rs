@@ -1,10 +1,14 @@
 //! Read-only single-block CIF preview. No default space-group inference.
+mod cell_edit;
+mod replicas;
 mod symmetry;
 use crate::{
     cif_lexer::{LexError, Lexer, Token},
     structure::Element as ChemicalElement,
 };
+pub use cell_edit::{CellCoordinates, CellEdit, CellHistory};
 use glam::DVec3;
+pub use replicas::{CifReplicaKey, CifReplicas};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt,
@@ -505,8 +509,10 @@ fn cell(values: &BTreeMap<Field, String>) -> Result<[DVec3; 3], Error> {
                 .ok_or_else(|| fail("missing CIF cell parameter"))?,
         )
     };
-    let lengths = [n(A)?, n(B)?, n(C)?];
-    let angles = [n(Alpha)?, n(Beta)?, n(Gamma)?];
+    basis_from_parameters([n(A)?, n(B)?, n(C)?], [n(Alpha)?, n(Beta)?, n(Gamma)?])
+}
+
+fn basis_from_parameters(lengths: [f64; 3], angles: [f64; 3]) -> Result<[DVec3; 3], Error> {
     if lengths.iter().any(|&v| !(1e-6..=1e8).contains(&v))
         || angles.iter().any(|&v| !(1e-4..=179.9999).contains(&v))
     {
