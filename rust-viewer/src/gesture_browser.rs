@@ -76,7 +76,7 @@ impl App {
         let stamp = self.pick_stamp();
         let size = [self.canvas.width(), self.canvas.height()];
         if self.surface_size(rect) != Some(size)
-            || !screen.matches(stamp, &self.view, size, self.radius)
+            || !screen.matches(stamp, &self.view, size, self.displayed_radius())
         {
             return None;
         }
@@ -108,7 +108,7 @@ impl App {
             && self.surface_size(rect).is_some_and(|size| {
                 target
                     .screen
-                    .matches(self.pick_stamp(), &self.view, size, self.radius)
+                    .matches(self.pick_stamp(), &self.view, size, self.displayed_radius())
             })
             && target
                 .hit

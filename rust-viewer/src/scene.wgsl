@@ -112,8 +112,8 @@ fn make_bond(vertex: u32, first: vec3<f32>, second: vec3<f32>, order: u32) -> Bo
     let perpendicular = vec2(-axis.y, axis.x) * inverseSqrt(length_squared);
     let corner = corners[vertex % 6u];
     let centered_lane = f32(lane) - 0.5 * f32(lanes - 1u);
-    let half_width = camera.params.x * select(0.125, 0.23, lanes == 1u);
-    let lane_shift = centered_lane * camera.params.x * 0.46;
+    let half_width = camera.params.z * select(0.125, 0.23, lanes == 1u);
+    let lane_shift = centered_lane * camera.params.z * 0.46;
     let point = mix(a, b, corner.x) + vec3(perpendicular * (lane_shift + corner.y * half_width), 0.0);
     let dashed = select(0u, 1u, order == 4u && lane == 1u);
     return BondSprite(camera.projection * vec4(point, 1.0), corner.y, point, perpendicular,

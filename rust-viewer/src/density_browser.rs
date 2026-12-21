@@ -124,10 +124,12 @@ impl DensityPanel {
             && Some(shown.mesh) == app.feature_mesh.visible_revision()
             && shown.rect == canvas_rect(rect)
             && !app.gpu.is_lost()
-            && app
-                .pick_frame
-                .as_ref()?
-                .matches(app.pick_stamp(), &app.view, size, app.radius)
+            && app.pick_frame.as_ref()?.matches(
+                app.pick_stamp(),
+                &app.view,
+                size,
+                app.displayed_radius(),
+            )
         {
             Some((shown, ready))
         } else {
@@ -352,7 +354,7 @@ fn pick_reply(app: &mut App, owner: MeshOwner, packet: &JsValue, kind: &str) {
             app.pick_stamp(),
             &app.view,
             [app.canvas.width(), app.canvas.height()],
-            app.radius,
+            app.displayed_radius(),
         )
     {
         return;

@@ -240,10 +240,58 @@ try {
       };
     })()`});
   }
+  const atomSize = process.env.ATOM3D_ATOM_SIZE === '1';
+  if (atomSize) {
+    await send('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+      const write=GPUQueue.prototype.writeBuffer;
+      GPUQueue.prototype.writeBuffer=function(buffer, offset, data, ...rest) {
+        if(buffer.label==='camera' && offset===0) {
+          const v=ArrayBuffer.isView(data)?new DataView(data.buffer,data.byteOffset,data.byteLength):new DataView(data);
+          window.visualSize={sphere:v.getFloat32(128,true),bond:v.getFloat32(136,true),projectionX:v.getFloat32(64,true)};
+        }
+        return write.call(this,buffer,offset,data,...rest);
+      };
+    })()`});
+  }
   await send('Page.navigate', { url });
   await poll('document.querySelector("#file") && !document.querySelector("#file").disabled');
   if (probeSource) await js(probeSource);
   assert.match(await js('document.querySelector("#structure").textContent'), /28/);
+  if (atomSize) {
+    const fixture=join(root,'display-size.xyz');
+    await writeFile(fixture,'1\nDisplay radius\nC 0 0 0\n');
+    await choose(fixture);
+    await poll(state('importDrawn')+' === "1" && window.visualSize?.sphere > 0');
+    const first=await js('visualSize');
+    assert(Math.abs(first.sphere-.042)<1e-6);
+    const el=id=>'document.getElementById('+JSON.stringify(id)+')';
+    const point=await js(`(() => {
+      const r=${canvas}.getBoundingClientRect();
+      return {x:r.x+r.width/2+1.5*visualSize.sphere*visualSize.projectionX*r.width/2,y:r.y+r.height/2};
+    })()`);
+    const pick=async()=>{
+      await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+      await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+    };
+    const selection=el('selection')+'.textContent';
+    const change=async percent=>{
+      await js(el('atom-size')+'.value="'+percent+'";'+el('atom-size')+'.dispatchEvent(new Event("input",{bubbles:true}));');
+      await poll('Math.abs(visualSize.sphere-'+first.sphere*percent/100+')<1e-6');
+      assert.equal(await js(el('atom-size-readout')+'.textContent'),percent+'%');
+      assert.equal(await js('visualSize.bond'),first.bond);
+    };
+    await pick();
+    assert.match(await js(selection),/未选中/);
+    await change(200);
+    await pick();
+    await poll(selection+'.includes("C · (0.0000, 0.0000, 0.0000)")');
+    await change(50);
+    await pick();
+    await poll(selection+'.includes("未选中")');
+    assert.equal(await readFile(fixture,'utf8'),'1\nDisplay radius\nC 0 0 0\n');
+    await change(100);
+    console.log('Atom display size: rendered uniform and offset picking agree; bonds and source coordinates unchanged.');
+  }
   if (process.env.ATOM3D_CIF === '1') {
     const fixtures = fileURLToPath(new URL('../tests/fixtures/', import.meta.url));
     const summary = 'document.querySelector("#structure").textContent';

@@ -414,6 +414,7 @@ struct App {
     periodic_identity: Option<(ReplicaGrid, u32)>,
     progressive_view: bool,
     radius: f32,
+    atom_scale: f32,
     progressive: Option<Progressive>,
     backup: Option<Backup>,
     gestures: CanvasGestures,
@@ -1094,7 +1095,12 @@ impl App {
         }
     }
 
+    fn displayed_radius(&self) -> f32 {
+        self.radius * self.atom_scale
+    }
+
     fn request_preview(&mut self, aspect: f32) -> Result<(), JsValue> {
+        let visual_radius = self.displayed_radius();
         let bond_mode = self.resolved_bond_mode();
         let scope = self.bond_feature.policy.scope(self.current_job);
         let (Some(load), Some(import)) = (&mut self.progressive, &self.import) else {
@@ -1120,8 +1126,8 @@ impl App {
                 y as f64,
                 z as f64,
                 qw as f64,
-                f64::from(w + self.radius),
-                f64::from(h + self.radius),
+                f64::from(w + visual_radius),
+                f64::from(h + visual_radius),
             ][..],
         );
         load.sequence = load.sequence.wrapping_add(1);
@@ -1173,9 +1179,11 @@ impl App {
             self.canvas.set_height(height);
         }
         self.gpu.resize(width, height);
+        let visual_radius = self.displayed_radius();
         match self.gpu.draw(
             &self.view,
             self.selected,
+            visual_radius,
             self.radius,
             self.lattice_panel.show_cell(),
         ) {
@@ -1190,7 +1198,7 @@ impl App {
                         self.pick_stamp(),
                         &self.view,
                         [width, height],
-                        self.radius,
+                        visual_radius,
                     )
                 });
                 #[cfg(feature = "charge-density")]
@@ -2535,6 +2543,7 @@ pub async fn start() -> Result<(), JsValue> {
         periodic_identity: None,
         progressive_view: false,
         radius: ATOM_RADIUS,
+        atom_scale: 1.0,
         progressive: None,
         backup: None,
         gestures: CanvasGestures::default(),
@@ -2612,6 +2621,36 @@ pub async fn start() -> Result<(), JsValue> {
             app.set_status("无法开启 FPS 计数器。");
         }
     })?;
+    // View preference only: scientific coordinates and atom record layout stay put.
+    if let (Ok(control), Ok(readout)) = (
+        required::<HtmlInputElement>(&document, "atom-size"),
+        required::<Element>(&document, "atom-size-readout"),
+    ) {
+        control.set_value("100");
+        control.set_disabled(false);
+        let s = state.clone();
+        let slider = control.clone();
+        listen(&control, "input", move |_: Event| {
+            let value = slider.value_as_number();
+            if !value.is_finite() {
+                return;
+            }
+            let percent = value.clamp(50.0, 200.0);
+            let scale = (percent / 100.0) as f32;
+            let mut app = s.borrow_mut();
+            if app.atom_scale == scale {
+                return;
+            }
+            app.atom_scale = scale;
+            app.pick_frame = None;
+            app.camera_changed();
+            let label = format!("{percent:.0}%");
+            let _ = slider.set_attribute("aria-valuetext", &label);
+            readout.set_text_content(Some(&label));
+            drop(app);
+            schedule(&s);
+        })?;
+    }
     feature_browser::bind(&state, &document)?;
     lattice_browser::bind(&state, &document, demo_source_count)?;
     cif_browser::bind(&state, &document)?;

@@ -229,3 +229,6 @@ legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
 }
 .cell-draft textarea:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .cell-draft #new-cell-status { min-height: 1.35em; }
+
+.atom-size-control input { flex: 1; min-width: 0; }
+.atom-size-control output { min-width: 3.3em; text-align: right; font-variant-numeric: tabular-nums; }

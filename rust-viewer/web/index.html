@@ -187,6 +187,10 @@
           <details class="inspector-card" id="display-panel" open>
             <summary>显示 <span>VIEW</span></summary>
             <div class="card-body">
+      <label class="control-row atom-size-control" for="atom-size">原子大小
+        <input id="atom-size" type="range" min="50" max="200" step="5" value="100" aria-valuetext="100%" disabled>
+        <output id="atom-size-readout" for="atom-size" aria-live="off">100%</output>
+      </label>
       <label class="control-row"><input id="bonds" type="checkbox" disabled> 显示原子键</label>
       <!-- feature:bond-inference -->
       <label class="control-row"><input id="bond-inference" type="checkbox" checked disabled> 推断没有自带键的结构</label>

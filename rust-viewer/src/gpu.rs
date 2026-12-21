@@ -507,6 +507,7 @@ impl Gpu {
         view: &View,
         selected: Option<usize>,
         radius: f32,
+        bond_radius: f32,
         show_cell: bool,
     ) -> Result<bool, String> {
         if self.is_lost() {
@@ -533,7 +534,7 @@ impl Gpu {
             bytemuck::bytes_of(&Camera {
                 view: view.to_cols_array_2d(),
                 projection: projection.to_cols_array_2d(),
-                params: [radius, opacity, 0.0, 0.0],
+                params: [radius, opacity, bond_radius, 0.0],
                 selection: [selected.map(|i| i as u32).unwrap_or(u32::MAX), 0, 0, 0],
             }),
         );

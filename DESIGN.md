@@ -20,3 +20,6 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
 - New-cell drafting starts from the existing Open menu. Use a native modal
   with explicit dismissal, inline validation, and the same three-column
   quantities as the lattice inspector. Opening it never changes the scene.
+- Atom size in Display is a visual zoom of the sphere symbols, not atomic
+  radii data or a coordinate edit. Preserve bond thickness and use the rendered
+  sphere size for picking and drag hit-testing.
