@@ -41,6 +41,16 @@ const ATOM_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
 const _: () = assert!(std::mem::size_of::<Instance>() == crate::atom_upload::RECORD_BYTES);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
+#[cfg(feature = "png-capture-probe")]
+#[path = "gpu_png_probe.rs"]
+mod png_probe;
+
+const VIEW_CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.035,
+    g: 0.055,
+    b: 0.08,
+    a: 1.0,
+};
 const SAMPLE_COUNTS: [u32; 2] = [1, 4];
 // Bound the temporary MSAA color/depth allocation to roughly 256 MiB at 4K.
 const MAX_SHELL_MSAA_PIXELS: u64 = 8_388_608;
@@ -592,20 +602,60 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("view commands"),
             });
+        let layers = SceneLayers {
+            mode,
+            cell_vertices,
+            show_bonds,
+            mesh: shell.filter(|_| mesh_visible),
+        };
+        self.encode_scene_pass(
+            &mut encoder,
+            SceneTargets {
+                color: pass_color,
+                depth: pass_depth,
+                resolve,
+                clear: VIEW_CLEAR,
+            },
+            &layers,
+        );
+        #[cfg(feature = "png-capture-probe")]
+        let probe = png_probe::encode(self, &mut encoder, &layers);
+        self.queue.submit([encoder.finish()]);
+        frame.present();
+        #[cfg(feature = "png-capture-probe")]
+        if let Some(probe) = probe {
+            probe.map();
+        }
+        Ok(true)
+    }
+
+    fn encode_scene_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: SceneTargets<'_>,
+        layers: &SceneLayers<'_>,
+    ) {
+        let SceneTargets {
+            color,
+            depth,
+            resolve,
+            clear,
+        } = targets;
+        let SceneLayers {
+            mode,
+            cell_vertices,
+            show_bonds,
+            mesh,
+        } = *layers;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("structure frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: pass_color,
+                    view: color,
                     resolve_target: resolve,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.035,
-                            g: 0.055,
-                            b: 0.08,
-                            a: 1.0,
-                        }),
-                        store: if aa {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: if resolve.is_some() {
                             wgpu::StoreOp::Discard
                         } else {
                             wgpu::StoreOp::Store
@@ -613,7 +663,7 @@ impl Gpu {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: pass_depth,
+                    view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -652,7 +702,7 @@ impl Gpu {
                 pass.set_vertex_buffer(0, atoms.slice(..));
                 pass.draw(0..6, 0..self.atom_count);
             }
-            if let Some(mesh) = shell.filter(|_| mesh_visible) {
+            if let Some(mesh) = mesh {
                 if let (Some(vertices), Some(indices)) = (&mesh.vertices, &mesh.indices) {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -669,10 +719,21 @@ impl Gpu {
                 }
             }
         }
-        self.queue.submit([encoder.finish()]);
-        frame.present();
-        Ok(true)
     }
+}
+
+struct SceneTargets<'a> {
+    color: &'a wgpu::TextureView,
+    depth: &'a wgpu::TextureView,
+    resolve: Option<&'a wgpu::TextureView>,
+    clear: wgpu::Color,
+}
+
+struct SceneLayers<'a> {
+    mode: usize,
+    cell_vertices: Option<&'a wgpu::Buffer>,
+    show_bonds: bool,
+    mesh: Option<&'a GpuMesh>,
 }
 
 struct PipelineSet {

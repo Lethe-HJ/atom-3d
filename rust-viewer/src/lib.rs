@@ -21,6 +21,14 @@ mod editor;
 pub mod extxyz;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-image")))]
 mod image_export;
+#[cfg(any(
+    test,
+    all(
+        target_arch = "wasm32",
+        any(feature = "wasm-image", feature = "png-capture-probe")
+    )
+))]
+mod image_layout;
 pub mod molfile;
 pub mod periodic;
 pub mod periodic_index;

@@ -30,3 +30,21 @@ loopback), run `node benchmarks/smoke_png_worker.mjs CHROME URL`. It checks
 that no encoding assets were fetched during startup, then transfers an odd-width
 buffer into the real encoding Worker and decodes its returned PNG in the
 browser. This does not yet exercise GPU drawing or mapped-buffer acquisition.
+
+## Shared-pass capture probe
+
+Build a local development probe with `./build.sh --features png-capture-probe`.
+Serve it on loopback and run the worker smoke with `ATOM3D_GPU_CAPTURE=1`.
+The probe is not in default builds and should not be used to publish.
+Both onscreen and capture targets now use the same pass encoder. The
+capture uses the same uploaded camera and phase of the same submission;
+1×/2× scaling preserves the exact aspect. It retains the current
+single-sample or density-MSAA pass mode, never changes the live canvas,
+and only maps one requested readback after submission.
+
+The browser test decodes actual 1× transparent, 1× normal background and
+2× transparent structure PNGs. It checks unchanged canvas, picking label
+and cell visibility, transparent background, identical fully opaque
+foreground between backgrounds, and consistent visible area across scale.
+The UI for initiating a real export, GPU-error/cancellation plumbing and
+the layer-rich density/occlusion acceptance remain separate milestones.

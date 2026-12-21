@@ -18,6 +18,8 @@ wasm-structure = []
 wasm-trajectory = []
 wasm-density = []
 wasm-image = ["dep:png"]
+# Development-only hook for actual GPU readback acceptance; never a release default.
+png-capture-probe = []
 
 [dependencies]
 glam = "0.29"
