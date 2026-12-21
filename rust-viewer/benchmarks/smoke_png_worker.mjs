@@ -54,6 +54,10 @@ try {
   };
   await send('Network.enable');
   await send('Runtime.enable');
+  if (process.env.ATOM3D_GPU_CAPTURE_DETACHED === '1') {
+    await send('Page.enable');
+    await send('Page.addScriptToEvaluateOnNewDocument', {source:'window.__atom3dCaptureDetached=true;'});
+  }
   await send('Page.navigate',{url});
   const ready = '!!document.querySelector("#file") && !document.querySelector("#file").disabled';
   for(let i=0;i<100&&!await evaluate(ready);i++){

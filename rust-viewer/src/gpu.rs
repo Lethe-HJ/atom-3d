@@ -78,6 +78,8 @@ impl GpuMesh {
 }
 
 pub struct Gpu {
+    #[cfg(feature = "png-capture-probe")]
+    probe_detached: bool,
     pipelines: PipelineSet,
     shell_msaa: Option<(wgpu::TextureView, wgpu::TextureView)>,
     shell: MeshSlot<GpuMesh>,
@@ -151,7 +153,13 @@ impl Gpu {
         let config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("WebGPU 设备不支持此画布。")?;
-        surface.configure(&device, &config);
+        #[cfg(feature = "png-capture-probe")]
+        let probe_detached = png_probe::detached();
+        #[cfg(not(feature = "png-capture-probe"))]
+        let probe_detached = false;
+        if !probe_detached {
+            surface.configure(&device, &config);
+        }
         let depth = depth_target(&device, 1, 1, 1);
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera"),
@@ -227,6 +235,8 @@ impl Gpu {
             return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
         }
         Ok(Self {
+            #[cfg(feature = "png-capture-probe")]
+            probe_detached,
             pipelines,
             shell_msaa: None,
             shell: MeshSlot::default(),
@@ -270,7 +280,9 @@ impl Gpu {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        if !self.is_probe_detached() {
+            self.surface.configure(&self.device, &self.config);
+        }
         self.depth = depth_target(&self.device, width, height, 1);
         self.shell_msaa = None;
     }
@@ -513,6 +525,17 @@ impl Gpu {
         true
     }
 
+    fn is_probe_detached(&self) -> bool {
+        #[cfg(feature = "png-capture-probe")]
+        {
+            self.probe_detached
+        }
+        #[cfg(not(feature = "png-capture-probe"))]
+        {
+            false
+        }
+    }
+
     pub fn draw(
         &mut self,
         view: &View,
@@ -526,16 +549,20 @@ impl Gpu {
         if self.is_lost() {
             return Err("WebGPU 设备已断开，请重新加载页面。".into());
         }
-        let frame = match self.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&self.device, &self.config);
-                self.surface
-                    .get_current_texture()
-                    .map_err(|e| format!("恢复画布失败：{e}"))?
-            }
-            Err(wgpu::SurfaceError::Timeout) => return Ok(false),
-            Err(e) => return Err(format!("WebGPU 绘制失败：{e}")),
+        let frame = if self.is_probe_detached() {
+            None
+        } else {
+            Some(match self.surface.get_current_texture() {
+                Ok(frame) => frame,
+                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                    self.surface.configure(&self.device, &self.config);
+                    self.surface
+                        .get_current_texture()
+                        .map_err(|e| format!("恢复画布失败：{e}"))?
+                }
+                Err(wgpu::SurfaceError::Timeout) => return Ok(false),
+                Err(e) => return Err(format!("WebGPU 绘制失败：{e}")),
+            })
         };
         let (view, projection) =
             view.matrices(self.config.width as f32 / self.config.height as f32);
@@ -556,9 +583,6 @@ impl Gpu {
                 ],
             }),
         );
-        let color = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let mesh_visible = shell.is_some_and(|mesh| mesh.opacity > 0.0 && mesh.count > 0);
         let [w, h] = [self.config.width, self.config.height];
         let aa = mesh_visible && u64::from(w) * u64::from(h) <= MAX_SHELL_MSAA_PIXELS;
@@ -593,10 +617,6 @@ impl Gpu {
                 && self.atom_storage.is_some(),
             mesh_visible,
         );
-        let (pass_color, pass_depth, resolve) = match &self.shell_msaa {
-            Some((c, d)) => (c, d, Some(&color)),
-            None => (&color, &self.depth, None),
-        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -608,20 +628,31 @@ impl Gpu {
             show_bonds,
             mesh: shell.filter(|_| mesh_visible),
         };
-        self.encode_scene_pass(
-            &mut encoder,
-            SceneTargets {
-                color: pass_color,
-                depth: pass_depth,
-                resolve,
-                clear: VIEW_CLEAR,
-            },
-            &layers,
-        );
+        if let Some(frame) = &frame {
+            let color = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let (pass_color, pass_depth, resolve) = match &self.shell_msaa {
+                Some((c, d)) => (c, d, Some(&color)),
+                None => (&color, &self.depth, None),
+            };
+            self.encode_scene_pass(
+                &mut encoder,
+                SceneTargets {
+                    color: pass_color,
+                    depth: pass_depth,
+                    resolve,
+                    clear: VIEW_CLEAR,
+                },
+                &layers,
+            );
+        }
         #[cfg(feature = "png-capture-probe")]
         let probe = png_probe::encode(self, &mut encoder, &layers);
         self.queue.submit([encoder.finish()]);
-        frame.present();
+        if let Some(frame) = frame {
+            frame.present();
+        }
         #[cfg(feature = "png-capture-probe")]
         if let Some(probe) = probe {
             probe.map();

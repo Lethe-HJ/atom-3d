@@ -48,3 +48,15 @@ and cell visibility, transparent background, identical fully opaque
 foreground between backgrounds, and consistent visible area across scale.
 The UI for initiating a real export, GPU-error/cancellation plumbing and
 the layer-rich density/occlusion acceptance remain separate milestones.
+
+Chrome for Testing 159 SwiftShader in the cloud lost the viewer's
+compositor-backed device before the capture request (buffer mapping on a
+separate bare device succeeded). For this environment the same live
+structure, camera and draw pass can be exercised with
+`ATOM3D_GPU_CAPTURE_DETACHED=1 ATOM3D_GPU_CAPTURE=1`; the companion probe
+then skips configuring/presenting the visible surface, not the structure
+draw or actual GPU readback. A 485×511 and 970×1022 capture passed with
+the original canvas dimensions, transparent background and unchanged
+opaque foreground across clear colors. This does not prove compatibility
+while the normal surface presents. Repeat on native Chrome/Metal using
+`ATOM3D_NATIVE_CHROME=1 ATOM3D_GPU_CAPTURE=1` (no detached flag).

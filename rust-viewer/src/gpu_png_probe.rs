@@ -37,6 +37,13 @@ fn fail(window: &web_sys::Window, id: f64, error: &str) {
     publish(window, result);
 }
 
+/// Bypass an unavailable headless compositor in the development probe only.
+pub(super) fn detached() -> bool {
+    web_sys::window().is_some_and(|window| {
+        read(window.as_ref(), "__atom3dCaptureDetached").as_bool() == Some(true)
+    })
+}
+
 pub(super) fn encode(
     gpu: &Gpu,
     commands: &mut wgpu::CommandEncoder,
