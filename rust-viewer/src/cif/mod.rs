@@ -1,5 +1,6 @@
 //! Read-only single-block CIF preview. No default space-group inference.
 mod cell_edit;
+mod export;
 mod replicas;
 mod symmetry;
 use crate::{
@@ -7,6 +8,7 @@ use crate::{
     structure::Element as ChemicalElement,
 };
 pub use cell_edit::{CellCoordinates, CellEdit, CellHistory};
+pub use export::{P1Export, P1_EXPORT_ROWS};
 use glam::DVec3;
 pub use replicas::{CifReplicaKey, CifReplicas};
 use std::{

@@ -18,7 +18,11 @@ connected.
   replica retains its identity and position. Reject offsets removed by a
   smaller grid. Test a skew cell and overflow/limit handling independently
   of the number actually drawn.
+- The Rust explicit-P1 serializer produces checked 512-row chunks. Tests
+  reopen a skew-cell supercell with separate mixed compositions, zero occupancy,
+  and preserved Cartesian coordinates. Explicit disorder assemblies/groups
+  are rejected rather than dropped or given new correlations.
 - Still to test at the real browser entry: imported CIF controls and exact
-  picking across edits/resizes, full export/reopen with both byte and row caps,
+  picking across edits/resizes, safe export delivery and browser reopen,
   long operations kept off the UI thread, a quartz and Sn/In fixture, and
   cancel/failure leaving the input and existing output files untouched.
