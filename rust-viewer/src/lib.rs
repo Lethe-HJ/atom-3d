@@ -19,6 +19,7 @@ mod editor;
 pub mod extxyz;
 pub mod molfile;
 pub mod periodic;
+pub mod periodic_neighbors;
 pub mod periodic_preview;
 pub mod stream_scene;
 pub mod structure;

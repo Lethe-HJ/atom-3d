@@ -39,3 +39,25 @@ preferences apply again when switching back. A failed replacement restores the
 CIF and its restriction together. The registry smoke checks those transitions
 in the same browser session as explicit double-bond and density transitions.
 This is an availability fix, not periodic bond inference.
+
+## Periodic geometry, before chemistry
+
+`periodic_neighbors` operates on pairs of canonical fractional site records,
+not drawn GPU slots. The orthogonal 20 Å seam must join one replica's x=19 Å
+atom to the next replica's x=21 Å atom, never a same-cell 18 Å chord. An
+oblique cell with columns (4,0,0), (20,5,0), (0,0,10) Å needs shift
+(-2,0,0) for the pair (0,0,0) / (.30,.35,0); the Cartesian distance is
+1.761391495 Å. A fixed 27-image stencil misses it. The half-cell pair at
+2 Å in a 4 Å periodic direction has two distinct edge identities (one
+without periodicity), and reversing endpoints does not duplicate an edge.
+
+The pair oracle uses inverse-basis row lengths, conservative bounds and a
+Cartesian distance check. Both its per-pair cap and shared work budget fail
+without a partial pair result. Projection requires both image coordinates
+to lie inside the finite display box; no wraparound or boundary stubs are
+emitted. It does not materialize a supercell. Tests also compare against a
+direct Cartesian search across five skews and all eight PBC masks.
+
+This is not a complete inference graph. A spatial index, chemistry rules,
+occupancy/disorder eligibility and final visible-slot projection must still
+be connected before enabling CIF inference. Current CIF UI remains unchanged.
