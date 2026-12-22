@@ -61,7 +61,9 @@ and [crystal analysis acceptance](benchmarks/STAGE4-ACCEPTANCE.md).
 有界搜索比较整数超胞、相对取向和薄膜主应变（基底刚性不变），可键盘选择候选，
 设定核面接触间距和外部附加厚度后生成独立 ExtXYZ。行列式上限 16，最多 16 个匹配，
 不保证任意角度全局最优，不做能量弛豫或任意原子排布优化。界面控制与计算分别用
-独立按需 Rust/WASM 模块，当前结构不被替换。见 [界面验收](benchmarks/INTERFACE-ACCEPTANCE.md)。
+独立按需 Rust/WASM 模块，当前结构不被替换。新原子 ID 为整数，原始 ID 的来源记录
+使用精确十进制文本 `source_id_decimal` 与 `source_has_id` 标记，避免外部读取器的
+32 位整数限制。不对任意宽整数扩展字段提供全量外部软件兼容承诺。见 [界面验收](benchmarks/INTERFACE-ACCEPTANCE.md)。
 
 ### 导出高清 PNG
 

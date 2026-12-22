@@ -271,7 +271,11 @@ pub(crate) fn prepare(
         first = false;
         write!(out, "{x:e}").unwrap();
     }
-    out.push_str("\" Properties=species:S:1:pos:R:3:id:I:1:cif_type:S:1:source_side:S:1:source_row:I:1:source_has_id:L:1:source_id:I:1:source_has_bulk:L:1:source_image:I:1:source_site:I:1:source_operation:I:1:bulk_translation:I:3:interface_translation:I:2");
+    // The generated ID fits common ExtXYZ int32 readers. The opaque
+    // original signed-64 provenance ID is exact decimal text: ASE 3.26
+    // uses int32 for I columns and rejects even an unrelated wide ID.
+    // source_has_id distinguishes the absent-ID sentinel "0" from real IDs.
+    out.push_str("\" Properties=species:S:1:pos:R:3:id:I:1:cif_type:S:1:source_side:S:1:source_row:I:1:source_has_id:L:1:source_id_decimal:S:1:source_has_bulk:L:1:source_image:I:1:source_site:I:1:source_operation:I:1:bulk_translation:I:3:interface_translation:I:2");
     if has_oxidation {
         out.push_str(":oxidation_state:I:1");
     }
@@ -368,6 +372,73 @@ mod tests {
         );
         assert_eq!(a.positions[0], DVec3::new(0.125, 0.375, 1.));
         assert_eq!(b.positions[0], DVec3::new(0.21, 0.375, 2.));
+    }
+    #[test]
+    fn exact_original_ids_extxyz_interop_fixture() {
+        let s = "4\nLattice=\"2 0 0 .5 2 0 .2 .3 8\" Properties=species:S:1:pos:R:3:id:I:1 pbc=\"T T F\"\nFe .2 .3 1 2147483648\nO .4 .5 2 9007199254740993\nC .6 .7 3 -9223372036854775808\nSi .8 .9 4 17\n";
+        let f = "1\nLattice=\"2 0 0 .5 2 0 0 0 8\" Properties=species:S:1:pos:R:3 pbc=\"T T F\"\nC .1 .2 3\n";
+        let a = parse(s);
+        let b = parse(f);
+        let m = search(&a, &b, 1, 0.).unwrap().candidates[0];
+        let copy = prepare(&a, &b, m, 2.5, 10.).unwrap();
+        assert_eq!(copy.geometry.sites.len(), 5);
+        assert_eq!(copy.geometry.pbc, [true, true, false]);
+        let mut parser = XyzStream::extended();
+        let mut rows = Vec::new();
+        parser
+            .feed(copy.extxyz.as_bytes(), |_, p, e| rows.push((p, e)))
+            .unwrap();
+        parser.finish(|_, p, e| rows.push((p, e))).unwrap();
+        let header = parser.header().unwrap();
+        assert_eq!(
+            header.property("source_id_decimal").unwrap().kind,
+            PropertyKind::String
+        );
+        assert!(header.property("source_id").is_none());
+        let id_offset = header.property("source_id_decimal").unwrap().offset;
+        let flag_offset = header.property("source_has_id").unwrap().offset;
+        let fields = copy
+            .extxyz
+            .lines()
+            .skip(2)
+            .map(|line| line.split_ascii_whitespace().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let expected = [
+            "2147483648",
+            "9007199254740993",
+            "-9223372036854775808",
+            "17",
+            "0",
+        ];
+        for (i, ((row, atom), id)) in fields
+            .iter()
+            .zip(&copy.geometry.sites)
+            .zip(expected)
+            .enumerate()
+        {
+            assert_eq!(row[id_offset], id);
+            assert_eq!(
+                row[flag_offset],
+                if atom.side == Side::Substrate {
+                    "T"
+                } else {
+                    "F"
+                }
+            );
+            assert_eq!(parser.source_id(i as u32), Some(i as i64 + 1));
+            assert_eq!(rows[i].0, atom.position);
+        }
+        assert_eq!(header.lattice, Some(copy.geometry.basis));
+        assert_eq!(header.pbc, Some([true, true, false]));
+        if let Some(path) = std::env::var_os("ATOM3D_INTERFACE_ASE_FIXTURE") {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap();
+            file.write_all(copy.extxyz.as_bytes()).unwrap();
+        }
     }
     #[test]
     fn rejects_unsupported_input_semantics_and_preserves_origin() {

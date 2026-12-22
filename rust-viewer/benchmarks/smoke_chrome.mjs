@@ -2266,7 +2266,7 @@ try {
       };
     })()`);
     const sFile=join(root,'interface-substrate.extxyz'), fFile=join(root,'interface-film.extxyz'), badFile=join(root,'interface-bad.extxyz');
-    const sText='2\nLattice="1 0 0 0 1 0 .4 .3 8" Properties=species:S:1:pos:R:3:oxidation_state:I:1 pbc="T T F"\nFe .125 .375 1 2\nO .5 .25 2 -2\n';
+    const sText='2\nLattice="1 0 0 0 1 0 .4 .3 8" Properties=species:S:1:pos:R:3:id:I:1:oxidation_state:I:1 pbc="T T F"\nFe .125 .375 1 2147483648 2\nO .5 .25 2 9007199254740993 -2\n';
     const fText='2\nLattice="1 0 0 .3333333333333333 1 0 .4 .3 8" Properties=species:S:1:pos:R:3:oxidation_state:I:1 pbc="T T F"\nFe .21 .375 2 2\nO .7 .125 4 -2\n';
     await writeFile(sFile,sText);await writeFile(fFile,fText);await writeFile(badFile,fText.replace('T T F','T T T'));
     const source=(await metrics()).snapshotSequence;
@@ -2326,8 +2326,16 @@ try {
       if(file){out=join(root,file);break;}await sleep(50);
     }
     assert.ok(out,'interface output did not download');
-    assert.match(await readFile(out,'utf8'),/pbc="T T F"/);
-    assert.equal((await readFile(out,'utf8')).trimEnd().split('\n').length,14);
+    const downloaded=await readFile(out,'utf8');
+    assert.match(downloaded,/pbc="T T F"/);
+    assert.match(downloaded,/source_id_decimal:S:1/);
+    assert.ok(downloaded.includes('substrate 0 T 2147483648 F'));
+    assert.ok(downloaded.includes('substrate 1 T 9007199254740993 F'));
+    assert.ok(downloaded.includes('film 0 F 0 F'));
+    assert.equal(downloaded.trimEnd().split('\n').length,14);
+    if(process.env.ATOM3D_INTERFACE_ASE_OUTPUT){
+      await writeFile(resolve(process.env.ATOM3D_INTERFACE_ASE_OUTPUT),downloaded,{flag:'wx'});
+    }
     assert.equal(await readFile(sFile,'utf8'),sText);assert.equal(await readFile(fFile,'utf8'),fText);
     await set('interface-gap',3);assert.equal(await js(save+'.disabled'),true);
     await choose(badFile,'#interface-film');await js(search+'.click()');
@@ -2408,6 +2416,7 @@ try {
     assert.deepEqual(result.metadata.pbc,[1,1,0]);assert.equal(result.metadata.hasIds,true);
     assert.deepEqual(result.rows,result.output.trimEnd().split('\n').slice(2));
     assert.equal(result.rows.length,12);
+    assert.match(result.output,/source_id_decimal:S:1/);
     assert.ok(result.output.includes('substrate 0 T 9223372036854775805 T 1 2 3 -1 0 0'));
     assert.ok(result.output.includes('film 0 F 0 F 0 0 0 0 0 0'));
     assert.ok(result.wide.evaluated<=968000);

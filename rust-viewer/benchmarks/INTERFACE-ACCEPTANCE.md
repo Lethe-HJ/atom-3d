@@ -50,7 +50,8 @@ exact coincident periodic sites and mixed known/unknown oxidation states.
 No claim of tolerance-based collision detection or interface relaxation.
 Provide all-known oxidation values or omit them consistently. The output
 is capped at 100,000 sites/32 MiB, with new unique IDs, source side, source
-row, optional original ID and bulk provenance (explicit presence flags),
+row, optional original ID (exact decimal text `source_id_decimal:S:1`
+and explicit `source_has_id:L:1`), bulk provenance (explicit presence flag),
 and interface translations. Integer match matrices (column-major), actual
 principal strains, relative rotation, gap and exterior padding are
 derivation-time metadata. Opening the derived file is read-only with
@@ -87,3 +88,32 @@ Gzip WASM bytes: viewer 214,094 (<220,000), ordinary structure 193,110,
 separate interface solver 83,492, separate controller 54,835. Neither
 interface lane requested at first screen. No tag, deployment or release
 triggered.
+
+## External ExtXYZ reader: original signed-64 provenance IDs
+
+The output's newly assigned `id:I:1` is bounded to 100,000. The opaque
+original ID is different: `source_id_decimal:S:1` stores its canonical
+signed decimal string, with `source_has_id:L:1` false and placeholder
+`0` only for a missing original ID. The value never passes through
+a JavaScript Number, and the new atom IDs and coordinates are unchanged.
+
+The older development schema used `source_id:I:1`. Actual prior Rust
+output containing original ID 2147483648 fails ASE 3.26.0 with NumPy
+2.5.5: its ExtXYZ integer column is int32, even when the new ID is
+small. The changed native five-site fixture reopens in the actual
+atom-3d stream reader and ASE, preserving exact signed decimal IDs
+2147483648, 9007199254740993, −9223372036854775808, 17 and the absent ID
+flag. The independent ASE check compares all coordinates, cell, flags,
+new integer IDs, source rows and chemistry, including the 2.5 Å gap.
+See `benchmarks/check_interface_ase.py` for reproducible commands.
+This checks the targeted original-ID portability issue; arbitrary other
+wide numeric provenance fields and all external readers are not certified.
+
+Cloud Linux Rust 1.85.1 full suite: 163 passed, four ignored; integrated
+default entry gzip 218,556 bytes (<220,000). Chrome for Testing
+159.0.8154.112 headless SwiftShader executed the actual Interface UI
+download and the structure Worker reopen. The 12-site skew interface
+download was independently reopened by ASE 3.26.0 / NumPy 2.5.5.
+Both original source IDs above int32/JS precision and the missing-ID
+flags, all output atom IDs, coordinates, chemistry, cell and PBC matched.
+No M5 GPU performance claim or production deployment from this check.
