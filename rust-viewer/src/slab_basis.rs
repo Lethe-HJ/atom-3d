@@ -175,3 +175,328 @@ mod tests {
         assert!(p.geometry([DVec3::NAN, DVec3::Y, DVec3::Z]).is_err());
     }
 }
+
+// Geometry-only slab generation. The caller keeps the original chemistry
+// and topology in its source model; source_image indexes the expanded cell,
+// not the asymmetric unit, so every generated site has stable provenance.
+const MAX_SLAB_SITES: usize = 100_000;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SlabRequest {
+    pub miller: [i32; 3],
+    pub repeats: [u32; 3],
+    /// Lower, inclusive plane coordinate, in adjacent-plane spacings.
+    /// The upper face is termination + repeats[2] and is exclusive.
+    pub termination: f64,
+    /// Added projected cell height, not the nuclear-plane to nuclear-plane gap.
+    pub padding: f64,
+    pub normal_periodic: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SlabSite {
+    pub source_image: usize,
+    pub bulk_translation: [i64; 3],
+    pub cartesian: DVec3,
+}
+
+#[derive(Debug)]
+pub(crate) struct Slab {
+    pub basis: [DVec3; 3],
+    pub normal: DVec3,
+    pub pbc: [bool; 3],
+    pub projected_height: f64,
+    pub nuclear_span: f64,
+    pub plane_gap: f64,
+    pub sites: Vec<SlabSite>,
+}
+
+fn integer_cross([a, b, c]: [i64; 3], [x, y, z]: [i64; 3]) -> [i64; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+impl SlabRequest {
+    pub(crate) fn generate(
+        self,
+        basis: [DVec3; 3],
+        fractions: &[DVec3],
+    ) -> Result<Slab, &'static str> {
+        use glam::DMat3;
+
+        let [nu, nv, nw] = self.repeats;
+        let n = self
+            .repeats
+            .iter()
+            .try_fold(fractions.len(), |n, &r| n.checked_mul(r as usize))
+            .filter(|&n| n > 0 && n <= MAX_SLAB_SITES)
+            .ok_or("Slab site count exceeds the 100,000-site limit or is empty.")?;
+        if !self.termination.is_finite()
+            || !(-1.0..=1.0).contains(&self.termination)
+            || !self.padding.is_finite()
+            || !(0.0..=10_000.0).contains(&self.padding)
+        {
+            return Err("Slab termination or padding is outside the supported range.");
+        }
+        let p = PlaneBasis::new(self.miller)?;
+        let g = p.geometry(basis)?;
+        let bulk = DMat3::from_cols(basis[0], basis[1], basis[2]);
+        let cart = |t: [i64; 3]| bulk * DVec3::from_array(t.map(|x| x as f64));
+        let step = cart(p.step);
+        // Keep the full third lattice translation, including in-plane registry.
+        // Padding is added along the signed normal, never by stretching step.
+        let vectors = [
+            g.u * nu as f64,
+            g.v * nv as f64,
+            step * nw as f64 + g.normal * self.padding,
+        ];
+        let height = g.spacing * nw as f64 + self.padding;
+        let output = DMat3::from_cols(vectors[0], vectors[1], vectors[2]);
+        let output_inverse = output.inverse();
+        if !output_inverse.is_finite()
+            || (output_inverse * output - DMat3::IDENTITY)
+                .to_cols_array()
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > 1e-8)
+        {
+            return Err("Slab output cell is numerically ill-conditioned.");
+        }
+        let origin = step * self.termination - g.normal * (self.padding * 0.5);
+        let inverse_rows = [
+            integer_cross(p.v, p.step),
+            integer_cross(p.step, p.u),
+            p.miller,
+        ];
+        let mut sites = Vec::with_capacity(n);
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for (source_image, &f) in fractions.iter().enumerate() {
+            if !f.is_finite() || f.min_element() < 0.0 || f.max_element() >= 1.0 {
+                return Err("Slab requires finite wrapped base-cell fractional sites.");
+            }
+            // The integer transform is unimodular. Its inverse has these
+            // exact integer cofactor rows; no rounded Cartesian inversion.
+            let q = inverse_rows.map(|r| DVec3::from_array(r.map(|x| x as f64)).dot(f));
+            let shifts = [
+                -q[0].floor() as i64,
+                -q[1].floor() as i64,
+                (self.termination - q[2]).ceil() as i64,
+            ];
+            let relative = [
+                q[0] + shifts[0] as f64,
+                q[1] + shifts[1] as f64,
+                q[2] + shifts[2] as f64 - self.termination,
+            ];
+            if relative.iter().any(|&x| !(0.0..1.0).contains(&x)) {
+                return Err("Slab boundary is numerically ambiguous at this precision.");
+            }
+            for k in 0..nw {
+                let z = relative[2] + k as f64;
+                if z >= nw as f64 {
+                    return Err("Slab upper-face membership is numerically ambiguous.");
+                }
+                let h = z * g.spacing + self.padding * 0.5;
+                lo = lo.min(h);
+                hi = hi.max(h);
+                for j in 0..nv {
+                    for i in 0..nu {
+                        let [s, t, w] = [
+                            shifts[0] + i as i64,
+                            shifts[1] + j as i64,
+                            shifts[2] + k as i64,
+                        ];
+                        let mut translation: [i64; 3] = std::array::from_fn(|axis| {
+                            s * p.u[axis] + t * p.v[axis] + w * p.step[axis]
+                        });
+                        let mut cartesian = bulk * f + cart(translation) - origin;
+                        let out_fraction = output_inverse * cartesian;
+                        if !out_fraction.is_finite() || out_fraction.abs().max_element() > 1e9 {
+                            return Err("Slab Cartesian position is not representable.");
+                        }
+                        // Adding normal padding changes the tilted box's
+                        // lateral fractional coordinates. Wrap only in-plane,
+                        // recording the corresponding original bulk translation.
+                        let wrap_u = -out_fraction.x.floor() as i64;
+                        let wrap_v = -out_fraction.y.floor() as i64;
+                        cartesian += vectors[0] * wrap_u as f64 + vectors[1] * wrap_v as f64;
+                        for axis in 0..3 {
+                            translation[axis] +=
+                                wrap_u * nu as i64 * p.u[axis] + wrap_v * nv as i64 * p.v[axis];
+                        }
+                        sites.push(SlabSite {
+                            source_image,
+                            bulk_translation: translation,
+                            cartesian,
+                        });
+                    }
+                }
+            }
+        }
+        if !height.is_finite() || !vectors.iter().all(|v| v.is_finite()) {
+            return Err("Slab lattice is not finite.");
+        }
+        let nuclear_span = hi - lo;
+        Ok(Slab {
+            basis: vectors,
+            normal: g.normal,
+            pbc: [true, true, self.normal_periodic],
+            projected_height: height,
+            nuclear_span,
+            plane_gap: height - nuclear_span,
+            sites,
+        })
+    }
+}
+
+#[cfg(test)]
+mod slab_tests {
+    use super::*;
+
+    fn bulk() -> [DVec3; 3] {
+        [
+            DVec3::new(4., 0., 0.),
+            DVec3::new(2., 4., 0.),
+            DVec3::new(0., 0., 6.),
+        ]
+    }
+    fn request(miller: [i32; 3]) -> SlabRequest {
+        SlabRequest {
+            miller,
+            repeats: [1; 3],
+            termination: 0.0,
+            padding: 0.0,
+            normal_periodic: true,
+        }
+    }
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+    fn neighbors(basis: [DVec3; 3], pbc: [bool; 3], cutoff: f64) -> usize {
+        let mut count = 0;
+        for i in -3..=3 {
+            for j in -3..=3 {
+                for k in -3..=3 {
+                    if [i, j, k] == [0; 3] || [i, j, k].iter().zip(pbc).any(|(v, p)| *v != 0 && !p)
+                    {
+                        continue;
+                    }
+                    let d = basis[0] * i as f64 + basis[1] * j as f64 + basis[2] * k as f64;
+                    count += usize::from(d.length() < cutoff);
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn skew_repeat_keeps_periodic_registry() {
+        let r = request([1, 0, 0]);
+        let slab = r.generate(bulk(), &[DVec3::ZERO]).unwrap();
+        near(slab.projected_height, 8. / 5.0_f64.sqrt());
+        assert_eq!(slab.basis[2], bulk()[0]);
+        assert_eq!(neighbors(slab.basis, slab.pbc, 3.8), 0);
+        let mut invented = slab.basis;
+        invented[2] = slab.normal * slab.projected_height;
+        assert_eq!(neighbors(invented, slab.pbc, 3.8), 2);
+        assert_eq!(neighbors(invented, [true, true, false], 3.8), 0);
+        near((slab.basis[2] - invented[2] - bulk()[1] * 0.4).length(), 0.);
+        near(slab.basis[0].cross(slab.basis[1]).dot(slab.basis[2]), 96.);
+    }
+
+    #[test]
+    fn normal_padding_is_not_the_nuclear_plane_gap() {
+        let r = SlabRequest {
+            padding: 10.,
+            normal_periodic: false,
+            ..request([1, 0, 0])
+        };
+        let slab = r
+            .generate(
+                bulk(),
+                &[DVec3::new(0.25, 0., 0.), DVec3::new(0.75, 0., 0.)],
+            )
+            .unwrap();
+        let d = 8. / 5.0_f64.sqrt();
+        near(slab.projected_height, d + 10.);
+        near((slab.basis[2] - bulk()[0] - 10. * slab.normal).length(), 0.);
+        near(slab.nuclear_span, d / 2.);
+        near(slab.plane_gap, 10. + d / 2.);
+        assert_eq!(slab.pbc, [true, true, false]);
+        near(slab.sites[0].cartesian.dot(slab.normal), 5. + d / 4.);
+        near(slab.sites[1].cartesian.dot(slab.normal), 5. + 3. * d / 4.);
+    }
+
+    #[test]
+    fn high_index_half_open_and_repeated_cosets() {
+        let p = DVec3::new(0.125, 0.25, 0.5); // (235)·p = 3.5 exactly.
+        let r = SlabRequest {
+            termination: -0.5,
+            ..request([2, 3, 5])
+        };
+        let s = r.generate(bulk(), &[p]).unwrap();
+        assert_eq!(s.sites.len(), 1);
+        near(s.sites[0].cartesian.dot(s.normal), 0.);
+        let area = s.basis[0].cross(s.basis[1]).length();
+        near(area, 104.919016388832);
+        let doubled = SlabRequest {
+            repeats: [2, 1, 1],
+            ..r
+        }
+        .generate(bulk(), &[p])
+        .unwrap();
+        assert_eq!(doubled.sites.len(), 2);
+        near(doubled.basis[0].cross(doubled.basis[1]).length(), 2. * area);
+        near(
+            (doubled.sites[1].cartesian - doubled.sites[0].cartesian - s.basis[0]).length(),
+            0.,
+        );
+        assert_ne!(
+            doubled.sites[0].bulk_translation,
+            doubled.sites[1].bulk_translation
+        );
+        let opposite = SlabRequest {
+            miller: [-2, -3, -5],
+            ..r
+        }
+        .generate(bulk(), &[p])
+        .unwrap();
+        near((opposite.normal + s.normal).length(), 0.);
+        near(opposite.sites[0].cartesian.dot(opposite.normal), 0.);
+    }
+
+    #[test]
+    fn bounded_generation_and_provenance() {
+        let r = SlabRequest {
+            repeats: [2, 3, 4],
+            termination: 0.25,
+            padding: 2.,
+            ..request([2, -3, 5])
+        };
+        let f = [DVec3::new(0.13, 0.27, 0.46), DVec3::new(0.11, 0.2, 0.36)];
+        let s = r.generate(bulk(), &f).unwrap();
+        assert_eq!(s.sites.len(), 48);
+        let plane = PlaneBasis::new(r.miller).unwrap();
+        let a = glam::DMat3::from_cols(bulk()[0], bulk()[1], bulk()[2]);
+        let origin = a * DVec3::from_array(plane.step.map(|x| x as f64)) * r.termination - s.normal;
+        let mut seen = std::collections::HashSet::new();
+        let out = glam::DMat3::from_cols(s.basis[0], s.basis[1], s.basis[2]).inverse();
+        for site in &s.sites {
+            let fractional = out * site.cartesian;
+            assert!(fractional.min_element() >= -1e-9 && fractional.max_element() <= 1. + 1e-9);
+            assert!(seen.insert((site.source_image, site.bulk_translation)));
+            let source =
+                f[site.source_image] + DVec3::from_array(site.bulk_translation.map(|v| v as f64));
+            near((site.cartesian + origin - a * source).length(), 0.);
+            let h = site.cartesian.dot(s.normal);
+            assert!(h >= 1. - 1e-9 && h < s.projected_height - 1.);
+        }
+        assert!(SlabRequest {
+            repeats: [u32::MAX; 3],
+            ..r
+        }
+        .generate(bulk(), &f)
+        .is_err());
+        assert!(r.generate(bulk(), &[DVec3::NAN]).is_err());
+        assert!(r.generate(bulk(), &[DVec3::ONE]).is_err());
+        assert!(r.generate(bulk(), &[]).is_err());
+    }
+}

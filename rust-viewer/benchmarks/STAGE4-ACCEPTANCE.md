@@ -108,3 +108,35 @@ separate download action creates a new file.
 `ATOM3D_STANDARD_UI=1` uses the browser's download flow, verifies two named
 CIFs and opens both again; it also checks cancellation, replacement, and
 unchanged input. Add `ATOM3D_STANDARD_NARROW=1` for the 390px check.
+
+## Bounded slab site geometry (native Rust prototype)
+
+The geometry layer now accepts wrapped expanded base-cell fractions, signed
+Miller orientation, integer repeats along both in-plane directions and the
+third translation, a lower-inclusive termination, added normal padding, and an
+explicit normal PBC flag. It returns Cartesian positions and source-image /
+integer bulk-translation provenance, not the asymmetric-unit or viewport
+sample. Generation is capped at 100,000 sites before allocation. Source
+chemistry, declared bonds and disorder semantics are the responsibility of
+the later document-to-slab adapter; no download or active-model mutation is
+exposed by this prototype.
+
+The third lattice vector is the complete tilted bulk translation multiplied
+by its repeat count plus the requested padding along the signed normal. In
+the skew (100) example, the one-period volume is 96 Å³. Projecting its third
+vector onto the normal would invent two neighbors inside a 3.8 Å geometric
+cutoff, although the original periodic bulk has none. The native test verifies
+the original registry and uses the projected vector as a deliberately wrong
+control. A separate two-site case verifies 10 Å of added padding, actual
+nuclear-plane gap 10 + 4/√5 Å, and nonperiodic normal PBC. Added cell height
+and nuclear-plane gap must remain distinct in the UI.
+
+The high-index (235) fixture includes one lower-face site, excludes its upper
+periodic image, and yields two distinct source-translation cosets when the
+in-plane area is doubled. Native bounded-generation tests also check the
+signed opposite normal, provenance, in-plane fractional wrapping with a tilted
+padded lattice, finite coordinates, and over-budget inputs. All seven
+`slab_basis` tests passed on the M5 Mac using Rust and the pinned glam build,
+without opening a browser window. This is core geometry acceptance only.
+Worker revision/cancellation, chemistry, export/reopen with explicit PBC and
+browser integration remain gates before interface matching. No release/tag.
