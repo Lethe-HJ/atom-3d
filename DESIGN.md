@@ -39,3 +39,8 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
   from downloading. Label the two cell choices, reuse the lattice tolerance
   and cancel control, and show site-count and volume changes before the user
   downloads. Expire any prepared copy when its source revision changes.
+- Crystal cutting uses signed Miller indices, complete translation repeats,
+  and explicitly named added normal thickness, not an exact nuclear gap.
+  Keep normal PBC independent of thickness. A prepared result shows actual
+  area, height, nuclear gap and site count; only a separate download creates
+  the ExtXYZ copy. Parameter edits, cancel or source changes expire the copy.

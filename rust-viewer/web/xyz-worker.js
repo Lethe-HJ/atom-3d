@@ -229,6 +229,31 @@ function cifCommand(data) {
 
 self.onmessage = ({ data }) => {
   if (failed) return;
+  if (data.kind === 'cif-slab-prepare') {
+    const {requestId, request} = data;
+    if (!Number.isSafeInteger(requestId) || requestId <= 0) return;
+    try {
+      if (!cif || !cifReady || data.cifRevision !== cifRevision) {
+        throw new Error('晶胞修订已变化，请按当前结构重试。');
+      }
+      if (typeof scene.slab_copy !== 'function') {
+        throw new Error('晶体切面模块版本不匹配，请刷新页面。');
+      }
+      if (typeof request !== 'string' || !request.length || request.length > 1024) {
+        throw new Error('切面参数无效。');
+      }
+      const [json, bytes] = scene.slab_copy(request);
+      const report = JSON.parse(json);
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength !== report.bytes) {
+        throw new Error('切面输出字节长度无效。');
+      }
+      const blob = new Blob([bytes], {type:'chemical/x-xyz'});
+      self.postMessage({kind:'cif-slab-ready', requestId, cifRevision, report, blob});
+    } catch (error) {
+      self.postMessage({kind:'cif-slab-error', requestId, cifRevision, error:String(error)});
+    }
+    return;
+  }
   if (data.kind === 'cif-standard-prepare') {
     const {requestId, copy} = data;
     if (!Number.isSafeInteger(requestId) || requestId <= 0) return;

@@ -136,7 +136,8 @@ summary > span { margin-inline-start: auto; padding: 2px 4px; color: var(--muted
 .control-row:has(select) { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
 .control-row select { width: 100%; padding-inline: 6px; font-size: 12px; }
 #symmetry-tolerance { flex: 1 1 6rem; min-width: 0; }
-#symmetry-status { min-height: 2.5em; overflow-wrap: anywhere; }
+#symmetry-status, #slab-status { min-height: 2.5em; overflow-wrap: anywhere; }
+.lattice-repeats .slab-quantities { grid-template-columns: repeat(2,minmax(0,1fr)); }
 fieldset { min-inline-size: 0; margin: 6px 0; border: 1px solid #344655; border-radius: 6px; padding: 8px; }
 legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
 .edit-group, .batch-body { display: grid; gap: 5px; }
@@ -200,7 +201,8 @@ legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
 .lattice-values { white-space: pre-line; font-variant-numeric: tabular-nums; }
 .lattice-repeats > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .lattice-repeats label { min-width: 0; }
-.lattice-repeats input { width: 100%; min-width: 0; }
+.lattice-repeats input:not([type=checkbox]) { width: 100%; min-width: 0; }
+#slab-panel input[aria-invalid="true"] { border-color: #ffadad; }
 .lattice-repeats button { margin-top: 6px; }
 
 /* Unit-cell draft uses the existing inspector quantities and surface colors. */

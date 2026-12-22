@@ -106,5 +106,5 @@ mod feature_registry;
 ))]
 pub(crate) const EDIT_LIMIT: u32 = 100_000;
 
-#[cfg(test)]
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-structure")))]
 mod slab_basis;

@@ -54,7 +54,7 @@ pub(super) struct Panel {
     prepared: RefCell<Option<(Key, Mode, Blob)>>,
 }
 
-fn disabled(node: &Element, value: bool) {
+pub(super) fn disabled(node: &Element, value: bool) {
     if value {
         let _ = node.set_attribute("disabled", "");
     } else {
@@ -62,7 +62,7 @@ fn disabled(node: &Element, value: bool) {
     }
 }
 
-fn scope(app: &App) -> Option<(u32, u32)> {
+pub(super) fn scope(app: &App) -> Option<(u32, u32)> {
     let s = app.progressive.as_ref()?.cif_session.as_ref()?;
     (!s.changing() && app.import.is_some()).then_some((app.current_job, s.revision))
 }

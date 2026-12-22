@@ -47,6 +47,8 @@ mod lattice_browser;
 use lattice_browser::{LatticeInfo, LatticePanel};
 #[path = "cif_browser.rs"]
 mod cif_browser;
+#[path = "slab_browser.rs"]
+mod slab_browser;
 #[path = "symmetry_browser.rs"]
 mod symmetry_browser;
 
@@ -408,6 +410,7 @@ struct App {
     lattice_panel: LatticePanel,
     cif_panel: Option<cif_browser::Panel>,
     symmetry_panel: Option<symmetry_browser::Panel>,
+    slab_panel: Option<slab_browser::Panel>,
     gpu: Gpu,
     pick_frame: Option<SubmittedPickFrame>,
     fps_hud: FpsHud,
@@ -762,6 +765,9 @@ impl App {
     }
 
     fn sync_cif_panel(&self) {
+        if let Some(panel) = &self.slab_panel {
+            panel.sync(self);
+        }
         if let Some(panel) = &self.symmetry_panel {
             panel.sync(self);
         }
@@ -1634,6 +1640,12 @@ fn import_update(app: &mut App, message: &JsValue) -> Result<(), String> {
                 }
             }
             app.sync_editor_selection(false);
+            Ok(())
+        }
+        Some(k @ ("cif-slab-ready" | "cif-slab-error")) => {
+            if let Some(panel) = &app.slab_panel {
+                panel.reply(app, message, k.ends_with("-error"));
+            }
             Ok(())
         }
         Some(k @ ("cif-standard-ready" | "cif-standard-error")) => {
@@ -2584,6 +2596,7 @@ pub async fn start() -> Result<(), JsValue> {
         lattice_panel: LatticePanel::new(&document)?,
         cif_panel: cif_browser::Panel::new(&document).ok(),
         symmetry_panel: symmetry_browser::Panel::new(&document).ok(),
+        slab_panel: slab_browser::Panel::new(&document).ok(),
         gpu,
         pick_frame: None,
         fps_hud,
@@ -2742,6 +2755,7 @@ pub async fn start() -> Result<(), JsValue> {
     lattice_browser::bind(&state, &document, demo_source_count)?;
     cif_browser::bind(&state, &document)?;
     symmetry_browser::bind(&state, &document)?;
+    slab_browser::bind(&state, &document)?;
     cif_browser::bind_draft(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_viewport_drop(&state, &canvas)?;

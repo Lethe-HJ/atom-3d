@@ -2241,6 +2241,178 @@ try {
     console.log('Standard-copy UI: real named primitive and conventional downloads, reopen, source unchanged, cancel and replacement invalidation.');
   }
 
+  if (process.env.ATOM3D_SLAB_UI === '1') {
+    const el=id=>'document.getElementById('+JSON.stringify(id)+')';
+    const prep=el('slab-prepare'), save=el('slab-save'), cancel=el('slab-cancel'), status=el('slab-status');
+    const h=el('slab-h'), cut=el('slab-cut'), nu=el('slab-nu'), nw=el('slab-nw');
+    if(process.env.ATOM3D_SLAB_NARROW==='1') await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+    await js(`(()=>{
+      const Native=window.Worker;
+      window.slabProbe={delay:0,requests:0,replies:0};
+      window.Worker=class extends Native{
+        constructor(...args){super(...args);this.addEventListener('message',({data})=>{if(data.kind==='cif-slab-ready')slabProbe.replies++;});}
+        postMessage(packet,...rest){
+          if(packet.kind==='cif-slab-prepare'){
+            slabProbe.requests++;
+            if(slabProbe.delay){setTimeout(()=>super.postMessage(packet,...rest),slabProbe.delay);return;}
+          }
+          return super.postMessage(packet,...rest);
+        }
+      };
+    })()`);
+    const original=join(root,'skew-slab-ui.cif');
+    const fixture=[
+      'data_slab','_cell_length_a 4','_cell_length_b 4.47213595499958','_cell_length_c 6',
+      '_cell_angle_alpha 90','_cell_angle_beta 90','_cell_angle_gamma 63.43494882292201',
+      '_space_group_IT_number 1','loop_','_atom_site_label','_atom_site_type_symbol',
+      '_atom_site_fract_x','_atom_site_fract_y','_atom_site_fract_z',
+      'Fe1 Fe2+ .25 .125 .375','O1 O2- .75 .25 .125','',
+    ].join('\n');
+    await writeFile(original,fixture);
+    await choose(original);
+    await poll('!'+prep+'.disabled && '+state('importDrawn')+' === "2"');
+    await js(el('lattice-panel')+'.open=true');
+    const set=(node,value)=>js(node+'.value='+JSON.stringify(String(value))+';'+node+'.dispatchEvent(new Event("input",{bubbles:true}))');
+    assert.equal(await js(save+'.disabled'),true);
+    assert.equal(await js('slabProbe.requests'),0);
+    if(process.env.ATOM3D_SLAB_NARROW==='1'){
+      assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'),true);
+      const g=await js(`(()=>{const n=document.getElementById('slab-padding'),f=n.closest('fieldset');return {width:n.getBoundingClientRect().width,scroll:f.scrollWidth,client:f.clientWidth,over:[...f.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>f.getBoundingClientRect().right+1).map(e=>[e.id,e.tagName,e.getBoundingClientRect().width])};})()`); assert.ok(g.width>0&&g.scroll<=g.client+1,JSON.stringify(g));
+    }
+    await set(h,0);
+    await js(prep+'.click()');
+    await poll(status+'.textContent.includes("不能同时为零") && '+save+'.disabled');
+    assert.equal(await js('document.activeElement.id'),'slab-h');
+    assert.equal(await js(h+'.getAttribute("aria-invalid")'),'true');
+    await set(h,1);await set(cut,-.25);await set(nu,2);await set(nw,2);
+    assert.equal(await js(h+'.hasAttribute("aria-invalid")'),false);
+    const snapshot=(await metrics()).snapshotSequence;
+    await js(prep+'.focus()');
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});
+    await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
+    await poll('!'+save+'.disabled && '+status+'.textContent.includes("8 位点")').catch(async error=>{throw Error(error.message+' / '+await js(status+'.textContent')+' / '+JSON.stringify(await js('({probe:slabProbe,focus:document.activeElement.id,disabled:document.getElementById("slab-prepare").disabled})')));});
+    assert.match(await js(status+'.textContent'),/法向盒高 17\.155 Å · 核面间隙 11\.789 Å。法向非周期/);
+    assert.equal((await metrics()).snapshotSequence,snapshot);
+    if(process.env.ATOM3D_SLAB_SCREENSHOT){
+      await js(el('slab-panel')+'.scrollIntoView({block:"center"})');
+      const {data}=await send('Page.captureScreenshot',{format:'png'});
+      await writeFile(process.env.ATOM3D_SLAB_SCREENSHOT,Buffer.from(data,'base64'));
+    }
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+    await js(save+'.click()');
+    let path;
+    for(let i=0;i<100;i++){
+      const name=(await readdir(root)).find(n=>n.startsWith('atom-3d-slab-')&&n.endsWith('.extxyz'));
+      if(name){path=join(root,name);break;}
+      await sleep(50);
+    }
+    assert.ok(path,'slab copy was not downloaded');
+    const data=await readFile(path,'utf8');
+    assert.match(data,/pbc="T T F"/);
+    assert.equal(data.trimEnd().split('\n').length,10);
+    assert.equal(await readFile(original,'utf8'),fixture);
+    await set(nu,100000);
+    assert.equal(await js(save+'.disabled'),true);
+    await js(prep+'.click()');
+    await poll(status+'.textContent.includes("100000 个位点") && '+save+'.disabled');
+    await set(nu,2);
+    await js('slabProbe.delay=1500;'+prep+'.click()');
+    await poll('!'+cancel+'.disabled');
+    await js(cancel+'.click()');
+    await poll(status+'.textContent.includes("已取消准备") && '+save+'.disabled');
+    await js('slabProbe.delay=0;'+el('slab-periodic')+'.click();'+prep+'.click()');
+    await poll('!'+save+'.disabled && '+status+'.textContent.includes("法向周期")');
+    await poll('slabProbe.replies>=3');
+    assert.match(await js(status+'.textContent'),/法向周期。$/);
+    await js('slabProbe.delay=1500;'+prep+'.click()');
+    await poll('!'+cancel+'.disabled');
+    await choose(path);
+    await poll(state('importDrawn')+' === "8" && '+el('structure')+'.textContent.includes("atom-3d-slab")');
+    assert.equal(await js(save+'.disabled'),true);
+    assert.equal(await readFile(original,'utf8'),fixture);
+    await choose(single);
+    await poll(state('importDrawn')+' === "1"');
+    console.log("Slab UI: keyboard prepare, invalid/over-budget, real download/reopen, parameter/cancel/replacement stale-result guard.");
+  }
+
+  if (process.env.ATOM3D_SLAB_WORKER === '1') {
+    const result = await js(String.raw`(async()=>{
+      const owned=[];
+      const start=()=>{const w=new Worker('./xyz-worker.js',{type:'module'});owned.push(w);return w;};
+      const call=(w,data,accept=()=>true)=>new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('slab Worker timeout: '+data.kind)),12000);
+        w.onmessage=({data:reply})=>{if(reply.kind==='error'||accept(reply)){clearTimeout(timer);resolve(reply);}};
+        w.onerror=()=>{clearTimeout(timer);reject(Error('slab Worker load failed'));};
+        w.postMessage(data);
+      });
+      const fixture=[
+        'data_slab','_cell_length_a 4','_cell_length_b 4.47213595499958','_cell_length_c 6',
+        '_cell_angle_alpha 90','_cell_angle_beta 90','_cell_angle_gamma 63.43494882292201',
+        '_space_group_IT_number 1','loop_','_atom_site_label','_atom_site_type_symbol',
+        '_atom_site_fract_x','_atom_site_fract_y','_atom_site_fract_z','_atom_site_occupancy',
+        'Fe1 Fe2+ .25 .125 .375 1','O1 O2- .75 .25 .125 1','Vac C .5 .5 .5 0','',
+      ].join('\n');
+      const source=new File([fixture],'skew.cif');
+      try{
+        const w=start(), opened=await call(w,{kind:'cif',file:source,cifEditProtocol:1});
+        const rev=opened.cifRevision;
+        const request={miller:[1,0,0],repeats:[2,1,2],termination:-.25,padding:10,normalPeriodic:false};
+        const prepare=(id,revision,params)=>call(w,{kind:'cif-slab-prepare',requestId:id,cifRevision:revision,request:JSON.stringify(params)});
+        const original=await call(w,{kind:'cif-symmetry-input',requestId:1,cifRevision:rev});
+        const build=async(periodic,id,revision)=>{
+          const p=await prepare(id,revision,{...request,normalPeriodic:periodic});
+          if(p.kind!=='cif-slab-ready')throw Error(p.error||p.kind);
+          const file=new File([p.blob],'slab.extxyz');
+          const text=await file.text();
+          const worker=start();
+          let metadata;
+          const opened=await call(worker,{kind:'open',file,extended:true},r=>{
+            if(r.metadata) metadata={lattice:[...r.metadata.lattice],pbc:[...r.metadata.pbc],hasIds:r.metadata.hasIds};
+            return r.kind==='progress'&&r.done;
+          });
+          const rows=[];
+          for(let row=0;row<opened.parsed;row++){
+            const reply=await call(worker,{kind:'source-row',row});
+            rows.push(reply.text);
+          }
+          return {report:p.report,bytes:p.blob.size,text,metadata,rows,parsed:opened.parsed};
+        };
+        const nonperiodic=await build(false,2,rev), periodic=await build(true,3,rev);
+        const bad=await prepare(4,rev,{...request,repeats:[100001,1,1]});
+        const malformed=await prepare(5,rev,{...request,miller:[0,0,0]});
+        const current=await call(w,{kind:'cif-symmetry-input',requestId:6,cifRevision:rev});
+        const repeated=await call(w,{kind:'cif-change',command:'repeats',requestId:7,cifRevision:rev,values:[3,2,1]});
+        const stale=await prepare(8,rev,request);
+        const after=await build(false,9,repeated.cifRevision);
+        return {nonperiodic,periodic,bad,malformed,stale,repeated:repeated.cifRevision,
+          repeatInvariant:after.text===nonperiodic.text,inputPreserved:original.cell===current.cell,filePreserved:(await source.text())===fixture};
+      }finally{owned.forEach(w=>w.terminate());}
+    })()`);
+    for(const [key,pbc] of [['nonperiodic',[1,1,0]],['periodic',[1,1,1]]]){
+      const x=result[key];
+      assert.equal(x.parsed,8);
+      assert.deepEqual(x.metadata.pbc,pbc);
+      assert.equal(x.metadata.hasIds,true);
+      assert.equal(x.report.bytes,x.bytes);
+      assert.equal(x.report.sites,8);
+      assert.ok(Math.abs(x.report.projectedHeight-(16/Math.sqrt(5)+10))<1e-9);
+      assert.ok(Math.abs(x.report.planeGap-(10+4/Math.sqrt(5)))<1e-9);
+      const a=x.metadata.lattice;
+      const n=[2/Math.sqrt(5),-1/Math.sqrt(5),0];
+      assert.ok(Math.abs(a[6]-(8+10*n[0]))<1e-9);
+      assert.ok(Math.abs(a[7]-10*n[1])<1e-9);
+      assert.deepEqual(x.rows.map(row=>row.trim()),x.text.trimEnd().split('\n').slice(2));
+      assert.deepEqual(x.rows.map(row=>row.trim().split(/\s+/)[5]),['Fe2+','Fe2+','Fe2+','Fe2+','O2-','O2-','O2-','O2-']);
+      assert.deepEqual(x.rows.map(row=>Number(row.trim().split(/\s+/)[12])),[2,2,2,2,-2,-2,-2,-2]);
+    }
+    for(const k of ['bad','malformed','stale']) assert.equal(result[k].kind,'cif-slab-error');
+    assert.equal(result.stale.cifRevision,result.repeated);
+    assert.equal(result.repeatInvariant,true);
+    assert.equal(result.inputPreserved,true);
+    assert.equal(result.filePreserved,true);
+    console.log('Slab Worker: actual ExtXYZ reopen, 8 rows, PBC, oxidation, tilted lattice, source/revision preserved.');
+  }
+
   if (process.env.ATOM3D_STANDARD_COPY === '1') {
     const result = await js(String.raw`(async()=>{
       const make = name => new Worker('./'+name,{type:'module'});

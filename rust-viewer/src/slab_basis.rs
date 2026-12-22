@@ -181,7 +181,8 @@ mod tests {
 // not the asymmetric unit, so every generated site has stable provenance.
 const MAX_SLAB_SITES: usize = 100_000;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SlabRequest {
     pub miller: [i32; 3],
     pub repeats: [u32; 3],

@@ -202,6 +202,33 @@
                   <p id="symmetry-status" class="fine lattice-values" role="status">尚未检测当前晶胞。</p>
                 </fieldset>
                 <!-- end-feature:symmetry -->
+                <fieldset id="slab-panel" class="lattice-repeats" aria-describedby="slab-help slab-status">
+                  <legend>晶体切面 (Slab)</legend>
+                  <p id="slab-help" class="fine">按有向 Miller 指数切取完整基胞，保留斜晶格平移；附加厚度不是核面间隙。</p>
+                  <div>
+                    <label>h <input id="slab-h" type="number" min="-512" max="512" step="1" value="1" aria-describedby="slab-status" disabled></label>
+                    <label>k <input id="slab-k" type="number" min="-512" max="512" step="1" value="0" aria-describedby="slab-status" disabled></label>
+                    <label>l <input id="slab-l" type="number" min="-512" max="512" step="1" value="0" aria-describedby="slab-status" disabled></label>
+                  </div>
+                  <p class="fine">完整周期重复数（u、v 面内；w 沿第三平移）</p>
+                  <div>
+                    <label>u <input id="slab-nu" type="number" min="1" max="100000" step="1" value="1" aria-describedby="slab-status" disabled></label>
+                    <label>v <input id="slab-nv" type="number" min="1" max="100000" step="1" value="1" aria-describedby="slab-status" disabled></label>
+                    <label>w <input id="slab-nw" type="number" min="1" max="100000" step="1" value="1" aria-describedby="slab-status" disabled></label>
+                  </div>
+                  <div class="slab-quantities">
+                    <label>起始切面 (d)<input id="slab-cut" type="number" min="-1" max="1" step="any" value="0" aria-describedby="slab-help slab-status" disabled></label>
+                    <label>法向附加厚度 (Å)<input id="slab-padding" type="number" min="0" max="10000" step="any" value="10" aria-describedby="slab-help slab-status" disabled></label>
+                  </div>
+                  <label class="control-row"><input id="slab-periodic" type="checkbox" disabled> 法向周期边界</label>
+                  <p class="fine">最多 100000 位点，生成独立 ExtXYZ，不改当前结构。</p>
+                  <section class="button-row">
+                    <button id="slab-prepare" type="button" disabled>准备切面</button>
+                    <button id="slab-cancel" type="button" disabled>取消准备</button>
+                    <button id="slab-save" type="button" disabled>下载 ExtXYZ</button>
+                  </section>
+                  <p id="slab-status" class="fine lattice-values" role="status">尚未准备当前晶胞切面。</p>
+                </fieldset>
               </div>
             </div>
           </details>

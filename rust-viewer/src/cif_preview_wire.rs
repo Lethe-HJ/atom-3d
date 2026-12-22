@@ -95,6 +95,38 @@ impl CifPreview {
         cif::standard_copy::prepare(history, input).map_err(js_error)
     }
 
+    /// Read-only prepared ExtXYZ copy: a small report and independent bytes.
+    /// Only the structure lane links the slab generator. No coordinates are
+    /// copied into the viewer WASM or serialized into a second large JSON.
+    pub fn slab_copy(&self, input: &str) -> Result<js_sys::Array, JsValue> {
+        if input.len() > 1024 {
+            return Err(js_error("Slab request exceeds its input budget."));
+        }
+        let request: crate::slab_basis::SlabRequest =
+            serde_json::from_str(input).map_err(js_error)?;
+        let history = self
+            .history
+            .as_ref()
+            .ok_or_else(|| js_error("No completed CIF base cell."))?;
+        let copy = cif::slab_copy::prepare(history, request).map_err(js_error)?;
+        let slab = &copy.geometry;
+        let report = serde_json::json!({
+            "sites": slab.sites.len(), "pbc": slab.pbc,
+            "normal": slab.normal.to_array(),
+            "area": slab.basis[0].cross(slab.basis[1]).length(),
+            "projectedHeight": slab.projected_height,
+            "nuclearSpan": slab.nuclear_span,
+            "planeGap": slab.plane_gap,
+            "padding": request.padding,
+            "bytes": copy.extxyz.len(),
+        })
+        .to_string();
+        let result = js_sys::Array::new();
+        result.push(&JsValue::from_str(&report));
+        result.push(&js_sys::Uint8Array::from(copy.extxyz.as_bytes()));
+        Ok(result)
+    }
+
     pub fn declared(&self) -> u32 {
         let r = self.repeats.map(u64::from);
         (self.occupied.len() as u64 * r[0] * r[1] * r[2]) as u32

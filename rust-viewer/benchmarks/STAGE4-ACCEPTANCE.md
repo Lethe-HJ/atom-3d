@@ -162,3 +162,35 @@ by the real ExtXYZ reader before output, with 100,000-site and 32 MiB limits.
 Ten slab-related Rust tests passed on the Mac without opening a window.
 This is still a native-only prototype; Worker/UI download, stale result
 invalidation, actual browser reopening and interface integration are pending.
+
+## Slab Worker and browser download
+
+CIF lattice inspector now has a separate slab section. The signed Miller
+indices, integer repeats, lower-inclusive termination, added normal thickness
+and normal PBC are explicit inputs. The structure Worker alone links the
+generator. It returns a small JSON report and an independent Uint8Array which
+is wrapped in a Blob in the Worker; the main UI retains the report/Blob only,
+not the full atom array. Preparation is explicit, revision-scoped, bounded to
+100,000 sites/32 MiB, and separate from download. Cancel invalidates the result
+instead of claiming to interrupt a synchronous Rust call. Parameter edits and
+source replacement expire prepared copies; no source mutation or network
+transfer occurs.
+
+On M5/16 GiB Chrome native headless (Apple metal-3, no fallback),
+`ATOM3D_SLAB_WORKER=1` verifies actual Worker ExtXYZ reopen with both PBC
+choices, exact rows/ions/source IDs and tilted lattice, source and repeat
+invariance, invalid and oversized requests and stale revisions.
+`ATOM3D_SLAB_UI=1` verifies Enter-key preparation, accessible validation,
+download of a named extxyz file, source/snapshot unchanged, canceled late
+reply versus immediate periodic retry, invalidation upon parameter change
+and replacement, and actual browser reopen. The same UI smoke passes with
+`ATOM3D_SLAB_NARROW=1` (390 px, including fieldset overflow check). A narrow
+overflow was traced to a shared numeric input width rule applying to the
+checkbox; it is now restricted to non-checkbox inputs.
+
+Exact branch native tests: 147 passed, 4 ignored (including 10 slab tests).
+Default entry WASM is 214,083 gzip bytes, below the 220,000-byte budget;
+structure WASM is 193,520 gzip bytes. A generic main-lane JSON serializer
+initially pushed the entry to 221,016 bytes; validated finite numeric/boolean
+request formatting avoids that dependency. Geometry and export computation
+remain Rust/WASM in the structure Worker. No tag or public deployment.
