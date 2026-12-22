@@ -51,3 +51,10 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
   prepare and download are distinct actions. The UI and calculation each
   load their own Rust/WASM lane only on explicit use. Changing input or
   closing/canceling ends the Worker and invalidates its results.
+- Image export belongs beside the view tools. Keep the existing popover,
+  explicit preparation and separate download. Preserve the view and the
+  same scientific layers, and show captured dimensions before saving.
+  Size options reflect the submitted drawable (including DPR), the current
+  sample mode and device/budget limits. Smaller exact-aspect alternatives
+  are explicit, not a silent quality change. Show captured atom coverage for
+  partial or sampled views, not a count obtained from a later scene.

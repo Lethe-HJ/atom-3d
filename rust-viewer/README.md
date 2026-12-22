@@ -10,6 +10,7 @@ With Rust 1.85.1 and matching wasm-bindgen CLI:
 ~~~sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.100 --locked
+npm ci --prefix tools --include=dev --ignore-scripts
 ./build.sh
 python3 -m http.server 8080 --bind 127.0.0.1 --directory dist
 ~~~
@@ -22,7 +23,7 @@ not performance guarantees. Strict ExtXYZ and first-record V2000 MOL/SDF also
 open locally; use the separate trajectory picker for multi-frame XYZ/ExtXYZ.
 The built-in LiFePO₄ crystal shows its 28 atoms and unit cell.
 
-## Read-only CIF preview
+## CIF preview and derived crystal workflows
 
 Choose or drop a local single-block CIF 1.1 file (ASCII, max 32 MiB).
 The structure Worker reads bounded blocks, preserves source-site labels and
@@ -40,8 +41,36 @@ When a file states site multiplicity, known rounded special positions
 (e.g. 0.3333) may be deduplicated within a documented 1e-4 fractional
 tolerance, keeping the source coordinates and marking that approximation.
 Unsupported or incomplete data fails without replacing the previous document.
-CIF editing, derived export, visualization of disorder configurations and
-CIF bond inference are not enabled. See [acceptance](benchmarks/CIF-ACCEPTANCE.md).
+The lattice inspector offers explicit cell edits, virtual supercell and P1
+derived copies for supported CIF input. Its on-demand symmetry solver detects
+space groups without editing the source; refined primitive and conventional
+cell preparation are separate actions and downloads. Ordered CIF periodic
+coordination contacts are a display heuristic, not authoritative bond order.
+Source-declared bond geometry, partial occupancy and disorder are subject to
+the documented export/analysis guards. See [CIF acceptance](benchmarks/CIF-ACCEPTANCE.md)
+and [crystal analysis acceptance](benchmarks/STAGE4-ACCEPTANCE.md).
+
+### 晶体切面与界面匹配
+
+在 CIF 晶格面板填写有向 Miller 指数、三个完整平移周期重复数、起始切面位置、
+法向附加厚度与独立的法向 PBC。准备后显示位点数、面积、法向盒高与核面间隙，
+再独立下载 ExtXYZ，不修改源晶体。最多 100,000 位点；不静默丢弃声明键、部分占据、
+无序或混合已知/未知氧化态。切面是有向平面的几何派生，不计算能量。
+
+从「其他打开方式 → 晶体界面匹配」选择两个明确 PBC T T F 的有序 ExtXYZ 切面。
+有界搜索比较整数超胞、相对取向和薄膜主应变（基底刚性不变），可键盘选择候选，
+设定核面接触间距和外部附加厚度后生成独立 ExtXYZ。行列式上限 16，最多 16 个匹配，
+不保证任意角度全局最优，不做能量弛豫或任意原子排布优化。界面控制与计算分别用
+独立按需 Rust/WASM 模块，当前结构不被替换。见 [界面验收](benchmarks/INTERFACE-ACCEPTANCE.md)。
+
+### 导出高清 PNG
+
+视图工具「导出 PNG」提供支持的 1×、2× 或精确同比例备选像素尺寸，允许透明背景。
+真实 wgpu 离屏绘制复用当前相机、原子键、晶胞和电荷密度等值面；截取当前实际绘制
+采样而不是补绘全部原子。导出不会扩大或改变当前画布，也不会静默降低抗锯齿质量。
+显式准备后再下载，按需加载编码 Worker。默认开发构建启用；使用
+`ATOM3D_IMAGE_UI=0 ./build.sh` 可构建不显示此控件的对照版。见
+[PNG 验收](benchmarks/IMAGE-EXPORT-ACCEPTANCE.md)。
 
 ## Edit and export
 
@@ -195,4 +224,4 @@ documents the exact file and the M5 acceptance procedure. See the [current roadm
 
 内置 LiFePO₄ 可按 a/b/c 分别设置复制倍数，生成最多 2,000 万虚拟原子的超胞，
 只存源原子并复用已有 LOD。超胞绘制外框；面板参数仍以源晶胞为准。
-导入的结构目前支持检查既有晶格，不在此面板编辑晶格或生成超胞。
+导入的 ExtXYZ 晶格支持检查；受支持的 CIF 另有基胞编辑、虚拟重复及派生导出（见上方）。

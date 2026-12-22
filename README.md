@@ -7,8 +7,8 @@ atom-3d 是在浏览器本地查看和编辑原子、分子与晶体结构的项
 
 ## 新开发入口：Rust / WASM + wgpu
 
-运行 `./rust-viewer/build.sh`，再以静态站点方式打开 `rust-viewer/dist/`。安装、运行和测试见
-[Rust 查看器说明](rust-viewer/README.md)。R0 支持 LiFePO₄ 示例和小型单帧 XYZ 导入。
+运行 `rust-viewer/build.sh`（先安装固定构建依赖），再以静态站点方式打开 `rust-viewer/dist/`。安装、运行和测试见
+[Rust 查看器说明](rust-viewer/README.md)。集成开发版包含本地渐进导入、晶体分析、切面、界面匹配及高清 PNG 导出。开发分支不代表公网已更新。
 架构见 [开发基线](docs/ARCHITECTURE.md)，阶段与验收见 [路线图](docs/ROADMAP.md)。
 
 ## 旧 Vue / Three.js 示例（独立参考）

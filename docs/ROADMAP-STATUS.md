@@ -23,3 +23,15 @@
 ## 电荷密度（新增）
 
 本地 VASP CHGCAR 总电子密度、硅实测样本与可调阈值面板已接入预览。Rust/WASM Worker 保留体素网格并生成 Surface Nets，wgpu 上传索引网格；已验证斜晶胞坐标、逆转置法线及电子数归一化。只渲染第一份总密度，裁切单元边界；磁化密度、CUBE、等值差和无缝跨晶胞暂未实现。
+
+
+## 2026-12-22 集成开发版补充（未打 tag，未部署公网）
+
+这里的第四/第五阶段是后续晶体功能路线，不是上方 12-18 原路线里程碑的重新计数。
+已验证：有序 CIF 导入与基胞编辑、对称性搜索和精修原胞/常规晶胞派生、带 PBC 的
+晶体切面 ExtXYZ、界面匹配（基底刚性、薄膜变形）和实际高清 PNG。参见
+[晶体切面](../rust-viewer/benchmarks/STAGE4-ACCEPTANCE.md)、
+[晶体界面](../rust-viewer/benchmarks/INTERFACE-ACCEPTANCE.md)、
+[PNG](../rust-viewer/benchmarks/IMAGE-EXPORT-ACCEPTANCE.md)。
+这些是支持范围内的开发验收，并非任意 CIF/ExtXYZ 全语义、无限超胞或所有原路线性能门槛已完成。
+普通大场景仍按 LOD 绘制，高清 PNG 显示实际绘制覆盖，不代表全原子 60 FPS。

@@ -41,6 +41,25 @@ const ATOM_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
 const _: () = assert!(std::mem::size_of::<Instance>() == crate::atom_upload::RECORD_BYTES);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
+#[cfg(any(feature = "png-capture-probe", feature = "png-ui"))]
+#[path = "gpu_png_probe.rs"]
+mod png_probe;
+
+#[cfg(feature = "png-ui")]
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureCoverage {
+    pub total: Option<u32>,
+    pub loaded: Option<u32>,
+    pub partial: bool,
+    pub virtual_atoms: bool,
+}
+
+const VIEW_CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.035,
+    g: 0.055,
+    b: 0.08,
+    a: 1.0,
+};
 const SAMPLE_COUNTS: [u32; 2] = [1, 4];
 // Bound the temporary MSAA color/depth allocation to roughly 256 MiB at 4K.
 const MAX_SHELL_MSAA_PIXELS: u64 = 8_388_608;
@@ -68,6 +87,8 @@ impl GpuMesh {
 }
 
 pub struct Gpu {
+    #[cfg(feature = "png-capture-probe")]
+    probe_detached: bool,
     pipelines: PipelineSet,
     shell_msaa: Option<(wgpu::TextureView, wgpu::TextureView)>,
     shell: MeshSlot<GpuMesh>,
@@ -141,7 +162,13 @@ impl Gpu {
         let config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("WebGPU 设备不支持此画布。")?;
-        surface.configure(&device, &config);
+        #[cfg(feature = "png-capture-probe")]
+        let probe_detached = png_probe::detached();
+        #[cfg(not(feature = "png-capture-probe"))]
+        let probe_detached = false;
+        if !probe_detached {
+            surface.configure(&device, &config);
+        }
         let depth = depth_target(&device, 1, 1, 1);
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera"),
@@ -217,6 +244,8 @@ impl Gpu {
             return Err(format!("WebGPU 渲染管线初始化失败：{error}"));
         }
         Ok(Self {
+            #[cfg(feature = "png-capture-probe")]
+            probe_detached,
             pipelines,
             shell_msaa: None,
             shell: MeshSlot::default(),
@@ -260,7 +289,9 @@ impl Gpu {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        if !self.is_probe_detached() {
+            self.surface.configure(&self.device, &self.config);
+        }
         self.depth = depth_target(&self.device, width, height, 1);
         self.shell_msaa = None;
     }
@@ -503,6 +534,17 @@ impl Gpu {
         true
     }
 
+    fn is_probe_detached(&self) -> bool {
+        #[cfg(feature = "png-capture-probe")]
+        {
+            self.probe_detached
+        }
+        #[cfg(not(feature = "png-capture-probe"))]
+        {
+            false
+        }
+    }
+
     pub fn draw(
         &mut self,
         view: &View,
@@ -512,20 +554,25 @@ impl Gpu {
         monochrome: bool,
         show_bonds: bool,
         show_cell: bool,
+        #[cfg(feature = "png-ui")] coverage: CaptureCoverage,
     ) -> Result<bool, String> {
         if self.is_lost() {
             return Err("WebGPU 设备已断开，请重新加载页面。".into());
         }
-        let frame = match self.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&self.device, &self.config);
-                self.surface
-                    .get_current_texture()
-                    .map_err(|e| format!("恢复画布失败：{e}"))?
-            }
-            Err(wgpu::SurfaceError::Timeout) => return Ok(false),
-            Err(e) => return Err(format!("WebGPU 绘制失败：{e}")),
+        let frame = if self.is_probe_detached() {
+            None
+        } else {
+            Some(match self.surface.get_current_texture() {
+                Ok(frame) => frame,
+                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                    self.surface.configure(&self.device, &self.config);
+                    self.surface
+                        .get_current_texture()
+                        .map_err(|e| format!("恢复画布失败：{e}"))?
+                }
+                Err(wgpu::SurfaceError::Timeout) => return Ok(false),
+                Err(e) => return Err(format!("WebGPU 绘制失败：{e}")),
+            })
         };
         let (view, projection) =
             view.matrices(self.config.width as f32 / self.config.height as f32);
@@ -546,9 +593,6 @@ impl Gpu {
                 ],
             }),
         );
-        let color = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let mesh_visible = shell.is_some_and(|mesh| mesh.opacity > 0.0 && mesh.count > 0);
         let [w, h] = [self.config.width, self.config.height];
         let aa = mesh_visible && u64::from(w) * u64::from(h) <= MAX_SHELL_MSAA_PIXELS;
@@ -583,29 +627,79 @@ impl Gpu {
                 && self.atom_storage.is_some(),
             mesh_visible,
         );
-        let (pass_color, pass_depth, resolve) = match &self.shell_msaa {
-            Some((c, d)) => (c, d, Some(&color)),
-            None => (&color, &self.depth, None),
-        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("view commands"),
             });
+        let layers = SceneLayers {
+            mode,
+            cell_vertices,
+            show_bonds,
+            mesh: shell.filter(|_| mesh_visible),
+        };
+        if let Some(frame) = &frame {
+            let color = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let (pass_color, pass_depth, resolve) = match &self.shell_msaa {
+                Some((c, d)) => (c, d, Some(&color)),
+                None => (&color, &self.depth, None),
+            };
+            self.encode_scene_pass(
+                &mut encoder,
+                SceneTargets {
+                    color: pass_color,
+                    depth: pass_depth,
+                    resolve,
+                    clear: VIEW_CLEAR,
+                },
+                &layers,
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(frame) = frame {
+            frame.present();
+        }
+        // Optional capture uses the same uploaded geometry and camera, but
+        // independent validation and submission, before any later frame writes.
+        #[cfg(any(feature = "png-capture-probe", feature = "png-ui"))]
+        png_probe::submit(
+            self,
+            &layers,
+            #[cfg(feature = "png-ui")]
+            coverage,
+        );
+        Ok(true)
+    }
+
+    fn encode_scene_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: SceneTargets<'_>,
+        layers: &SceneLayers<'_>,
+    ) {
+        let SceneTargets {
+            color,
+            depth,
+            resolve,
+            clear,
+        } = targets;
+        let SceneLayers {
+            mode,
+            cell_vertices,
+            show_bonds,
+            mesh,
+        } = *layers;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("structure frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: pass_color,
+                    view: color,
                     resolve_target: resolve,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.035,
-                            g: 0.055,
-                            b: 0.08,
-                            a: 1.0,
-                        }),
-                        store: if aa {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: if resolve.is_some() {
                             wgpu::StoreOp::Discard
                         } else {
                             wgpu::StoreOp::Store
@@ -613,7 +707,7 @@ impl Gpu {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: pass_depth,
+                    view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -652,7 +746,7 @@ impl Gpu {
                 pass.set_vertex_buffer(0, atoms.slice(..));
                 pass.draw(0..6, 0..self.atom_count);
             }
-            if let Some(mesh) = shell.filter(|_| mesh_visible) {
+            if let Some(mesh) = mesh {
                 if let (Some(vertices), Some(indices)) = (&mesh.vertices, &mesh.indices) {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -669,10 +763,21 @@ impl Gpu {
                 }
             }
         }
-        self.queue.submit([encoder.finish()]);
-        frame.present();
-        Ok(true)
     }
+}
+
+struct SceneTargets<'a> {
+    color: &'a wgpu::TextureView,
+    depth: &'a wgpu::TextureView,
+    resolve: Option<&'a wgpu::TextureView>,
+    clear: wgpu::Color,
+}
+
+struct SceneLayers<'a> {
+    mode: usize,
+    cell_vertices: Option<&'a wgpu::Buffer>,
+    show_bonds: bool,
+    mesh: Option<&'a GpuMesh>,
 }
 
 struct PipelineSet {

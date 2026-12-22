@@ -32,7 +32,7 @@ jobs:
           test "$(wc -c < dist/pkg/atom3d_bg.wasm.gz)" -lt 220000
           python3 benchmarks/package_notices.py
           test -s dist/pkg/atom3d_bg.wasm
-          for asset in xyz-worker.js trajectory-worker.js density-worker.js sample-fetch.js snapshot-cache.js pkg/structure_bg.wasm pkg/trajectory_bg.wasm pkg/density_bg.wasm; do
+          for asset in xyz-worker.js trajectory-worker.js density-worker.js sample-fetch.js snapshot-cache.js pkg/structure_bg.wasm pkg/trajectory_bg.wasm pkg/density_bg.wasm interface-worker.js pkg/interface.js pkg/interface_bg.wasm pkg/interface_ui.js pkg/interface_ui_bg.wasm image-export-ui.js image-export-worker.js pkg/image_export.js pkg/image_export_bg.wasm; do
             test -s "dist/$asset"
           done
       - name: Package browser files

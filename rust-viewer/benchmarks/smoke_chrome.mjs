@@ -2350,6 +2350,7 @@ try {
   if (process.env.ATOM3D_INTERFACE_WORKER === '1') {
     if(process.env.ATOM3D_INTERFACE_UI!=='1') assert(!services.some(url=>/interface-worker|pkg\/interface/.test(url)),'interface assets must not load at startup');
     const result=await js(String.raw`(async()=>{
+      const repetitions=`+(process.env.ATOM3D_INTERFACE_BENCH==='1'?7:1)+String.raw`;
       const owned=[];
       const start=name=>{const w=new Worker('./'+name,{type:'module'});owned.push(w);return w;};
       const call=(w,data,accept=()=>true)=>new Promise((resolve,reject)=>{
@@ -2379,13 +2380,17 @@ try {
         });
         const rows=[];
         for(let row=0;row<reopened.parsed;row++)rows.push((await call(reader,{kind:'source-row',row})).text.trim());
-        const begin=performance.now();
-        const wide=await search(6,16,.25);
-        const searchMs=performance.now()-begin;
+        let wide;const timings=[];
+        for(let i=0;i<repetitions;i++){
+          const begin=performance.now();
+          wide=await search(20+i,16,.25);
+          timings.push(performance.now()-begin);
+        }
+        const searchMs=timings[0];
         const badFile=new File([filmText.replace('T T F','T T T')],'invalid.extxyz');
         const bad=await call(w,{kind:'interface-load',revision:2,requestId:7,substrate,film:badFile});
         const stale=await call(w,{kind:'interface-prepare',revision:1,requestId:8,searchId:3,candidateId:best.id,gap:2.5,padding:10});
-        return {opened,cap2,cap3,staleSearch,prepare:prepare.report,blobBytes:prepare.blob.size,output,metadata,rows,wide:wide.report,searchMs,bad,stale,
+        return {opened,cap2,cap3,staleSearch,prepare:prepare.report,blobBytes:prepare.blob.size,output,metadata,rows,wide:wide.report,searchMs,timings,bad,stale,
           preserved:(await substrate.text())===substrateText&&(await film.text())===filmText};
       }finally{owned.forEach(w=>w.terminate());}
     })()`);
@@ -2410,7 +2415,9 @@ try {
     assert.equal(result.bad.kind,'interface-error');
     assert.equal(result.stale.kind,'interface-error');
     assert.equal(result.preserved,true);
-    console.log(JSON.stringify({interfaceWorker:{sites:12,cap2:0,cap3:3,wideEvaluated:result.wide.evaluated,searchRoundTripMs:result.searchMs}}));
+    const signature=JSON.stringify(result.wide.candidates.map(c=>[c.substrateTransform,c.filmTransform,c.strain.map(x=>Math.round(x*1e10)),Math.round(c.rotationDegrees*1e8),c.sites]));
+    console.log(JSON.stringify({interfaceWorker:{sites:12,cap2:0,cap3:3,wideEvaluated:result.wide.evaluated,searchRoundTripMs:result.searchMs,
+      ...(process.env.ATOM3D_INTERFACE_BENCH==='1'?{timings:result.timings,signature:createHash('sha256').update(signature).digest('hex')}:{} )}}));
   }
 
   if (process.env.ATOM3D_SLAB_UI === '1') {

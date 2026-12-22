@@ -176,22 +176,52 @@ fn deformation(substrate: DMat2, film: DMat2) -> Result<Deformation, &'static st
 
 fn deformation_inverse(substrate: DMat2, film_inverse: DMat2) -> Result<Deformation, &'static str> {
     let matrix = substrate * film_inverse;
-    let [[a, c], [b, d]] = [matrix.x_axis.to_array(), matrix.y_axis.to_array()];
-    let det = matrix.determinant();
-    // Proper polar rotation (sum/skew terms) and stable 2x2 singular values.
-    // Unlike lengths or area alone, they include shear and ignore rigid twist.
-    let p = (a + d).hypot(c - b);
-    let q = (a - d).hypot(c + b);
-    let hi = (p + q) * 0.5;
-    let lo = det / hi;
-    if !matrix.is_finite() || det <= 0. || !hi.is_finite() || !lo.is_finite() || lo <= 0. {
-        return Err("Interface deformation is singular or reflected.");
-    }
+    let strain = principal_strain(matrix)?;
     Ok(Deformation {
         matrix,
-        rotation: (c - b).atan2(a + d),
-        strain: [lo - 1., hi - 1.],
+        rotation: polar_angle(matrix),
+        strain,
     })
+}
+
+fn polar_angle(matrix: DMat2) -> f64 {
+    (matrix.x_axis.y - matrix.y_axis.x).atan2(matrix.x_axis.x + matrix.y_axis.y)
+}
+
+fn principal_strain(matrix: DMat2) -> Result<[f64; 2], &'static str> {
+    let [[a, c], [b, d]] = [matrix.x_axis.to_array(), matrix.y_axis.to_array()];
+    let det = matrix.determinant();
+    // Lattice validation already bounds the metric; make the squared norm
+    // range explicit so sqrt of the sum of squares is safe. This avoids two
+    // general-purpose libm hypot calls per candidate on the pinned Rust/WASM
+    // toolchain without using fast-math or changing the principal strains.
+    if !matrix.is_finite()
+        || det <= 0.
+        || matrix
+            .x_axis
+            .abs()
+            .max_element()
+            .max(matrix.y_axis.abs().max_element())
+            > 1e100
+    {
+        return Err("Interface deformation is singular, reflected or outside its numeric range.");
+    }
+    let norm = |x: f64, y: f64| (x * x + y * y).sqrt();
+    let p = norm(a + d, c - b);
+    let q = norm(a - d, c + b);
+    let hi = (p + q) * 0.5;
+    let lo = det / hi;
+    if !hi.is_finite() || !lo.is_finite() || lo <= 0. {
+        return Err("Interface deformation is singular or reflected.");
+    }
+    Ok([lo - 1., hi - 1.])
+}
+
+fn strain_score(strain: [f64; 2]) -> f64 {
+    strain[0].abs().max(strain[1].abs())
+}
+fn strain_bucket(score: f64) -> u64 {
+    (score * 1e10).round() as u64
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -205,16 +235,13 @@ pub(crate) struct Match {
 
 impl Match {
     fn score(self) -> f64 {
-        self.deformation.strain[0]
-            .abs()
-            .max(self.deformation.strain[1].abs())
+        strain_score(self.deformation.strain)
     }
     // Differences below 1e-10 in strain are not a meaningful ranking signal;
     // break such ties by the smaller coherent area, then smaller rotation.
     fn compare(self, other: Self) -> std::cmp::Ordering {
-        let bucket = |v: f64| (v * 1e10).round() as u64;
-        bucket(self.score())
-            .cmp(&bucket(other.score()))
+        strain_bucket(self.score())
+            .cmp(&strain_bucket(other.score()))
             .then_with(|| self.substrate_area.total_cmp(&other.substrate_area))
             .then_with(|| self.film_area.total_cmp(&other.film_area))
             .then_with(|| {
@@ -299,17 +326,35 @@ pub(crate) fn find_bounded(
             }
             evaluated += 1;
             debug_assert!(evaluated <= limit);
-            let d = deformation_inverse(s.basis, film_inverse)?;
+            let matrix = s.basis * film_inverse;
+            let strain = principal_strain(matrix)?;
+            let score = strain_score(strain);
+            if score > epsilon {
+                continue;
+            }
+            // Rotation is only a later ranking tie-breaker. Do not calculate
+            // atan2 for candidates that cannot enter the retained top list.
+            if candidates.len() == MAX_CANDIDATES {
+                let worst = candidates[MAX_CANDIDATES - 1];
+                let prefix = strain_bucket(score)
+                    .cmp(&strain_bucket(worst.score()))
+                    .then_with(|| s.area.total_cmp(&worst.substrate_area))
+                    .then_with(|| film_area.total_cmp(&worst.film_area));
+                if prefix.is_gt() {
+                    continue;
+                }
+            }
             let candidate = Match {
                 substrate_transform: s.transform,
                 film_transform,
                 substrate_area: s.area,
                 film_area,
-                deformation: d,
+                deformation: Deformation {
+                    matrix,
+                    rotation: polar_angle(matrix),
+                    strain,
+                },
             };
-            if candidate.score() > epsilon {
-                continue;
-            }
             let i = candidates.partition_point(|m| m.compare(candidate).is_le());
             if i < MAX_CANDIDATES {
                 if candidates.len() == MAX_CANDIDATES {
@@ -575,6 +620,24 @@ mod tests {
     fn same(a: DMat2, b: DMat2) {
         for (a, b) in a.to_cols_array().into_iter().zip(b.to_cols_array()) {
             near(a, b)
+        }
+    }
+
+    #[test]
+    fn bounded_norm_matches_independent_hypot_reference() {
+        for i in 1..=512 {
+            let x = i as f64 / 127.;
+            let a = (x * 1.7).sin() * 20.;
+            let b = (x * 0.9).cos() * 3.;
+            let m = DMat2::from_angle(x)
+                * DMat2::from_cols(DVec2::new(0.1 + x, 0.), DVec2::new(a, 0.2 + b.abs()));
+            let [[a, c], [b, d]] = [m.x_axis.to_array(), m.y_axis.to_array()];
+            let hi = ((a + d).hypot(c - b) + (a - d).hypot(c + b)) * 0.5;
+            let expected = [m.determinant() / hi - 1., hi - 1.];
+            let actual = principal_strain(m).unwrap();
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert!((a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.));
+            }
         }
     }
 

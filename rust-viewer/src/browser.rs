@@ -1218,6 +1218,32 @@ impl App {
         }
         self.gpu.resize(width, height);
         let visual_radii = self.displayed_radii();
+        #[cfg(feature = "png-ui")]
+        let capture_coverage = {
+            use crate::gpu::CaptureCoverage;
+            match (&self.progressive, self.progressive_view) {
+                (Some(load), true) => CaptureCoverage {
+                    total: (load.declared > 0).then_some(load.declared),
+                    loaded: Some(load.parsed),
+                    partial: !load.done && load.periodic.is_none(),
+                    virtual_atoms: load.periodic.is_some(),
+                },
+                (Some(_), false) => CaptureCoverage {
+                    // An import may still be showing the previous frame. Do
+                    // not attribute its drawn atoms to the pending file.
+                    total: None,
+                    loaded: None,
+                    partial: true,
+                    virtual_atoms: false,
+                },
+                (None, _) => CaptureCoverage {
+                    total: u32::try_from(self.structure.len()).ok(),
+                    loaded: None,
+                    partial: false,
+                    virtual_atoms: false,
+                },
+            }
+        };
         match self.gpu.draw(
             &self.view,
             self.selected,
@@ -1226,6 +1252,8 @@ impl App {
             self.monochrome,
             self.atom_style == AtomStyle::BallAndStick,
             self.lattice_panel.show_cell(),
+            #[cfg(feature = "png-ui")]
+            capture_coverage,
         ) {
             Ok(true) => {
                 let changing = self
@@ -2759,6 +2787,14 @@ pub async fn start() -> Result<(), JsValue> {
     cif_browser::bind_draft(&state, &document)?;
     bind_file(&state, input.clone())?;
     bind_viewport_drop(&state, &canvas)?;
+    #[cfg(feature = "png-ui")]
+    {
+        let app = state.clone();
+        listen(&canvas, "atom3d-image-capture", move |_: Event| {
+            schedule(&app)
+        })?;
+    }
+
     bind_samples(&state, &document)?;
     bind_trajectory(
         &state,

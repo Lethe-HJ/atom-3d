@@ -34,6 +34,8 @@ for symbol in ("StreamingXyz", "TrajectoryIndexer", "PeriodicCrystal", "Explicit
                "BondSnapshot", "DensityVolume"):
     if re.search(rf"^export class {symbol}\b", boot, re.M):
         raise SystemExit(f"{symbol} leaked into the viewer entry bundle")
+if re.search(r"^export function encode_png\b", boot, re.M):
+    raise SystemExit("PNG encoder leaked into the viewer entry bundle")
 
 assets = [index, dist / "viewer.css", dist / "samples/catalog.json", *dist.glob("*.js"),
           *dist.glob("pkg/*.js"), *dist.glob("pkg/*.wasm"),

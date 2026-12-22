@@ -134,7 +134,25 @@
         <button popovertarget="view-help" title="视图操作说明" aria-label="视图操作说明">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 9a2.6 2.6 0 1 1 4.4 1.9c-1.3 1-1.9 1.4-1.9 2.6m0 2.7v.1"/><circle cx="12" cy="12" r="9"/></svg><span>操作指南</span>
         </button>
+        <!-- feature:png-ui -->
+        <button popovertarget="png-menu" type="button">导出 PNG</button>
+        <!-- end-feature:png-ui -->
       </div>
+      <!-- feature:png-ui -->
+      <div id="png-menu" class="flyout help-sheet" popover>
+        <div class="flyout-head"><h2>导出视图</h2><button popovertarget="png-menu" popovertargetaction="hide" aria-label="关闭导出面板">×</button></div>
+        <label class="control-row">图像尺寸 <select id="png-scale" disabled aria-describedby="png-limit"><option value="">正在计算…</option></select></label>
+        <p id="png-limit" class="fine" aria-live="polite"></p>
+        <label class="control-row"><input id="png-transparent" type="checkbox"> 透明背景</label>
+        <div class="button-row">
+          <button id="png-prepare" class="solid" type="button" disabled>准备 PNG</button>
+          <button id="png-cancel" type="button" disabled>取消</button>
+          <button id="png-save" type="button" disabled>下载 PNG</button>
+        </div>
+        <p id="png-coverage" class="fine" hidden></p>
+        <p id="png-status" class="fine" role="status">导出下一帧视图，不改动画布。</p>
+      </div>
+      <!-- end-feature:png-ui -->
       <div id="view-help" class="flyout help-sheet" popover>
         <h2>视图操作</h2>
         <dl class="gesture-guide">
@@ -455,6 +473,19 @@
       const { default: init, start } = await import('./pkg/atom3d.js');
       await init();
       await start();
+      const pngMenu = document.getElementById('png-menu');
+      if (pngMenu) {
+        pngMenu.addEventListener('toggle', async function bootPng(event) {
+          if (event.newState !== 'open') return;
+          try {
+            const panel = await import('./image-export-ui.js');
+            panel.open();
+            pngMenu.removeEventListener('toggle', bootPng);
+          } catch {
+            document.getElementById('png-status').textContent = '无法加载导出工具，请关闭面板后重试。';
+          }
+        });
+      }
     } catch (error) {
       document.getElementById('status').textContent = String(error);
     }
