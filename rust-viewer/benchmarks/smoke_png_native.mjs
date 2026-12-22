@@ -89,8 +89,9 @@ try {
   const density='document.querySelector("#density-visible")';
   await wait(scene+'.dataset.densityState==="ready" && +'+scene+'.dataset.densityTriangles>1000');
   const count=await evaluate(scene+'.dataset.densityTriangles');
-  await evaluate(scene+'.style.cssText="position:fixed;left:160px;top:120px;width:768px;height:620px;z-index:1000;outline:none;";if('+density+'.checked)'+density+'.click()');
-  await wait(scene+'.width===768 && '+scene+'.height===620');
+  const width=process.env.PNG_ODD_WIDTH==='1'?769:768;
+  await evaluate(scene+'.style.cssText="position:fixed;left:160px;top:120px;width:'+width+'px;height:620px;z-index:1000;outline:none;";if('+density+'.checked)'+density+'.click()');
+  await wait(scene+'.width==='+width+' && '+scene+'.height===620');
   const settle=()=>evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
   await settle();
   async function pick(x,y){
@@ -109,7 +110,7 @@ try {
   assert.equal(await evaluate('devicePixelRatio'),1);
   const snap=async()=>{
     await settle();
-    return (await send('Page.captureScreenshot',{format:'png',fromSurface:true,clip:{x:160,y:120,width:768,height:620,scale:1}})).data;
+    return (await send('Page.captureScreenshot',{format:'png',fromSurface:true,clip:{x:160,y:120,width,height:620,scale:1}})).data;
   };
   const live=await snap();
   const downloads=join(profile,'native-downloads');
@@ -123,7 +124,7 @@ try {
     saveName=(await readdir(downloads)).find(x=>x.endsWith('.png'));
     if(!saveName) await new Promise(r=>setTimeout(r,30));
   }
-  assert.equal(saveName,'atom-3d-768x620.png');
+  assert.equal(saveName,'atom-3d-'+width+'x620.png');
   const outfile=(await readFile(join(downloads,saveName))).toString('base64');
   assert.equal(await evaluate(selection),expected);
   const after=await snap();
@@ -133,11 +134,11 @@ try {
   await evaluate(density+'.click()');
   const restored=await snap();
   const metrics=await evaluate('(async (inputs)=>{'+
-    'const w=768,h=620,c=new OffscreenCanvas(w,h).getContext("2d",{willReadFrequently:true});'+
+    'const w='+width+',h=620,c=new OffscreenCanvas(w,h).getContext("2d",{willReadFrequently:true});'+
     'const arr=[];for(const png of inputs){const b=await createImageBitmap(await (await fetch("data:image/png;base64,"+png)).blob());if(b.width!==w||b.height!==h)throw Error("Bad shape");c.clearRect(0,0,w,h);c.drawImage(b,0,0);b.close();arr.push(c.getImageData(0,0,w,h).data);}'+
     'function compare(a,b){let bad=0,sum=0,max=0;for(let i=0;i<a.length;i+=4){const d=Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2]),Math.abs(a[i+3]-b[i+3]));if(d>3)bad++;sum+=d;max=Math.max(max,d);}return {bad,mean:sum/(w*h),max};}'+
     'return {export:compare(arr[0],arr[1]),after:compare(arr[0],arr[2]),densityOff:compare(arr[0],arr[3]),restore:compare(arr[0],arr[4]),background:Array.from(arr[0].slice(0,4))};})('+JSON.stringify([live,outfile,after,controlPng,restored])+')');
-  console.log(JSON.stringify({densityTriangles:count,scene:'768x620 DPR 1',hit,selection:expected,metrics}));
+  console.log(JSON.stringify({densityTriangles:count,scene:width+'x620 DPR 1',hit,selection:expected,metrics}));
   assert(metrics.densityOff.bad>4000,'comparison does not detect density layer');
   assert(metrics.export.bad<100 && metrics.export.mean<0.25,'export and compositor did not match');
   assert(metrics.after.bad<100 && metrics.restore.bad<100,'live frame altered');
