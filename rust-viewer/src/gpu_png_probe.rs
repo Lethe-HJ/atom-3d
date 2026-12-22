@@ -213,12 +213,21 @@ impl Capture {
                     fail(&self.window, self.id, "Capture readback failed.");
                     return;
                 }
-                let view = buffer.slice(..).get_mapped_range();
-                // Independent transferable storage; valid after GPU unmap and after
-                // the current scene is edited and new frames are submitted.
-                let pixels = Uint8Array::from(&view[..]);
-                drop(view);
-                buffer.unmap();
+                let Some(mapping) = buffer.slice(..).get_mapped_range_as_array_buffer() else {
+                    buffer.destroy();
+                    fail(&self.window, self.id, "Browser mapping unavailable.");
+                    return;
+                };
+                let view = Uint8Array::new(&mapping);
+                let pixels = view.slice(0, view.length());
+                // wgpu 24.0.5 tracks JS map ranges but does not give the caller
+                // a BufferView token to remove them. This readback is single-use.
+                // Destroy, rather than unmap/reuse, it after the independent copy.
+                buffer.destroy();
+                if mapping.byte_length() != 0 || pixels.length() as usize != self.layout.padded {
+                    fail(&self.window, self.id, "Independent capture storage invalid.");
+                    return;
+                }
                 let result = Object::new();
                 set(&result, "id", self.id.into());
                 set(&result, "width", self.layout.width.into());
