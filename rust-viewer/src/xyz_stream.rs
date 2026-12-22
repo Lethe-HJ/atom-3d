@@ -274,7 +274,7 @@ impl XyzStream {
             .map(|_| extended.formal_charges.as_slice())
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn oxidation_signs(&self) -> Option<&[i8]> {
         let extended = self.extended.as_ref()?;
         extended

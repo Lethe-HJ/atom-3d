@@ -140,3 +140,25 @@ padded lattice, finite coordinates, and over-budget inputs. All seven
 without opening a browser window. This is core geometry acceptance only.
 Worker revision/cancellation, chemistry, export/reopen with explicit PBC and
 browser integration remain gates before interface matching. No release/tag.
+
+## Ordered CIF to ExtXYZ slab copy (native parser integration)
+
+The current CIF cell history now supplies the full expanded base-cell sites to
+the geometry prototype. The bounded adapter skips explicitly vacant sites and
+refuses partial occupancy, disorder, coincident sites, declared bond geometry,
+and mixtures of explicit and unknown oxidation states (the current ExtXYZ
+oxidation column has no missing-value representation). Derived rows retain
+element, exact CIF type token, unique output ID, full source image/site/operation
+indices and original-cell integer translation; all-declared ionic types keep
+their explicit oxidation values. The source coordinate data remains untouched.
+
+Both normal-axis PBC choices pass actual chunked ExtXYZ reader round-trip tests
+for all eight generated Fe²⁺/O²⁻ positions, exact lattice columns, IDs and
+oxidation signs. The independent high-index replay compares primitive versus
+doubled surface density after reopen; the skew one-repeat lattice retains its
+third translation and no false short neighbor at 3.8 Å. Cell edit and undo
+change and restore the derived text exactly. The generated header is validated
+by the real ExtXYZ reader before output, with 100,000-site and 32 MiB limits.
+Ten slab-related Rust tests passed on the Mac without opening a window.
+This is still a native-only prototype; Worker/UI download, stale result
+invalidation, actual browser reopening and interface integration are pending.
