@@ -3,7 +3,7 @@ auto_restart_check_interval = "@CERT_SCAN_INTERVAL@"
 
 [servers.site]
 addr = "@HTTPS_BIND@"
-locations = ["public"]
+locations = ["scripts", "public"]
 global_certificates = true
 enabled_h2 = true
 
@@ -27,3 +27,19 @@ hidden = false
 precompressed = ["gzip"]
 charset = "utf-8"
 headers = ["X-Content-Type-Options: nosniff", "Cache-Control: no-cache"]
+
+[locations.scripts]
+path = '~ ^/atom-3d/.+\.js$'
+plugins = ["scripts"]
+
+[plugins.scripts]
+category = "directory"
+path = "@DOCUMENT_ROOT@"
+index = "index.html"
+chunk_size = "64kb"
+autoindex = false
+follow_symlinks = false
+hidden = false
+precompressed = ["gzip"]
+charset = "utf-8"
+headers = ["Content-Type: application/javascript", "X-Content-Type-Options: nosniff", "Cache-Control: no-cache"]

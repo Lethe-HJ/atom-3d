@@ -27,6 +27,31 @@ handles missing files and HEAD, serves the challenge path without directory
 listing, switches an in-root release symlink without restart, and sees a
 certificate renewal from the running file-backed TLS configuration.
 
+## Verify the GitHub release contract
+
+The single-live puller checks exact response bytes and media types for nine
+routes. Pingap's default static response is valid browser JavaScript but
+uses `text/javascript`, which the existing puller rejects. The template
+explicitly serves app script paths as `application/javascript`; the puller
+does not need to change.
+
+With Python 3.11+, OpenSSL and curl on Linux, exercise the read-only
+`healthy()` and real `RENAME_EXCHANGE` functions from a trusted copy of the
+[pinned puller](https://github.com/Lethe-HJ/atom-3d/blob/d16cbff954f972e83cb49cc6ea5f52da980e5113/deploy/myecs/pull_release.py):
+
+```sh
+python3 deploy/pingora/rehearse-release-contract.py /path/to/pingap /path/to/pull_release.py
+```
+
+The fixture uses a reserved documentation IP for TLS identity, and curl
+connects only to loopback through `--connect-to`. It checks the original,
+exchanged, and restored real directories, including a chunked script and
+a bounded sample range. It does not run the release fetch or deploy a tag.
+On the actual host, repeat the exact check with the installed puller and
+existing HTTPS origin against the loopback shadow, then on port 443 after
+cutover. Check HTTP redirect, ACME method and hooks, and the route allowlist
+separately; this fixture does not cover those production behaviors.
+
 ## Before any public cutover
 
 1. Inventory the actual bind addresses, hostnames, redirects, document roots,
