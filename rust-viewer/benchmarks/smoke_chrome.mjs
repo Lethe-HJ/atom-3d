@@ -2241,6 +2241,178 @@ try {
     console.log('Standard-copy UI: real named primitive and conventional downloads, reopen, source unchanged, cancel and replacement invalidation.');
   }
 
+  if(process.env.ATOM3D_INTERFACE_UI==='1'){
+    const el=id=>'document.getElementById('+JSON.stringify(id)+')';
+    const dialog=el('interface-dialog'), search=el('interface-search'), prep=el('interface-prepare'), save=el('interface-save'), status=el('interface-status'), select=el('interface-candidate');
+    const narrow=process.env.ATOM3D_INTERFACE_NARROW==='1';
+    if(narrow)await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+    assert(!services.some(url=>/interface-worker|pkg\/interface/.test(url)),'interface assets must not load during startup');
+    await js(`(()=>{
+      const Native=window.Worker;
+      window.interfaceProbe={created:0,stopped:0,delay:0,loads:0,searches:0};
+      window.Worker=class extends Native{
+        constructor(url,...args){super(url,...args);this.isInterface=String(url).endsWith('interface-worker.js');if(this.isInterface)interfaceProbe.created++;}
+        postMessage(packet,...rest){
+          if(this.isInterface){
+            if(packet.kind==='interface-load')interfaceProbe.loads++;
+            if(packet.kind==='interface-search'){
+              interfaceProbe.searches++;
+              if(interfaceProbe.delay){this.timer=setTimeout(()=>super.postMessage(packet,...rest),interfaceProbe.delay);return;}
+            }
+          }
+          return super.postMessage(packet,...rest);
+        }
+        terminate(){if(this.isInterface){clearTimeout(this.timer);interfaceProbe.stopped++;}super.terminate();}
+      };
+    })()`);
+    const sFile=join(root,'interface-substrate.extxyz'), fFile=join(root,'interface-film.extxyz'), badFile=join(root,'interface-bad.extxyz');
+    const sText='2\nLattice="1 0 0 0 1 0 .4 .3 8" Properties=species:S:1:pos:R:3:oxidation_state:I:1 pbc="T T F"\nFe .125 .375 1 2\nO .5 .25 2 -2\n';
+    const fText='2\nLattice="1 0 0 .3333333333333333 1 0 .4 .3 8" Properties=species:S:1:pos:R:3:oxidation_state:I:1 pbc="T T F"\nFe .21 .375 2 2\nO .7 .125 4 -2\n';
+    await writeFile(sFile,sText);await writeFile(fFile,fText);await writeFile(badFile,fText.replace('T T F','T T T'));
+    const source=(await metrics()).snapshotSequence;
+    const sourceLabel=await js(el('structure')+'.textContent');
+    const selectedLabel=await js(el('selection')+'.textContent');
+    const open=async()=>{await js(el('open-menu')+'.showPopover();'+el('interface-open')+'.click()');await poll(dialog+'.open');};
+    await open();
+    assert.equal(await js('interfaceProbe.created'),0,'opening UI must not start calculator');
+    await js(search+'.click()');
+    await poll(status+'.textContent.includes("请选择有效")');
+    assert.equal(await js('document.activeElement.id'),'interface-substrate');
+    await choose(sFile,'#interface-substrate');await choose(fFile,'#interface-film');
+    const set=(name,value)=>js(el(name)+'.value='+JSON.stringify(String(value))+';'+el(name)+'.dispatchEvent(new Event("input",{bubbles:true}))');
+    await set('interface-det',2);await set('interface-strain',0);
+    await js(search+'.click()');
+    await poll(status+'.textContent.includes("检查了") && '+select+'.disabled && '+save+'.disabled');
+    assert.equal(await js('interfaceProbe.loads'),1);
+    await set('interface-det',3);
+    await js(search+'.click()');
+    await poll('!'+select+'.disabled && !'+prep+'.disabled && '+el('interface-summary')+'.textContent.includes("12 位点")');
+    assert.equal(await js('interfaceProbe.loads'),1,'same local inputs should reuse loaded slab session');
+    assert.match(await js(el('interface-summary')+'.textContent'),/主应变 [+-]0\.000% \/ [+-]0\.000%/);
+    if(narrow){
+      assert.equal(await js('document.documentElement.scrollWidth<=innerWidth'),true);
+      const g=await js(`(()=>{const e=document.getElementById('interface-dialog');return [e.getBoundingClientRect().width,e.scrollWidth,e.clientWidth]})()`);
+      assert.ok(g[0]<390&&g[1]<=g[2]+1,JSON.stringify(g));
+    }
+    const count=await js(select+'.options.length');
+    if(count>1){
+      const old=await js(select+'.value');
+      await js(select+'.focus()');
+      await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+      await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+      await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});
+      await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+      await poll(select+'.value!=='+JSON.stringify(old)).catch(async error=>{throw Error(error.message+' / '+JSON.stringify(await js('({value:'+select+'.value,focus:document.activeElement.id,count:'+select+'.options.length})')));});
+    }
+    await set('interface-gap',0);
+    await js(prep+'.click()');
+    await poll(status+'.textContent.includes("0.1 至 1000") && '+save+'.disabled');
+    assert.equal(await js('document.activeElement.id'),'interface-gap');
+    await set('interface-gap',2.5);
+    await js(prep+'.click()');
+    await poll('!'+save+'.disabled && '+status+'.textContent.includes("已准备 12 位点")');
+    if(!narrow)assert.equal((await metrics()).snapshotSequence,source);
+    assert.equal(await js(el('structure')+'.textContent'),sourceLabel);
+    assert.equal(await js(el('selection')+'.textContent'),selectedLabel);
+    if(process.env.ATOM3D_INTERFACE_SCREENSHOT){
+      const {data}=await send('Page.captureScreenshot',{format:'png'});
+      await writeFile(process.env.ATOM3D_INTERFACE_SCREENSHOT,Buffer.from(data,'base64'));
+    }
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:root});
+    await js(save+'.click()');
+    let out;
+    for(let i=0;i<100;i++){
+      const file=(await readdir(root)).find(x=>x.startsWith('atom-3d-interface-')&&x.endsWith('.extxyz'));
+      if(file){out=join(root,file);break;}await sleep(50);
+    }
+    assert.ok(out,'interface output did not download');
+    assert.match(await readFile(out,'utf8'),/pbc="T T F"/);
+    assert.equal((await readFile(out,'utf8')).trimEnd().split('\n').length,14);
+    assert.equal(await readFile(sFile,'utf8'),sText);assert.equal(await readFile(fFile,'utf8'),fText);
+    await set('interface-gap',3);assert.equal(await js(save+'.disabled'),true);
+    await choose(badFile,'#interface-film');await js(search+'.click()');
+    await poll(status+'.textContent.includes("PBC T T F") && '+save+'.disabled');
+    await choose(fFile,'#interface-film');
+    await js('interfaceProbe.delay=2500;'+search+'.click()');
+    await poll('interfaceProbe.searches>=3 && !'+el('interface-cancel')+'.disabled');
+    await js(el('interface-cancel')+'.click()');
+    await poll(status+'.textContent.includes("已取消") && '+save+'.disabled');
+    await js('interfaceProbe.delay=0;'+search+'.click()');
+    await poll('!'+prep+'.disabled');
+    await js(el('interface-close')+'.click()');
+    await poll('!'+dialog+'.open && '+save+'.disabled');
+    await choose(out);
+    await poll(state('importDrawn')+' === "12" && '+el('structure')+'.textContent.includes("atom-3d-interface")');
+    await choose(single);await poll(state('importDrawn')+' === "1"');
+    console.log('Interface UI: lazy Rust panel and worker, two input files, no match/retry, actual named ExtXYZ download/reopen, input unchanged and cancel.');
+  }
+
+  if (process.env.ATOM3D_INTERFACE_WORKER === '1') {
+    if(process.env.ATOM3D_INTERFACE_UI!=='1') assert(!services.some(url=>/interface-worker|pkg\/interface/.test(url)),'interface assets must not load at startup');
+    const result=await js(String.raw`(async()=>{
+      const owned=[];
+      const start=name=>{const w=new Worker('./'+name,{type:'module'});owned.push(w);return w;};
+      const call=(w,data,accept=()=>true)=>new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('interface timeout '+data.kind)),12000);
+        w.onmessage=({data:reply})=>{if(reply.kind==='error'||accept(reply)){clearTimeout(timer);resolve(reply);}};
+        w.onerror=()=>{clearTimeout(timer);reject(Error('interface Worker load failed'));};
+        w.postMessage(data);
+      });
+      const substrateText='2\nLattice="1 0 0 0 1 0 .4 .3 8" Properties=species:S:1:pos:R:3:id:I:1:cif_type:S:1:source_image:I:1:source_site:I:1:source_operation:I:1:bulk_translation:I:3:oxidation_state:I:1 pbc="T T F" atom3d_slab_padding=5 atom3d_slab_nuclear_gap=7\nFe .125 .375 1 9223372036854775805 Fe2+ 1 2 3 -1 0 0 2\nO .5 .25 2 -72 O2- 4 5 6 0 1 0 -2\n';
+      const filmText='2\nLattice="1 0 0 .3333333333333333 1 0 .4 .3 8" Properties=species:S:1:pos:R:3:oxidation_state:I:1 pbc="T T F"\nFe .21 .375 2 2\nO .7 .125 4 -2\n';
+      const substrate=new File([substrateText],'substrate.extxyz'),film=new File([filmText],'film.extxyz');
+      try{
+        const w=start('interface-worker.js');
+        const opened=await call(w,{kind:'interface-load',revision:1,requestId:1,substrate,film});
+        const search=(id,maxDeterminant,maxStrain)=>call(w,{kind:'interface-search',revision:1,requestId:id,maxDeterminant,maxStrain});
+        const cap2=await search(2,2,0.);
+        const cap3=await search(3,3,0.);
+        const best=cap3.report.candidates[0];
+        const staleSearch=await call(w,{kind:'interface-prepare',revision:1,requestId:4,searchId:2,candidateId:0,gap:2.5,padding:10});
+        const prepare=await call(w,{kind:'interface-prepare',revision:1,requestId:5,searchId:3,candidateId:best.id,gap:2.5,padding:10});
+        if(prepare.kind!=='interface-ready')throw Error(prepare.error);
+        const output=await prepare.blob.text();
+        const reader=start('xyz-worker.js');let metadata;
+        const reopened=await call(reader,{kind:'open',file:new File([prepare.blob],'interface.extxyz'),extended:true},reply=>{
+          if(reply.metadata)metadata={pbc:[...reply.metadata.pbc],lattice:[...reply.metadata.lattice],hasIds:reply.metadata.hasIds};
+          return reply.kind==='progress'&&reply.done;
+        });
+        const rows=[];
+        for(let row=0;row<reopened.parsed;row++)rows.push((await call(reader,{kind:'source-row',row})).text.trim());
+        const begin=performance.now();
+        const wide=await search(6,16,.25);
+        const searchMs=performance.now()-begin;
+        const badFile=new File([filmText.replace('T T F','T T T')],'invalid.extxyz');
+        const bad=await call(w,{kind:'interface-load',revision:2,requestId:7,substrate,film:badFile});
+        const stale=await call(w,{kind:'interface-prepare',revision:1,requestId:8,searchId:3,candidateId:best.id,gap:2.5,padding:10});
+        return {opened,cap2,cap3,staleSearch,prepare:prepare.report,blobBytes:prepare.blob.size,output,metadata,rows,wide:wide.report,searchMs,bad,stale,
+          preserved:(await substrate.text())===substrateText&&(await film.text())===filmText};
+      }finally{owned.forEach(w=>w.terminate());}
+    })()`);
+    assert.equal(result.opened.kind,'interface-loaded');
+    assert.equal(result.opened.substrateSites,2);
+    assert.equal(result.opened.filmSites,2);
+    assert.equal(result.cap2.report.candidates.length,0);
+    const best=result.cap3.report.candidates[0];
+    assert.equal(best.substrateDeterminant,3);assert.equal(best.filmDeterminant,3);
+    assert.equal(best.sites,12);
+    assert.ok(best.strain.every(x=>Math.abs(x)<1e-9));
+    assert.equal(result.cap3.report.strainSide,'film');
+    assert.equal(result.prepare.sites,12);assert.equal(result.prepare.bytes,result.blobBytes);
+    assert.equal(result.prepare.height,15.5);
+    assert.deepEqual(result.metadata.pbc,[1,1,0]);assert.equal(result.metadata.hasIds,true);
+    assert.deepEqual(result.rows,result.output.trimEnd().split('\n').slice(2));
+    assert.equal(result.rows.length,12);
+    assert.ok(result.output.includes('substrate 0 T 9223372036854775805 T 1 2 3 -1 0 0'));
+    assert.ok(result.output.includes('film 0 F 0 F 0 0 0 0 0 0'));
+    assert.ok(result.wide.evaluated<=968000);
+    assert.equal(result.staleSearch.kind,'interface-error');
+    assert.equal(result.bad.kind,'interface-error');
+    assert.equal(result.stale.kind,'interface-error');
+    assert.equal(result.preserved,true);
+    console.log(JSON.stringify({interfaceWorker:{sites:12,cap2:0,cap3:3,wideEvaluated:result.wide.evaluated,searchRoundTripMs:result.searchMs}}));
+  }
+
   if (process.env.ATOM3D_SLAB_UI === '1') {
     const el=id=>'document.getElementById('+JSON.stringify(id)+')';
     const prep=el('slab-prepare'), save=el('slab-save'), cancel=el('slab-cancel'), status=el('slab-status');

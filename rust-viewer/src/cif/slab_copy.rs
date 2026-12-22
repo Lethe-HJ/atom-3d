@@ -1,6 +1,6 @@
 //! Prepare an independent ExtXYZ slab from the current ordered CIF base cell.
 //! No view sample, document edit or file system access is involved.
-use super::{fail, CellHistory, Error, MAX_FILE_BYTES};
+use super::{fail, oxidation, CellHistory, Error, MAX_FILE_BYTES};
 use crate::{
     periodic::PeriodicCell,
     slab_basis::{Slab, SlabRequest},
@@ -11,23 +11,6 @@ use std::{collections::HashSet, fmt::Write};
 pub(crate) struct SlabCopy {
     pub geometry: Slab,
     pub extxyz: String,
-}
-
-/// Only interpret an oxidation number actually declared in a type symbol.
-/// A bare element is unknown, not a declaration of zero oxidation state.
-fn oxidation(symbol: &str) -> Option<i64> {
-    let suffix = symbol.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-    if suffix.is_empty() {
-        return None;
-    }
-    let sign = if suffix.contains('-') { -1 } else { 1 };
-    let digits = suffix.trim_matches(['+', '-']);
-    let n = if digits.is_empty() {
-        1
-    } else {
-        digits.parse().ok()?
-    };
-    Some(sign * n)
 }
 
 pub(crate) fn prepare(history: &CellHistory, request: SlabRequest) -> Result<SlabCopy, Error> {

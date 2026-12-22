@@ -44,3 +44,10 @@ Do not introduce extra fonts or raised visual chrome for individual extensions.
   Keep normal PBC independent of thickness. A prepared result shows actual
   area, height, nuclear gap and site count; only a separate download creates
   the ExtXYZ copy. Parameter edits, cancel or source changes expire the copy.
+- Interface matching starts from the Open menu in the existing modal shell.
+  Distinguish rigid substrate and film-only strain; present both principal
+  strains, actual areas, rotation and integer matrices. Keep the visible native candidate list
+  selector, nuclear contact gap and exterior padding separate. Search,
+  prepare and download are distinct actions. The UI and calculation each
+  load their own Rust/WASM lane only on explicit use. Changing input or
+  closing/canceling ends the Worker and invalidates its results.

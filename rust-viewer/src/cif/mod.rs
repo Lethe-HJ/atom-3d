@@ -183,7 +183,7 @@ fn value(token: Token<'_>) -> Option<&str> {
     }
 }
 
-fn type_element(symbol: &str) -> Option<ChemicalElement> {
+pub(crate) fn type_element(symbol: &str) -> Option<ChemicalElement> {
     let prefix = symbol.bytes().take_while(u8::is_ascii_alphabetic).count();
     let (chemical, suffix) = symbol.split_at(prefix);
     let charge_suffix = suffix
@@ -191,6 +191,23 @@ fn type_element(symbol: &str) -> Option<ChemicalElement> {
         .or(suffix.strip_prefix(['+', '-']))
         .is_some_and(|rest| rest.len() <= 2 && rest.bytes().all(|ch| ch.is_ascii_digit()));
     ChemicalElement::parse(chemical).filter(|_| suffix.is_empty() || charge_suffix)
+}
+
+/// Only interpret an oxidation number actually declared in a type symbol.
+/// A bare element is unknown, not a declaration of zero oxidation state.
+pub(crate) fn oxidation(symbol: &str) -> Option<i64> {
+    let suffix = symbol.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    if suffix.is_empty() {
+        return None;
+    }
+    let sign = if suffix.contains('-') { -1 } else { 1 };
+    let digits = suffix.trim_matches(['+', '-']);
+    let n = if digits.is_empty() {
+        1
+    } else {
+        digits.parse().ok()?
+    };
+    Some(sign * n)
 }
 
 fn number(s: &str) -> Result<f64, Error> {

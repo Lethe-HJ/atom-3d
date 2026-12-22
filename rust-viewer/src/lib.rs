@@ -108,3 +108,13 @@ pub(crate) const EDIT_LIMIT: u32 = 100_000;
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-structure")))]
 mod slab_basis;
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-interface")))]
+mod interface_match;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-interface")))]
+mod interface_copy;
+#[cfg(all(target_arch = "wasm32", feature = "wasm-interface"))]
+mod interface_wire;
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm-interface-ui"))]
+mod interface_ui;

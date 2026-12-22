@@ -18,6 +18,10 @@ CARGO_PROFILE_RELEASE_OPT_LEVEL=${ATOM3D_UI_OPT_LEVEL:-s} lane wasm-ui atom3d "$
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" lane wasm-structure structure "$@"
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" lane wasm-trajectory trajectory "$@"
 lane wasm-density density "$@"
+# Independent lazy interface lane: no renderer, volume or bond pipeline.
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" lane wasm-interface interface --no-default-features
+cp web/interface-worker.js "$dist/"
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s lane wasm-interface-ui interface_ui --no-default-features
 # Binaryen is a pinned build tool, not a shipped JS dependency. Size-tune
 # the entry and speed-tune the parsers without relaxing floating point rules.
 optimizer=${WASM_OPT:-./tools/node_modules/.bin/wasm-opt}
@@ -34,6 +38,8 @@ if [ -x "$optimizer" ]; then
   optimize_wasm atom3d -Oz
   optimize_wasm structure -O3 --enable-simd
   optimize_wasm trajectory -O3 --enable-simd
+  optimize_wasm interface -O3 --enable-simd
+  optimize_wasm interface_ui -Oz
 fi
 # Optional on-demand solver: verify the pinned asset pair and carry its notices.
 if [ -d tools/node_modules/@spglib/moyo-wasm ]; then

@@ -236,3 +236,13 @@ legend { padding: 0 3px; font-size: 11px; color: var(--muted); }
 
 .atom-size-control input { flex: 1; min-width: 0; }
 .atom-size-control output { min-width: 3.3em; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Interface uses the existing cell-draft/modal shell; only layout differs. */
+.interface-dialog { width: min(500px, calc(100% - 24px)); }
+.interface-dialog input[type=file] { display:block; width:100%; min-width:0; margin:4px 0 8px; }
+.interface-dialog .lattice-repeats .interface-pair { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.interface-dialog .lattice-repeats .button-row { display:flex; }
+#interface-candidate { width:100%; min-width:0; }
+#interface-summary { min-height: 5em; }
+#interface-status { min-height: 2.5em; }
+.interface-dialog input[aria-invalid="true"] { border-color:#ffadad; }

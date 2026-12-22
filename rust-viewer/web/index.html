@@ -30,6 +30,7 @@
       <div id="open-menu" class="flyout" popover>
         <h2>打开或新建</h2>
         <button id="new-cell-open" popovertarget="open-menu" popovertargetaction="hide" type="button" disabled>新建晶胞</button>
+        <button id="interface-open" popovertarget="open-menu" popovertargetaction="hide" type="button">晶体界面匹配</button>
         <p class="fine">在你的浏览器中处理，不会上传。</p>
         <label class="file-action button">打开多帧轨迹<input id="trajectory-file" type="file" accept=".xyz,.extxyz" aria-label="打开多帧轨迹（XYZ、ExtXYZ）" disabled></label>
         <p class="fine">单帧：XYZ、ExtXYZ、MOL、SDF<br>多帧：XYZ、ExtXYZ</p>
@@ -88,6 +89,38 @@
         <button id="new-cell-cancel" type="button">取消</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="interface-dialog" class="cell-draft interface-dialog" aria-labelledby="interface-title">
+    <div class="flyout-head"><h2 id="interface-title">晶体界面匹配</h2><button id="interface-close" type="button" aria-label="关闭晶体界面匹配">×</button></div>
+    <p class="fine">选择两个已切好的 ExtXYZ（法向 PBC 为 F），只变形薄膜，不修改基底和源文件。不做能量弛豫。</p>
+    <fieldset>
+      <legend>输入切面 · 每个最多 32 MiB</legend>
+      <label class="field" for="interface-substrate">基底</label>
+      <input id="interface-substrate" type="file" accept=".xyz,.extxyz" aria-describedby="interface-status">
+      <label class="field" for="interface-film">薄膜</label>
+      <input id="interface-film" type="file" accept=".xyz,.extxyz" aria-describedby="interface-status">
+    </fieldset>
+    <fieldset class="lattice-repeats">
+      <legend>匹配搜索</legend>
+      <div class="interface-pair">
+        <label>最大超胞行列式<input id="interface-det" type="number" min="1" max="16" step="1" value="8" aria-describedby="interface-status"></label>
+        <label>最大主应变 (%)<input id="interface-strain" type="number" min="0" max="25" step="any" value="5" aria-describedby="interface-status"></label>
+      </div>
+      <p class="fine">枚举有限整数超胞与相对取向，最多返回 16 项，不保证任意角度的全局最优。</p>
+      <div class="button-row"><button id="interface-search" type="button" class="solid">搜索匹配</button><button id="interface-cancel" type="button" disabled>取消计算</button></div>
+    </fieldset>
+    <fieldset class="lattice-repeats">
+      <legend>选择并生成界面</legend>
+      <label class="field" for="interface-candidate">候选项（最大主应变绝对值 · 旋转角）</label>
+      <select id="interface-candidate" size="4" disabled aria-describedby="interface-summary"></select>
+      <p id="interface-summary" class="fine lattice-values" aria-live="polite">尚未搜索匹配项。</p>
+      <div class="interface-pair">
+        <label>核面间距 (Å)<input id="interface-gap" type="number" min="0.1" max="1000" step="any" value="2.5" aria-describedby="interface-status"></label>
+        <label>外部附加厚度 (Å)<input id="interface-padding" type="number" min="0" max="10000" step="any" value="10" aria-describedby="interface-status"></label>
+      </div>
+      <div class="button-row"><button id="interface-prepare" type="button" disabled>准备界面</button><button id="interface-save" type="button" disabled>下载 ExtXYZ</button></div>
+    </fieldset>
+    <p id="interface-status" class="fine" role="status">请选择切面文件。</p>
   </dialog>
   <main class="workbench">
     <section class="viewport" aria-label="三维视图">
@@ -404,6 +437,19 @@
       const filename = link.download || new URL(url).pathname.split('/').pop();
       downloads.set(url, {url, filename, active:false});
       startDownloads();
+    });
+    const interfaceOpen = document.getElementById('interface-open');
+    interfaceOpen.addEventListener('click', async () => {
+      interfaceOpen.disabled = true;
+      try {
+        const { default: init, open_interface } = await import('./pkg/interface_ui.js');
+        await init();
+        open_interface();
+      } catch {
+        document.getElementById('status').textContent = '无法加载界面匹配，请重试。';
+      } finally {
+        interfaceOpen.disabled = false;
+      }
     });
     try {
       const { default: init, start } = await import('./pkg/atom3d.js');
