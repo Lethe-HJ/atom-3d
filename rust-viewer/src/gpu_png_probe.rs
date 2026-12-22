@@ -23,6 +23,8 @@ pub(super) struct Capture {
     layout: Layout,
     buffer: wgpu::Buffer,
     lost: Arc<AtomicBool>,
+    #[cfg(feature = "png-ui")]
+    coverage: (u32, super::CaptureCoverage),
 }
 
 fn set(target: &JsValue, key: &str, value: JsValue) {
@@ -54,11 +56,88 @@ pub(super) fn detached() -> bool {
     })
 }
 
-pub(super) fn submit(gpu: &Gpu, layers: &SceneLayers<'_>) {
-    let _ = encode(gpu, layers);
+pub(super) fn submit(
+    gpu: &Gpu,
+    layers: &SceneLayers<'_>,
+    #[cfg(feature = "png-ui")] coverage: super::CaptureCoverage,
+) {
+    #[cfg(feature = "png-ui")]
+    if let Some(window) = web_sys::window() {
+        options(gpu, layers, &window);
+    }
+    let _ = encode(
+        gpu,
+        layers,
+        #[cfg(feature = "png-ui")]
+        coverage,
+    );
 }
 
-fn encode(gpu: &Gpu, layers: &SceneLayers<'_>) -> Option<()> {
+#[cfg(feature = "png-ui")]
+fn options(gpu: &Gpu, layers: &SceneLayers<'_>, window: &web_sys::Window) {
+    if read(window.as_ref(), "__atom3dPngOptionsWanted").as_bool() != Some(true) {
+        return;
+    }
+    let [w, h] = [gpu.config.width, gpu.config.height];
+    let samples = SAMPLE_COUNTS[layers.mode];
+    let limits = gpu.device.limits();
+    let previous = read(window.as_ref(), "__atom3dPngOptions");
+    let key = |v: &JsValue, name: &str, n: f64| read(v, name).as_f64() == Some(n);
+    if key(&previous, "baseWidth", w.into())
+        && key(&previous, "baseHeight", h.into())
+        && key(&previous, "samples", samples.into())
+        && key(
+            &previous,
+            "maxDimension",
+            limits.max_texture_dimension_2d.into(),
+        )
+        && key(&previous, "maxBuffer", limits.max_buffer_size as f64)
+    {
+        return;
+    }
+    let obj = Object::new();
+    set(&obj, "baseWidth", w.into());
+    set(&obj, "baseHeight", h.into());
+    set(&obj, "samples", samples.into());
+    set(&obj, "maxDimension", limits.max_texture_dimension_2d.into());
+    set(&obj, "maxBuffer", (limits.max_buffer_size as f64).into());
+    let fits = |w, h| {
+        Layout::new(
+            w,
+            h,
+            samples,
+            limits.max_texture_dimension_2d,
+            limits.max_buffer_size,
+        )
+        .is_ok()
+    };
+    set(&obj, "one", fits(w, h).into());
+    set(
+        &obj,
+        "two",
+        fits(w.saturating_mul(2), h.saturating_mul(2)).into(),
+    );
+    if let Some(best) = Layout::largest_exact_aspect(
+        w,
+        h,
+        samples,
+        limits.max_texture_dimension_2d,
+        limits.max_buffer_size,
+    ) {
+        set(&obj, "bestWidth", best.width.into());
+        set(&obj, "bestHeight", best.height.into());
+    }
+    set(window.as_ref(), "__atom3dPngOptions", obj.into());
+    if let Ok(event) = web_sys::Event::new("atom3d-image-options") {
+        let _ = window.dispatch_event(&event);
+    }
+}
+
+fn encode(
+    gpu: &Gpu,
+    layers: &SceneLayers<'_>,
+    #[cfg(feature = "png-ui")] coverage: super::CaptureCoverage,
+) -> Option<()> {
     let window = web_sys::window()?;
     let request = read(window.as_ref(), REQUEST);
     if request.is_undefined()
@@ -69,14 +148,6 @@ fn encode(gpu: &Gpu, layers: &SceneLayers<'_>) -> Option<()> {
     }
     set(window.as_ref(), REQUEST, JsValue::UNDEFINED);
     let id = read(&request, "id").as_f64()?;
-    let scale = match read(&request, "scale").as_f64() {
-        Some(1.) => 1,
-        Some(2.) => 2,
-        _ => {
-            fail(&window, id, "Choose 1× or 2× capture.");
-            return None;
-        }
-    };
     let transparent = read(&request, "transparent").as_bool() == Some(true);
     let (bgra, srgb) = match gpu.config.format {
         wgpu::TextureFormat::Bgra8Unorm => (true, false),
@@ -90,9 +161,47 @@ fn encode(gpu: &Gpu, layers: &SceneLayers<'_>) -> Option<()> {
     };
     let limits = gpu.device.limits();
     let samples = SAMPLE_COUNTS[layers.mode];
+    let [w, h] = [gpu.config.width, gpu.config.height];
+    let valid = |key: &str, expected: f64| read(&request, key).as_f64() == Some(expected);
+    let dimensions = if read(&request, "width").is_undefined() {
+        // Raw-scale probes are for development instrumentation only.
+        #[cfg(feature = "png-capture-probe")]
+        {
+            match read(&request, "scale").as_f64() {
+                Some(1.) => Some((w, h)),
+                Some(2.) => w.checked_mul(2).zip(h.checked_mul(2)),
+                _ => None,
+            }
+        }
+        #[cfg(not(feature = "png-capture-probe"))]
+        None
+    } else {
+        if !valid("baseWidth", w.into())
+            || !valid("baseHeight", h.into())
+            || !valid("samples", samples.into())
+        {
+            fail(&window, id, "视图尺寸或抗锯齿已变化，请重新确认导出尺寸。");
+            return None;
+        }
+        let dimension = |name: &str| {
+            let v = read(&request, name).as_f64()?;
+            (v > 0. && v <= u32::MAX as f64 && v.fract() == 0.).then_some(v as u32)
+        };
+        dimension("width")
+            .zip(dimension("height"))
+            .filter(|&(x, y)| {
+                u64::from(x) * u64::from(h) == u64::from(y) * u64::from(w)
+                    && u64::from(x) <= 2 * u64::from(w)
+                    && u64::from(y) <= 2 * u64::from(h)
+            })
+    };
+    let Some((width, height)) = dimensions else {
+        fail(&window, id, "请选择有效的等比例导出尺寸。");
+        return None;
+    };
     let layout = Layout::new(
-        gpu.config.width.saturating_mul(scale),
-        gpu.config.height.saturating_mul(scale),
+        width,
+        height,
         samples,
         limits.max_texture_dimension_2d,
         limits.max_buffer_size,
@@ -186,6 +295,8 @@ fn encode(gpu: &Gpu, layers: &SceneLayers<'_>) -> Option<()> {
         layout,
         buffer,
         lost: gpu.lost.clone(),
+        #[cfg(feature = "png-ui")]
+        coverage: (gpu.atom_count, coverage),
     };
     wasm_bindgen_futures::spawn_local(async move {
         let a = validation.await;
@@ -225,7 +336,11 @@ impl Capture {
                 // Destroy, rather than unmap/reuse, it after the independent copy.
                 buffer.destroy();
                 if mapping.byte_length() != 0 || pixels.length() as usize != self.layout.padded {
-                    fail(&self.window, self.id, "Independent capture storage invalid.");
+                    fail(
+                        &self.window,
+                        self.id,
+                        "Independent capture storage invalid.",
+                    );
                     return;
                 }
                 let result = Object::new();
@@ -235,6 +350,19 @@ impl Capture {
                 set(&result, "samples", self.samples.into());
                 set(&result, "bgra", self.shades.0.into());
                 set(&result, "srgb", self.shades.1.into());
+                #[cfg(feature = "png-ui")]
+                {
+                    let (drawn, coverage) = self.coverage;
+                    set(&result, "drawn", drawn.into());
+                    if let Some(total) = coverage.total {
+                        set(&result, "total", total.into());
+                    }
+                    if let Some(loaded) = coverage.loaded {
+                        set(&result, "loaded", loaded.into());
+                    }
+                    set(&result, "partial", coverage.partial.into());
+                    set(&result, "virtualAtoms", coverage.virtual_atoms.into());
+                }
                 set(&result, "pixels", pixels.into());
                 publish(&self.window, result);
             });

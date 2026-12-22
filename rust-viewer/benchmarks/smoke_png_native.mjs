@@ -116,7 +116,9 @@ try {
   const downloads=join(profile,'native-downloads');
   await mkdir(downloads);
   await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
-  await evaluate('document.querySelector("#png-menu").showPopover(); document.querySelector("#png-scale").value="1";document.querySelector("#png-transparent").checked=false;document.querySelector("#png-prepare").click()');
+  await evaluate('document.querySelector("#png-menu").showPopover()');
+  await wait('!document.querySelector("#png-prepare").disabled');
+  await evaluate('document.querySelector("#png-scale").value="1";document.querySelector("#png-transparent").checked=false;document.querySelector("#png-prepare").click()');
   await wait('!document.querySelector("#png-save").disabled && document.querySelector("#png-status").textContent.includes("已准备")');
   await evaluate('document.querySelector("#png-save").click();document.querySelector("#png-menu").hidePopover()');
   let saveName;
@@ -146,15 +148,51 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:2200,height:1280,deviceScaleFactor:1,mobile:false});
   await evaluate(scene+'.style.width="1920px";'+scene+'.style.height="1080px";');
   await wait(scene+'.width===1920 && '+scene+'.height===1080');
-  await evaluate(`(()=>{window.pngEncoders=0; const Base=window.Worker; window.Worker=class extends Base {
-    constructor(url,...args){super(url,...args);if(String(url).endsWith('/image-export-worker.js'))window.pngEncoders++;}
+  await evaluate(`(()=>{window.pngEncoders=0;window.pngPayload=[]; const Base=window.Worker; window.Worker=class extends Base {
+    constructor(url,...args){super(url,...args);this.isPng=String(url).endsWith('/image-export-worker.js');if(this.isPng)window.pngEncoders++;}
+    postMessage(data,...args){if(this.isPng)window.pngPayload.push([data.width,data.height,data.samples]);return super.postMessage(data,...args);}
   }})()`);
-  await evaluate('document.querySelector("#png-menu").showPopover();document.querySelector("#png-scale").value="2";document.querySelector("#png-prepare").click()');
-  await wait('!document.querySelector("#png-prepare").disabled && document.querySelector("#png-save").disabled && document.querySelector("#png-status").textContent.includes("缩小尺寸")');
+  const openMenu = 'document.querySelector("#png-menu").showPopover()';
+  const closeMenu = 'document.querySelector("#png-menu").hidePopover()';
+  const optionValues = 'Array.from(document.querySelector("#png-scale").options,x=>x.value)';
+  const start = 'document.querySelector("#png-prepare")';
+  const checkOptions=async(w,h)=>wait('window.__atom3dPngOptions?.baseWidth==='+w+' && window.__atom3dPngOptions?.baseHeight==='+h+' && !'+start+'.disabled');
+  await evaluate(openMenu);
+  await checkOptions(1920,1080);
+  assert.deepEqual(await evaluate(optionValues),['1','fit']);
+  assert.match(await evaluate('document.querySelector("#png-scale").options[1].text'),/2816 × 1584/);
+  // Simulate a queued request becoming stale before the accepted draw.
+  await evaluate(scene+`.addEventListener('atom3d-image-capture',()=>{
+    window.__atom3dPngProbeRequest.baseWidth--;
+  },{once:true});`+start+'.click()');
+  await wait('!'+start+'.disabled && document.querySelector("#png-status").textContent.includes("重新确认")');
   assert.equal(await evaluate('window.pngEncoders'),0);
   assert.deepEqual(await readdir(downloads),[saveName]);
   assert.equal(await evaluate(selection),expected);
-  console.log('PNG oversized density: actual 1920×1080 drawable, 3840×2160 refusal, no encoder or download, same atom selected.');
+  await evaluate(closeMenu);
+  await evaluate(scene+'.style.width="1537px";'+scene+'.style.height="865px";');
+  await wait(scene+'.width===1537 && '+scene+'.height===865');
+  await evaluate(openMenu);
+  await checkOptions(1537,865);
+  assert.deepEqual(await evaluate(optionValues),['1']);
+  // Same CSS box; only backing pixel ratio changes.
+  await send('Emulation.setDeviceMetricsOverride',{width:2200,height:1280,deviceScaleFactor:2,mobile:false});
+  try { await checkOptions(3074,1730); } catch(e) { console.log(await evaluate("JSON.stringify([devicePixelRatio,document.querySelector('#scene').width,document.querySelector('#scene').height,window.__atom3dPngOptions])"));throw e; }
+  assert.deepEqual(await evaluate(optionValues),['fit']);
+  assert.match(await evaluate('document.querySelector("#png-scale").options[0].text'),/缩小至.*1537 × 865/);
+  assert.equal(await evaluate('window.__atom3dPngOptions.samples'),4);
+  assert.equal(await evaluate(scene+'.getBoundingClientRect().width'),1537);
+  await evaluate(start+'.click()');
+  await wait('!document.querySelector("#png-save").disabled && document.querySelector("#png-status").textContent.includes("1537 × 865")');
+  assert.deepEqual(await evaluate('window.pngPayload'),[[1537,865,4]]);
+  await evaluate('document.querySelector("#png-save").click()');
+  for (let i=0;i<125 && !(await readdir(downloads)).includes('atom-3d-1537x865.png');i++) await new Promise(r=>setTimeout(r,30));
+  const file=await readFile(join(downloads,'atom-3d-1537x865.png'));
+  assert.equal(file.readUInt32BE(16),1537);
+  assert.equal(file.readUInt32BE(20),865);
+  assert.equal(await evaluate(selection),expected);
+  assert.deepEqual(await evaluate('['+scene+'.width,'+scene+'.height]'),[3074,1730]);
+  console.log('PNG preflight: 16:9 fallback, stale rejection without encoder, coprime DPR1, DPR2 below-current fallback with 4 samples and retained selection.');
 } finally {
   socket?.close();
   child.kill();

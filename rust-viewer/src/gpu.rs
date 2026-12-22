@@ -45,6 +45,15 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 #[path = "gpu_png_probe.rs"]
 mod png_probe;
 
+#[cfg(feature = "png-ui")]
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureCoverage {
+    pub total: Option<u32>,
+    pub loaded: Option<u32>,
+    pub partial: bool,
+    pub virtual_atoms: bool,
+}
+
 const VIEW_CLEAR: wgpu::Color = wgpu::Color {
     r: 0.035,
     g: 0.055,
@@ -545,6 +554,7 @@ impl Gpu {
         monochrome: bool,
         show_bonds: bool,
         show_cell: bool,
+        #[cfg(feature = "png-ui")] coverage: CaptureCoverage,
     ) -> Result<bool, String> {
         if self.is_lost() {
             return Err("WebGPU 设备已断开，请重新加载页面。".into());
@@ -654,7 +664,12 @@ impl Gpu {
         // Optional capture uses the same uploaded geometry and camera, but
         // independent validation and submission, before any later frame writes.
         #[cfg(any(feature = "png-capture-probe", feature = "png-ui"))]
-        png_probe::submit(self, &layers);
+        png_probe::submit(
+            self,
+            &layers,
+            #[cfg(feature = "png-ui")]
+            coverage,
+        );
         Ok(true)
     }
 

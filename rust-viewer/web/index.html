@@ -108,13 +108,15 @@
       <!-- feature:png-ui -->
       <div id="png-menu" class="flyout help-sheet" popover>
         <div class="flyout-head"><h2>导出视图</h2><button popovertarget="png-menu" popovertargetaction="hide" aria-label="关闭导出面板">×</button></div>
-        <label class="control-row">图像尺寸 <select id="png-scale"><option value="1">当前尺寸</option><option value="2">双倍分辨率</option></select></label>
+        <label class="control-row">图像尺寸 <select id="png-scale" disabled aria-describedby="png-limit"><option value="">正在计算…</option></select></label>
+        <p id="png-limit" class="fine" aria-live="polite"></p>
         <label class="control-row"><input id="png-transparent" type="checkbox"> 透明背景</label>
         <div class="button-row">
           <button id="png-prepare" class="solid" type="button" disabled>准备 PNG</button>
           <button id="png-cancel" type="button" disabled>取消</button>
           <button id="png-save" type="button" disabled>下载 PNG</button>
         </div>
+        <p id="png-coverage" class="fine" hidden></p>
         <p id="png-status" class="fine" role="status">导出下一帧视图，不改动画布。</p>
       </div>
       <!-- end-feature:png-ui -->
@@ -398,17 +400,16 @@
       const { default: init, start } = await import('./pkg/atom3d.js');
       await init();
       await start();
-      const preparePng = document.getElementById('png-prepare');
-      if (preparePng) {
-        preparePng.disabled = false;
-        preparePng.addEventListener('click', async function bootPng() {
-          preparePng.disabled = true;
+      const pngMenu = document.getElementById('png-menu');
+      if (pngMenu) {
+        pngMenu.addEventListener('toggle', async function bootPng(event) {
+          if (event.newState !== 'open') return;
           try {
-            (await import('./image-export-ui.js')).prepare();
-            preparePng.removeEventListener('click', bootPng);
+            const panel = await import('./image-export-ui.js');
+            panel.open();
+            pngMenu.removeEventListener('toggle', bootPng);
           } catch {
-            document.getElementById('png-status').textContent = '无法加载导出工具，可重试。';
-            preparePng.disabled = false;
+            document.getElementById('png-status').textContent = '无法加载导出工具，请关闭面板后重试。';
           }
         });
       }

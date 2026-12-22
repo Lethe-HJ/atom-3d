@@ -167,3 +167,40 @@ unchanged. The native transparent 2× atom download, rejection and
 cancel/retry and the asymmetric encoder fixture passed separately.
 Default UI remains off, and the preflight budget and MSAA quality policy
 are unchanged. No deployment.
+
+## Size preflight and captured geometry coverage (2026-12-22)
+
+The preview loads its tiny panel module only when opened, not at startup;
+the encoder Worker is still fetched only after an accepted capture.
+Options are calculated by Rust from a successfully submitted drawable,
+actual sample mode and device limits, including an exact-aspect bounded
+fallback. The capture request carries actual pixel size plus drawable
+size and sampling; stale requests are refused before allocation.
+The panel polls DPR only while open and only schedules a frame on change,
+including CDP DPR-only changes without a canvas ResizeObserver event.
+
+Native Apple M5 / 16 GiB / Chrome 159.0.8154.113 Metal, headless:
+- 1920×1080 drawable with visible Si density shows 1× and 2816×1584,
+  not an unavailable 3840×2160 choice.
+- 1537×865 drawable at DPR 1 offers 1× only. Same CSS box at emulated DPR 2
+  is a 3074×1730 drawable; 1× now exceeds budget, so it offers an explicit
+  1537×865 smaller export. Actual downloaded PNG dimensions and four
+  samples verified, selection and live canvas retained. This is not a
+  statement about the user's physical display.
+- A simulated stale request is refused without an encoder or download.
+  769×620 density plus cell and picked atom still matches the aligned
+  compositor exactly. Narrow 390 px UI, normal 2× download and validation
+  failure, cancel/retry, and independent encoder fixture passed.
+- PNG coverage is frozen from the captured draw. A locally loaded 10M
+  XYZ 2× capture showed 24,576 / 10,000,000; a delayed encoder reply after
+  loading a different model retained that count. The virtual 71³
+  LiFePO4 supercell displayed 10,021,508 as its logical denominator, and
+  the initial complete small scene hid the sampled-view note.
+  No atom metadata, source path or watermark is written into the PNG.
+  Incomplete-import labeling separately distinguishes loaded count from
+  declared count; no full-draw work is triggered by resolution changes.
+
+All 146 Rust tests passed (four ignored), and default UI and probe-only
+WASM checks passed. Native opt-in/probe UI entry 205,670 gzip bytes, below
+220,000. No deployment. Controls remain opt-in until the broader release
+decision and remaining layer-rich transparent-density acceptance.

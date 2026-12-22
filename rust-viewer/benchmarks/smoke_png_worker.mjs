@@ -110,8 +110,10 @@ try {
     const start=el('png-prepare'), save=el('png-save'), cancel=el('png-cancel');
     const note=el('png-status'), canvas=el('scene');
     const state=await evaluate('['+canvas+'.width,'+canvas+'.height,'+el('selection')+'.textContent]');
-    await evaluate(el('png-menu')+'.showPopover();'+el('png-scale')+'.value="2";'+el('png-transparent')+'.checked=true;');
-    assert(!requests.some(x=>/image-export-ui|image-export-worker|pkg\/image_export/.test(x)));
+    await evaluate(el('png-menu')+'.showPopover()');
+    await wait('!'+start+'.disabled');
+    await evaluate(el('png-scale')+'.value="2";'+el('png-transparent')+'.checked=true;');
+    assert(!requests.some(x=>encoderAsset.test(x)),'opening options should not load the encoder');
     if (process.env.ATOM3D_PNG_UI_NARROW === '1') {
       assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
       assert(await evaluate('(()=>{const r=document.querySelector("#png-menu").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;})()'));
@@ -167,6 +169,52 @@ try {
     assert.match(await evaluate(note+'.textContent'),new RegExp(state[0]+' × '+state[1]));
     assert.equal((await readdir(downloads)).length,1);
     console.log('PNG UI: actual 2× download, isolated rejected copy, canceled stale encode ignored, 1× retry ready.');
+    assert.equal(await evaluate(el('png-coverage')+'.hidden'),true);
+    if (process.env.PNG_COVERAGE_FIXTURE) {
+      await evaluate(el('png-menu')+'.hidePopover()');
+      await send('DOM.enable');
+      const root = (await send('DOM.getDocument')).root.nodeId;
+      const file = (await send('DOM.querySelector',{nodeId:root,selector:'#file'})).nodeId;
+      await send('DOM.setFileInputFiles',{nodeId:file,files:[process.env.PNG_COVERAGE_FIXTURE]});
+      await wait(el('structure')+'.textContent.includes("10000000/10000000")');
+      await evaluate(el('png-menu')+'.showPopover()');
+      await wait('!'+start+'.disabled');
+      await evaluate(`(()=>{
+        const Base=window.Worker;
+        window.restoreCoverageWorker=()=>{window.Worker=Base;};
+        window.Worker=class extends Base {
+          constructor(url,...args){super(url,...args);this.isPng=String(url).endsWith('/image-export-worker.js');}
+          postMessage(data,...args){
+            if(!this.isPng) return super.postMessage(data,...args);
+            window.coverageResult={drawn:data.drawn,total:data.total};
+            window.resumeCoveragePng=()=>super.postMessage(data,...args);
+          }
+        };
+      })()`);
+      await evaluate(el('png-scale')+'.value="2";'+start+'.click()');
+      await wait('typeof window.resumeCoveragePng==="function"');
+      const captured=await evaluate('window.coverageResult');
+      assert.equal(captured.total,10000000);
+      assert(captured.drawn>0 && captured.drawn<captured.total);
+      const coverageText=await evaluate(el('png-coverage')+'.textContent');
+      assert.match(coverageText,/10,000,000.*提高分辨率不会补绘/);
+      await evaluate(el('png-menu')+'.hidePopover();'+el('demo')+'.click()');
+      await wait(el('structure')+'.textContent.includes("LiFePO₄")');
+      await evaluate('window.resumeCoveragePng();window.restoreCoverageWorker()');
+      await wait('!'+save+'.disabled && '+note+'.textContent.includes("PNG 已准备")');
+      assert.equal(await evaluate(el('png-coverage')+'.textContent'),coverageText);
+      console.log('PNG coverage: frozen sampled 10M atom draw despite structure replacement', captured);
+      await evaluate(el('repeat-71')+'.click()');
+      await wait(el('structure')+'.textContent.includes("10021508")');
+      await evaluate(el('png-menu')+'.showPopover()');
+      await wait('!'+start+'.disabled');
+      await evaluate(el('png-scale')+'.value="1";'+start+'.click()');
+      await wait('!'+save+'.disabled && '+note+'.textContent.includes("PNG 已准备")');
+      assert.match(await evaluate(el('png-coverage')+'.textContent'),/10,021,508 个虚拟原子/);
+      console.log('PNG coverage: virtual supercell uses logical atom denominator.');
+
+    }
+
   }
   const output=await evaluate(String.raw`(async()=>{
     const w=new Worker('./image-export-worker.js',{type:'module'});
