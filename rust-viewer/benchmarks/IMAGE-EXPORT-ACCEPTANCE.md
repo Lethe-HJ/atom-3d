@@ -126,3 +126,44 @@ Keep controls opt-in: the panel still needs preflight output dimensions,
 an explicit same-aspect fallback where feasible, and a clear explanation
 when the density sample count makes 2× unavailable. Do not silently change
 sampling to admit a large export.
+
+
+## Browser readback storage A/B (2026-12-22)
+
+The pinned wgpu 24.0.5 browser backend initially copied a full mapped
+frame into a Rust Vec before copying back to independent JS storage.
+Use the direct JS mapped ArrayBuffer and make **one independent copy**
+before destroying the one-shot readback buffer. This is not zero-copy.
+On this pinned API the JS map range has no Rust BufferView drop token;
+calling the usual `Buffer::unmap()` would leave a tracked range and trip
+the map-context assertion. `destroy()` detaches the mapping; explicitly
+verify that the independent typed array retained the full padded length
+and the original mapping's length is zero. Never transfer mapped storage
+itself. Live frame submission and the Worker protocol are unchanged.
+
+An instrumented native headless Chrome 159.0.8154.113 / M5 16 GiB A/B
+used the same 1920×1080 drawable and requested a 3840×2160 atom PNG
+readback at single sampling (33,177,600 bytes). Rotate via animation-frame
+key events and count normal `view commands` queue submissions during
+the request-to-readback interval. The timing instrument surrounded the
+map-callback copy and unmap/destroy only; encoder time and driver memory
+are excluded. Both builds included the same timing hook.
+
+| Scene | Per-path repetitions | Callback median, before → after | Largest observed normal submit gap, before → after |
+| --- | ---: | ---: | ---: |
+| Built-in 28 atoms (ABBA order) | 18 | 10.75 → 5.80 ms | 34.1 → 24.1 ms |
+| Loaded 10M XYZ (24576 drawn under normal LOD) | 9 | 5.60 → 3.60 ms | 20.6 → 19.7 ms |
+
+The small-scene median maximum per-request gap remained approximately
+17.9 ms for both paths. These are not GPU timing, physical-present FPS,
+or peak-RSS measurements. The change avoids a 31.64 MiB full-frame Rust
+allocation/copy for this size; no measured peak memory saving is asserted.
+
+Both 768×620 and 769×620 DPR 1 Si density captures matched the native
+compositor exactly; the odd width exercises padded rows. Run the native
+smoke with `PNG_ODD_WIDTH=1` for the latter. Selected Si identity, original
+view, density toggle controls and oversized-density refusal remained
+unchanged. The native transparent 2× atom download, rejection and
+cancel/retry and the asymmetric encoder fixture passed separately.
+Default UI remains off, and the preflight budget and MSAA quality policy
+are unchanged. No deployment.
