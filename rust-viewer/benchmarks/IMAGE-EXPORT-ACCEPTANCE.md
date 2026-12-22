@@ -2,8 +2,8 @@
 
 No dependency on slab generation is needed for image output. This slice adds
 the pinned Rust PNG encoder, a separate optional-use Worker lane, and tests
-for the offscreen readback contract. The onscreen renderer does not call it
-yet. The worker never reads a page canvas or source coordinate file.
+for the offscreen readback contract and the opt-in viewer integration.
+The worker never reads a page canvas or source coordinate file.
 
 - Use 256-byte aligned WebGPU readback rows, including the final-row-span
   distinction. Drop padding and convert BGRA to RGBA without a vertical flip.
@@ -65,7 +65,7 @@ while the normal surface presents. Repeat on native Chrome/Metal using
 
 `ATOM3D_IMAGE_UI=1 ./build.sh` adds the **导出 PNG** control beside the view
 tools. The default build still omits it until the expanded UI is accepted
-within the startup-size budget and the native presenting path is verified.
+within the startup-size budget and its size-selection UX is complete.
 The initial page does not fetch the panel module, encoder Worker, or encoder
 WASM. **准备 PNG** captures the next submitted view at 1×/2× with the chosen
 background, then offers a separate **下载 PNG** action. Logical cancellation
@@ -88,3 +88,41 @@ byte-for-byte equality after inflation, and the build enforces the
 for this saving. `ATOM3D_PRECOMPRESSED_UI=1` verifies the browser receives
 the precompressed WASM (serve with application/wasm + Content-Encoding gzip);
 `ATOM3D_PNG_UI_NARROW=1` exercises the 390 px popover.
+
+
+## Native compositor acceptance (2026-12-22)
+
+On Apple M5/16 GiB, Chrome 159.0.8154.113 unified headless at DPR 1,
+CDP reported ANGLE Metal on Apple M5 and enabled WebGPU; the WebGPU
+adapter reported Apple `metal-3`, not fallback. The preview build used
+`ATOM3D_IMAGE_UI=1 ./build.sh --features png-capture-probe`, and the
+packaged entry was 204,726 gzip bytes on this Mac toolchain. Nothing was
+opened in a foreground window or deployed.
+
+Serve the build on loopback. With the pyRho silicon CHGCAR (60³), run:
+
+```sh
+PNG_DENSITY_FIXTURE=/path/to/CHGCAR node benchmarks/smoke_png_native.mjs \
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  http://127.0.0.1:PORT/atom-3d/
+```
+
+The `768×620` 1× opaque file matched all decoded RGBA pixels of the
+aligned compositor crop in this run. Cell and density were visible,
+the density mesh had 35,756 triangles, and the selected Si atom
+(`#1`, at `1.3672, 1.3672, 1.3672 Å`) was unchanged after download
+and picked again. Disabling density changed 31,352 pixels by more
+than three channel levels; restoring density restored the original crop.
+This is browser-compositor evidence, not physical display timing.
+On an actual `1920×1080` drawable, the density scene refused a 2×
+`3840×2160` request without launching the encoder or creating a download;
+the original selection remained intact. The separate native UI smoke
+passed the 2× atom-scene download, isolated validation rejection, cancel
+and retry; the raw capture probe also passed 1× opaque/transparent and
+2× transparent. Run `ATOM3D_GPU_PNG_UI=1` and `ATOM3D_GPU_CAPTURE=1`
+in separate browser runs because the UI consumes capture result events.
+
+Keep controls opt-in: the panel still needs preflight output dimensions,
+an explicit same-aspect fallback where feasible, and a clear explanation
+when the density sample count makes 2× unavailable. Do not silently change
+sampling to admit a large export.
