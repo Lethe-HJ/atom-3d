@@ -30,8 +30,10 @@ cp "$wasm.gz" site/.releases/one/pkg/atom3d_bg.wasm.gz
 cp -a site/.releases/one/pkg/. site/.releases/two/pkg/
 python3 - <<'PY'
 from pathlib import Path
+from random import Random
+data = Random(1801).randbytes(256 * 1024)
 for rev in ("one", "two"):
-    Path(f"site/.releases/{rev}/sample.xyz").write_bytes(b"1\nfixture\nC 0 0 0\n" * 8192)
+    Path(f"site/.releases/{rev}/sample.xyz").write_bytes(data)
 PY
 ln -s .releases/one site/atom-3d
 printf 'local-acme-token\n' > site/.well-known/acme-challenge/preflight
@@ -71,6 +73,20 @@ get -H 'Accept-Encoding: identity' -H 'Range: bytes=16-63' -D range.headers "$ur
 grep -qiE '^HTTP/.* 206' range.headers
 grep -qi '^content-range: bytes 16-63/' range.headers
 dd if=site/.releases/one/sample.xyz bs=1 skip=16 count=48 status=none | cmp - range.body
+# Pin the buffered/streamed cutoff: the stream branch must also send 206
+# and stop exactly at the inclusive end byte.
+for length in 65536 65537; do
+  start=123
+  end=$((start + length - 1))
+  get -H 'Accept-Encoding: identity' -H "Range: bytes=$start-$end" \
+    --max-filesize "$length" -D boundary.headers "$url/atom-3d/sample.xyz" -o boundary.body
+  grep -qiE '^HTTP/.* 206' boundary.headers
+  tr -d '\r' < boundary.headers | grep -Fxiq "content-range: bytes $start-$end/262144"
+  if grep -qi '^content-encoding:' boundary.headers; then
+    tr -d '\r' < boundary.headers | grep -Fxiq 'content-encoding: identity'
+  fi
+  dd if=site/.releases/one/sample.xyz bs=1 skip="$start" count="$length" status=none | cmp - boundary.body
+done
 for path in /atom-3d/pkg/missing.wasm /.releases/one/index.html; do
   test "$(curl -sS --cacert cert/old-trust.pem --max-time 5 -o /dev/null -w '%{http_code}' "$url$path")" = 404
 done
@@ -91,4 +107,4 @@ for _ in $(seq 1 40); do
   sleep .25
 done
 grep -q release-two renewed.body
-printf '%s\n' 'PASS: HTTPS, static UI, gzip WASM byte equality, Range/HEAD/404, symlink boundary, ACME path, atomic publish and certificate reload.'
+printf '%s\n' 'PASS: HTTPS, static UI, gzip WASM byte equality, Range (including streaming cutoff)/HEAD/404, symlink boundary, ACME path, atomic publish and certificate reload.'
