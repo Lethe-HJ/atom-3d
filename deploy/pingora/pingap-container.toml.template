@@ -1,0 +1,95 @@
+[basic]
+auto_restart_check_interval = "10s"
+
+[servers.https]
+addr = "0.0.0.0:8443"
+locations = ["slash", "scripts", "xyz", "public"]
+global_certificates = true
+enabled_h2 = true
+
+[servers.http]
+addr = "0.0.0.0:8080"
+locations = ["acme", "redirect"]
+
+[certificates.site]
+tls_cert = "/certs/fullchain.pem"
+tls_key = "/certs/privkey.pem"
+is_default = true
+
+[locations.slash]
+path = "= /atom-3d"
+plugins = ["slash"]
+
+[plugins.slash]
+category = "redirect"
+rules = ['^/atom-3d$ /atom-3d/ 308']
+
+[locations.scripts]
+path = '~ ^/atom-3d/.+\.js$'
+plugins = ["scripts"]
+
+[plugins.scripts]
+category = "directory"
+path = "/site"
+index = "index.html"
+chunk_size = "64kb"
+autoindex = false
+follow_symlinks = false
+hidden = false
+precompressed = ["gzip"]
+charset = "utf-8"
+headers = ["Content-Type: application/javascript", "X-Content-Type-Options: nosniff", "Cache-Control: no-cache"]
+
+[locations.xyz]
+path = '~ ^/atom-3d/.+\.xyz$'
+plugins = ["xyz"]
+
+[plugins.xyz]
+category = "directory"
+path = "/site"
+index = "index.html"
+chunk_size = "64kb"
+autoindex = false
+follow_symlinks = false
+hidden = false
+precompressed = ["gzip"]
+charset = "utf-8"
+headers = ["Content-Type: text/plain; charset=utf-8", "X-Content-Type-Options: nosniff", "Cache-Control: no-cache"]
+
+[locations.public]
+path = '~ ^/(?:$|atom-3d/)'
+plugins = ["public"]
+
+[plugins.public]
+category = "directory"
+path = "/site"
+index = "index.html"
+chunk_size = "64kb"
+autoindex = false
+follow_symlinks = false
+hidden = false
+precompressed = ["gzip"]
+charset = "utf-8"
+headers = ["X-Content-Type-Options: nosniff", "Cache-Control: no-cache"]
+
+[locations.acme]
+path = "/.well-known/acme-challenge/"
+plugins = ["acme"]
+
+[plugins.acme]
+category = "directory"
+path = "/acme"
+autoindex = false
+follow_symlinks = false
+hidden = false
+headers = ["Content-Type: text/plain"]
+
+[locations.redirect]
+path = "/"
+plugins = ["redirect"]
+
+[plugins.redirect]
+category = "redirect"
+http_to_https = true
+host = "@PUBLIC_IP@"
+status = 308
